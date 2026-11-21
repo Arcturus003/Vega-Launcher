@@ -3,13 +3,13 @@ from PySide6.QtCore import QTimer
 from server_thread import MinecraftServerThread
 from sound_manager import SoundManager
 from server_process_coordinator import ServerProcessCoordinator
+from i18n import tx
 
 class ServerLifecycleMixin:
     def start_server(self):
-        en = getattr(self, "lang", "tr") == "en"
         self._user_stopped = False
         if not os.path.exists(self.server_dir):
-            self.log(f"[ERROR] Server folder not found: {self.server_dir}" if en else f"[HATA] Sunucu klasörü bulunamadı: {self.server_dir}")
+            self.log(tx(f"[ERROR] Server folder not found: {self.server_dir}", f"[HATA] Sunucu klasörü bulunamadı: {self.server_dir}"))
             return
             
         try:
@@ -21,41 +21,34 @@ class ServerLifecycleMixin:
                 diff = self._get_server_instance().sync_mods_from_client(client_path)
                 if diff.added > 0 or diff.removed > 0:
                     self.log(
-                        f"[INFO] Sync completed: {diff.added} added, {diff.removed} removed."
-                        if en else
-                        f"[BİLGİ] Senkronizasyon tamamlandı: {diff.added} eklendi, {diff.removed} kaldırıldı."
+                        tx(f"[INFO] Sync completed: {diff.added} added, {diff.removed} removed.", f"[BİLGİ] Senkronizasyon tamamlandı: {diff.added} eklendi, {diff.removed} kaldırıldı.")
                     )
         except Exception as e:
-            self.log(f"[ERROR] Profile sync read error: {e}" if en else f"[HATA] Profil senkronizasyon okuma hatası: {e}")
+            self.log(tx(f"[ERROR] Profile sync read error: {e}", f"[HATA] Profil senkronizasyon okuma hatası: {e}"))
 
         self._do_start_server()
 
     def _do_start_server(self):
-        en = getattr(self, "lang", "tr") == "en"
         inst = self._get_server_instance()
         if not inst.has_launch_artifact():
             self.log(
-                "[ERROR] Launch file not found (server.jar or run.bat)."
-                if en else
-                "[HATA] Başlatma dosyası bulunamadı (server.jar veya run.bat)."
+                tx("[ERROR] Launch file not found (server.jar or run.bat).", "[HATA] Başlatma dosyası bulunamadı (server.jar veya run.bat).")
             )
             self.log(
-                "[INFO] Please install the server engine first using 'Change Software'."
-                if en else
-                "[BİLGİ] Lütfen önce 'Yazılım Değiştir' ile sunucu motorunu kurun."
+                tx("[INFO] Please install the server engine first using 'Change Software'.", "[BİLGİ] Lütfen önce 'Yazılım Değiştir' ile sunucu motorunu kurun.")
             )
             return
 
         # Zero-restart first launch: ensure eula.txt and server.properties exist before launching
         inst.ensure_boot_ready()
             
-        self.log("[INFO] Starting server..." if en else "[BİLGİ] Sunucu başlatılıyor...")
+        self.log(tx("[INFO] Starting server...", "[BİLGİ] Sunucu başlatılıyor..."))
         if hasattr(self, 'lbl_server_status'):
-            self.lbl_server_status.setText("🟡 Status: Starting..." if en else "🟡 Durum: Başlatılıyor...")
+            self.lbl_server_status.setText(tx("🟡 Status: Starting...", "🟡 Durum: Başlatılıyor..."))
             self.lbl_server_status.setStyleSheet("font-size: 16px; font-weight: bold; color: #DAA520; margin-top: 10px; margin-bottom: 10px;")
         self.btn_start.setEnabled(False)
         self.btn_stop.setEnabled(True)
-        self.btn_stop.setText("Stop Server" if en else "Sunucuyu Durdur")
+        self.btn_stop.setText(tx("Stop Server", "Sunucuyu Durdur"))
         self.ram_spinbox.setEnabled(False)
         self.server_selector.setEnabled(False)
         self.btn_new_server.setEnabled(False)
@@ -100,7 +93,6 @@ class ServerLifecycleMixin:
         self.server_thread.start()
 
     def stop_server(self):
-        en = getattr(self, "lang", "tr") == "en"
         self._user_stopped = True
         if self.server_thread and self.server_thread.is_running:
             if not hasattr(self, "process_coordinator"):
@@ -113,17 +105,17 @@ class ServerLifecycleMixin:
             except Exception:
                 pass
             if self.btn_stop.text() in ("Kapatmaya Zorla", "Force Stop"):
-                self.log("[INFO] Force stopping server..." if en else "[BİLGİ] Sunucu zorla kapatılıyor...")
+                self.log(tx("[INFO] Force stopping server...", "[BİLGİ] Sunucu zorla kapatılıyor..."))
                 self.force_kill_server()
                 self.btn_stop.setEnabled(False)
                 return
 
-            self.log("[INFO] Sending stop signal to server..." if en else "[BİLGİ] Sunucuya kapatma sinyali gönderiliyor...")
+            self.log(tx("[INFO] Sending stop signal to server...", "[BİLGİ] Sunucuya kapatma sinyali gönderiliyor..."))
             if hasattr(self, 'lbl_server_status'):
-                self.lbl_server_status.setText("🟡 Status: Stopping..." if en else "🟡 Durum: Kapatılıyor...")
+                self.lbl_server_status.setText(tx("🟡 Status: Stopping...", "🟡 Durum: Kapatılıyor..."))
                 self.lbl_server_status.setStyleSheet("font-size: 16px; font-weight: bold; color: #DAA520; margin-top: 10px; margin-bottom: 10px;")
             self.btn_stop.setEnabled(False)
-            self.btn_stop.setText("Stopping..." if en else "Kapatılıyor...")
+            self.btn_stop.setText(tx("Stopping...", "Kapatılıyor..."))
             self.process_coordinator.stop(timeout_sec=10.0)
             self._start_stop_watchdog(timeout_ms=10000)
             from PySide6.QtCore import QTimer
@@ -131,9 +123,8 @@ class ServerLifecycleMixin:
 
     def _arm_force_stop(self):
         if hasattr(self, 'server_thread') and self.server_thread and self.server_thread.is_running:
-            en = getattr(self, "lang", "tr") == "en"
             if hasattr(self, 'btn_stop') and self.btn_stop:
-                self.btn_stop.setText("Force Stop" if en else "Kapatmaya Zorla")
+                self.btn_stop.setText(tx("Force Stop", "Kapatmaya Zorla"))
                 self.btn_stop.setEnabled(True)
 
     def _start_stop_watchdog(self, timeout_ms=10000):
@@ -152,23 +143,17 @@ class ServerLifecycleMixin:
 
     def _on_stop_watchdog_timeout(self):
         if self.server_thread and self.server_thread.is_running:
-            en = getattr(self, "lang", "tr") == "en"
             self.log(
-                "[INFO] Server shutdown finalized. Terminating inactive background threads..."
-                if en else
-                "[BİLGİ] Sunucu kapanışı tamamlandı. Kalan arka plan süreçleri güvenle sonlandırılıyor..."
+                tx("[INFO] Server shutdown finalized. Terminating inactive background threads...", "[BİLGİ] Sunucu kapanışı tamamlandı. Kalan arka plan süreçleri güvenle sonlandırılıyor...")
             )
             self.force_kill_server()
 
     def on_server_stopped(self):
         if hasattr(self, '_stop_watchdog_timer') and self._stop_watchdog_timer.isActive():
             self._stop_watchdog_timer.stop()
-        en = getattr(self, "lang", "tr") == "en"
         if not getattr(self, "_user_stopped", False):
             self.log(
-                "\n[WARNING] Server crashed unexpectedly! Please check the logs.\n"
-                if en else
-                "\n[UYARI] Sunucu beklenmedik şekilde çöktü! Lütfen logları kontrol edin.\n"
+                tx("\n[WARNING] Server crashed unexpectedly! Please check the logs.\n", "\n[UYARI] Sunucu beklenmedik şekilde çöktü! Lütfen logları kontrol edin.\n")
             )
             try:
                 from sound_manager import SoundManager
@@ -178,8 +163,8 @@ class ServerLifecycleMixin:
         self._user_stopped = False
         if hasattr(self, 'process_coordinator'):
             self.process_coordinator.on_process_exited()
-        self.log("[INFO] Server stopped." if en else "[BİLGİ] Sunucu kapandı.")
-        self.lbl_server_status.setText("🔴 Status: Offline" if en else "🔴 Durum: Kapalı")
+        self.log(tx("[INFO] Server stopped.", "[BİLGİ] Sunucu kapandı."))
+        self.lbl_server_status.setText(tx("🔴 Status: Offline", "🔴 Durum: Kapalı"))
         self.lbl_server_status.setStyleSheet("font-size: 16px; font-weight: bold; color: #CD5C5C; margin-top: 10px; margin-bottom: 10px;")
         
         self._resource_timer.stop()
@@ -191,7 +176,7 @@ class ServerLifecycleMixin:
         
         self.btn_start.setEnabled(True)
         self.btn_stop.setEnabled(False)
-        self.btn_stop.setText("Stop Server" if en else "Sunucuyu Durdur")
+        self.btn_stop.setText(tx("Stop Server", "Sunucuyu Durdur"))
         self.ram_spinbox.setEnabled(True)
         self.server_selector.setEnabled(True)
         self.btn_new_server.setEnabled(True)

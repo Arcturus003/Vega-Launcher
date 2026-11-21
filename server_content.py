@@ -9,6 +9,7 @@ from backup_manager import BackupManager, GoogleDriveBackupAdapter
 from server_downloader import ServerSoftwareDialog
 from sound_manager import SoundManager
 from server_process_coordinator import ServerProcessCoordinator
+from i18n import tx
 
 def get_base_dir():
     appdata = os.environ.get("APPDATA") or os.path.expanduser("~")
@@ -22,13 +23,12 @@ class ProfileSelectDialog(QDialog):
         if lang is None:
             lang = getattr(parent, "lang", "tr") if parent else "tr"
         self.lang = lang
-        en = self.lang == "en"
-        self.setWindowTitle("Select Client Profile" if en else "İstemci Profili Seç")
+        self.setWindowTitle(tx("Select Client Profile", "İstemci Profili Seç"))
         self.setFixedSize(360, 140)
         self.setStyleSheet("background-color: #2D2D30; color: white;")
         layout = QVBoxLayout(self)
         
-        lbl = QLabel("Select client profile to export:" if en else "Aktarılacak istemci profilini seçin:")
+        lbl = QLabel(tx("Select client profile to export:", "Aktarılacak istemci profilini seçin:"))
         layout.addWidget(lbl)
         
         self.combo = QComboBox()
@@ -38,12 +38,12 @@ class ProfileSelectDialog(QDialog):
         
         
         btn_layout = QHBoxLayout()
-        self.btn_ok = QPushButton("Select" if en else "Seç")
+        self.btn_ok = QPushButton(tx("Select", "Seç"))
         self.btn_ok.setDefault(True)
         self.btn_ok.setStyleSheet("background-color: #007ACC; padding: 6px 15px; font-weight: bold; border-radius: 4px;")
         if not profiles:
             self.btn_ok.setEnabled(False)
-        self.btn_cancel = QPushButton("Cancel" if en else "İptal")
+        self.btn_cancel = QPushButton(tx("Cancel", "İptal"))
         self.btn_cancel.setStyleSheet("background-color: #555555; padding: 6px 15px; font-weight: bold; border-radius: 4px;")
         self.btn_ok.clicked.connect(self.accept)
         self.btn_cancel.clicked.connect(self.reject)
@@ -75,7 +75,6 @@ class BackupThread(QThread):
         self.coordinator = coordinator
         
     def run(self):
-        en = self.lang == "en"
         coord = self.coordinator
         if coord is None and self.server_thread is not None:
             coord = getattr(self.server_thread, "coordinator", None) or ServerProcessCoordinator()
@@ -90,9 +89,7 @@ class BackupThread(QThread):
             nonlocal quiesce_cm
             if coord and coord.is_running():
                 self.stage_update.emit(
-                    "Saving server world (save-off / save-all)..."
-                    if en else
-                    "Sunucu dünyası kaydediliyor (save-off / save-all)..."
+                    tx("Saving server world (save-off / save-all)...", "Sunucu dünyası kaydediliyor (save-off / save-all)...", self.lang)
                 )
                 quiesce_cm = coord.quiesce_for_backup(flush_timeout_sec=3.0)
                 quiesce_cm.__enter__()
@@ -131,12 +128,11 @@ class RestoreThread(QThread):
         self.lang = lang
         
     def run(self):
-        en = self.lang == "en"
         try:
             BackupManager.restore_archive_safely(self.zip_path, self.server_dir)
-            self.restore_finished.emit(True, "Backup restored successfully!" if en else "Yedek başarıyla geri yüklendi!")
+            self.restore_finished.emit(True, tx("Backup restored successfully!", "Yedek başarıyla geri yüklendi!", self.lang))
         except Exception as e:
-            self.restore_finished.emit(False, f"Restore error: {str(e)}" if en else f"Geri yükleme hatası: {str(e)}")
+            self.restore_finished.emit(False, tx(f"Restore error: {str(e)}", f"Geri yükleme hatası: {str(e)}", self.lang))
 
 def detect_server_loader_and_version(server_dir):
     """Detect Minecraft server version and loader from server directory."""
@@ -147,15 +143,14 @@ def detect_server_loader_and_version(server_dir):
 
 class ServerContentMixin:
     def import_client_profile(self, checked=False):
-        en = getattr(self, "lang", "tr") == "en"
         store = self._get_profile_store()
         profile_names, profiles_dict = store.list_available_client_profiles()
                 
         if not profile_names:
             QMessageBox.warning(
                 self,
-                "Warning" if en else "Uyarı",
-                "No client profile found to export!" if en else "Aktarılacak istemci profili bulunamadı!"
+                tx("Warning", "Uyarı"),
+                tx("No client profile found to export!", "Aktarılacak istemci profili bulunamadı!")
             )
             return
             
@@ -172,8 +167,8 @@ class ServerContentMixin:
             
         new_name, ok = QInputDialog.getText(
             self,
-            "Server Name" if en else "Sunucu Adı",
-            "Enter a name for the new server:" if en else "Oluşturulacak sunucu için bir isim girin:",
+            tx("Server Name", "Sunucu Adı"),
+            tx("Enter a name for the new server:", "Oluşturulacak sunucu için bir isim girin:"),
             text=f"{selected_profile}_Server"
         )
         if not ok or not new_name.strip():
@@ -186,7 +181,7 @@ class ServerContentMixin:
         if not os.path.realpath(new_dir).startswith(os.path.realpath(self.servers_dir) + os.sep):
             return
         if os.path.exists(new_dir):
-            self.log("[ERROR] A folder with this name already exists." if en else "[HATA] Bu isimde bir klasör zaten var.")
+            self.log(tx("[ERROR] A folder with this name already exists.", "[HATA] Bu isimde bir klasör zaten var."))
             return
             
         client_dir, matched_pdata = store.resolve_client_profile_dir(
@@ -196,11 +191,11 @@ class ServerContentMixin:
         )
         if not client_dir:
             expected_dir = os.path.join(self.profiles_dir, selected_profile)
-            self.log(f"[ERROR] Profile folder not found: {expected_dir}" if en else f"[HATA] Profil klasörü bulunamadı: {expected_dir}")
+            self.log(tx(f"[ERROR] Profile folder not found: {expected_dir}", f"[HATA] Profil klasörü bulunamadı: {expected_dir}"))
             QMessageBox.warning(
                 self,
-                "Error" if en else "Hata",
-                f"Profile folder '{selected_profile}' not found!" if en else f"'{selected_profile}' profil klasörü bulunamadı!"
+                tx("Error", "Hata"),
+                tx(f"Profile folder '{selected_profile}' not found!", f"'{selected_profile}' profil klasörü bulunamadı!")
             )
             return
                     
@@ -216,7 +211,7 @@ class ServerContentMixin:
             self.server_dir = new_dir
             self.load_server_properties()
                 
-            self.log(f"[INFO] Client profile exported: {new_name}" if en else f"[BİLGİ] İstemci profili aktarıldı: {new_name}")
+            self.log(tx(f"[INFO] Client profile exported: {new_name}", f"[BİLGİ] İstemci profili aktarıldı: {new_name}"))
             
             # Sürümü ve motoru otomatik bulmaya çalış
             probe_data = dict(matched_pdata) if isinstance(matched_pdata, dict) else {}
@@ -244,42 +239,35 @@ class ServerContentMixin:
 
             if detected_loader == "fabric":
                 self.log(
-                    f"[INFO] Fabric client profile detected. Installing Fabric server automatically... (Version: {auto_version})"
-                    if en else
-                    f"[BİLGİ] Fabric istemci profili tespit edildi. Otomatik Fabric sunucusu kuruluyor... (Sürüm: {auto_version})"
+                    tx(f"[INFO] Fabric client profile detected. Installing Fabric server automatically... (Version: {auto_version})", f"[BİLGİ] Fabric istemci profili tespit edildi. Otomatik Fabric sunucusu kuruluyor... (Sürüm: {auto_version})")
                 )
                 dialog = ServerSoftwareDialog(self, self.server_dir, auto_software="Fabric (Mod)", auto_version=auto_version)
                 dialog.exec()
             elif detected_loader in ("forge", "neoforge"):
                 loader_display = "Forge" if detected_loader == "forge" else "NeoForge"
                 self.log(
-                    f"[INFO] {loader_display} client profile detected. Installing {loader_display} server automatically... (Version: {auto_version})"
-                    if en else
-                    f"[BİLGİ] {loader_display} istemci profili tespit edildi. Otomatik {loader_display} sunucusu kuruluyor... (Sürüm: {auto_version})"
+                    tx(f"[INFO] {loader_display} client profile detected. Installing {loader_display} server automatically... (Version: {auto_version})", f"[BİLGİ] {loader_display} istemci profili tespit edildi. Otomatik {loader_display} sunucusu kuruluyor... (Sürüm: {auto_version})")
                 )
                 dialog = ServerSoftwareDialog(self, self.server_dir, auto_software=f"{loader_display} (Mod)", auto_version=auto_version)
                 dialog.exec()
             else:
                 self.log(
-                    f"[INFO] Vanilla or external client profile detected. Opening server software selection... (Version: {auto_version})"
-                    if en else
-                    f"[BİLGİ] Vanilla veya harici istemci profili tespit edildi. Sunucu yazılımı seçim ekranı açılıyor... (Sürüm: {auto_version})"
+                    tx(f"[INFO] Vanilla or external client profile detected. Opening server software selection... (Version: {auto_version})", f"[BİLGİ] Vanilla veya harici istemci profili tespit edildi. Sunucu yazılımı seçim ekranı açılıyor... (Sürüm: {auto_version})")
                 )
                 dialog = ServerSoftwareDialog(self, self.server_dir, auto_version=auto_version)
                 dialog.exec()
             self.update_dashboard_cards()
             
         except Exception as e:
-            self.log(f"[ERROR] Error exporting profile: {e}" if en else f"[HATA] Profil aktarılırken hata oluştu: {e}")
+            self.log(tx(f"[ERROR] Error exporting profile: {e}", f"[HATA] Profil aktarılırken hata oluştu: {e}"))
 
     def create_new_server(self, checked=False):
         from PySide6.QtWidgets import QInputDialog
-        en = getattr(self, "lang", "tr") == "en"
         
         new_name, ok = QInputDialog.getText(
             self,
-            "New Server" if en else "Yeni Sunucu",
-            "New server folder name:" if en else "Yeni sunucu klasörü adı:"
+            tx("New Server", "Yeni Sunucu"),
+            tx("New server folder name:", "Yeni sunucu klasörü adı:")
         )
         if ok and new_name.strip():
             clean_name = re.sub(r'[\\/*?:"<>|.]', '_', new_name.strip()).strip('_ ')
@@ -289,7 +277,7 @@ class ServerContentMixin:
             if not os.path.realpath(new_dir).startswith(os.path.realpath(self.servers_dir) + os.sep):
                 return
             if os.path.exists(new_dir):
-                self.log("[ERROR] A folder with this name already exists." if en else "[HATA] Bu isimde bir klasör zaten var.")
+                self.log(tx("[ERROR] A folder with this name already exists.", "[HATA] Bu isimde bir klasör zaten var."))
                 return
                 
             try:
@@ -304,15 +292,15 @@ class ServerContentMixin:
                 self.server_dir = new_dir
                 self.load_server_properties()
                     
-                self.log(f"[INFO] New server profile created: {new_dir}" if en else f"[BİLGİ] Yeni sunucu profili oluşturuldu: {new_dir}")
-                self.log("[INFO] Opening automatic software installer..." if en else "[BİLGİ] Otomatik yazılım kurulum ekranı açılıyor...")
+                self.log(tx(f"[INFO] New server profile created: {new_dir}", f"[BİLGİ] Yeni sunucu profili oluşturuldu: {new_dir}"))
+                self.log(tx("[INFO] Opening automatic software installer...", "[BİLGİ] Otomatik yazılım kurulum ekranı açılıyor..."))
                 
                 dialog = ServerSoftwareDialog(self, self.server_dir)
                 dialog.exec()
                 self.update_dashboard_cards()
                 
             except Exception as e:
-                self.log(f"[ERROR] Could not create folder: {e}" if en else f"[HATA] Klasör oluşturulamadı: {e}")
+                self.log(tx(f"[ERROR] Could not create folder: {e}", f"[HATA] Klasör oluşturulamadı: {e}"))
 
     def load_server_properties(self):
         props = self._get_server_instance().read_properties() if self.server_dir else ServerProperties()
@@ -338,7 +326,6 @@ class ServerContentMixin:
         self.chk_pvp.setChecked(props.pvp)
 
     def save_server_properties(self):
-        en = getattr(self, "lang", "tr") == "en"
         if not self.server_dir:
             return
         inst = self._get_server_instance()
@@ -365,7 +352,7 @@ class ServerContentMixin:
             return
         inst.write_properties(props)
         self._last_saved_props = (self.server_dir, props)
-        self.log("[INFO] Settings saved." if en else "[BİLGİ] Ayarlar kaydedildi.")
+        self.log(tx("[INFO] Settings saved.", "[BİLGİ] Ayarlar kaydedildi."))
         self.update_dashboard_cards()
 
     def refresh_backup_list(self):
@@ -378,14 +365,13 @@ class ServerContentMixin:
     def take_backup(self, checked=False):
         if not self.server_dir: return
         lang = getattr(self, "lang", "tr")
-        en = lang == "en"
         try:
             from sound_manager import SoundManager
             SoundManager.get_instance().play_click()
         except Exception:
             pass
         self.btn_take_backup.setEnabled(False)
-        self.log("[INFO] Starting backup..." if en else "[BİLGİ] Yedekleme başlatılıyor...")
+        self.log(tx("[INFO] Starting backup...", "[BİLGİ] Yedekleme başlatılıyor..."))
         
         if not hasattr(self, '_api_threads'): self._api_threads = []
         self._api_threads = [t for t in self._api_threads if t.isRunning()]
@@ -393,10 +379,10 @@ class ServerContentMixin:
         # Progress Dialog
         from PySide6.QtWidgets import QProgressDialog
         self._backup_progress = QProgressDialog(
-            "Preparing backup..." if en else "Yedekleme hazırlanıyor...",
+            tx("Preparing backup...", "Yedekleme hazırlanıyor..."),
             None, 0, 100, self
         )
-        self._backup_progress.setWindowTitle("Backup Operation" if en else "Yedekleme İşlemi")
+        self._backup_progress.setWindowTitle(tx("Backup Operation", "Yedekleme İşlemi"))
         self._backup_progress.setMinimumWidth(400)
         self._backup_progress.setStyleSheet("QProgressDialog { background-color: #2D2D30; color: white; } QProgressBar { border: 1px solid #555; border-radius: 5px; text-align: center; background: #1E1E1E; } QProgressBar::chunk { background-color: #007ACC; border-radius: 5px; } QLabel { color: white; font-size: 13px; }")
         self._backup_progress.setCancelButton(None)
@@ -417,7 +403,6 @@ class ServerContentMixin:
         thread.start()
 
     def on_backup_finished(self, success, message):
-        en = getattr(self, "lang", "tr") == "en"
         self.btn_take_backup.setEnabled(True)
         if hasattr(self, '_backup_progress') and self._backup_progress:
             self._backup_progress.setValue(100)
@@ -429,7 +414,7 @@ class ServerContentMixin:
                 SoundManager.get_instance().play_levelup()
             except Exception:
                 pass
-            self.log(f"[INFO] {message}" if en else f"[BİLGİ] {message}")
+            self.log(tx(f"[INFO] {message}", f"[BİLGİ] {message}"))
             self.refresh_backup_list()
         else:
             try:
@@ -437,19 +422,16 @@ class ServerContentMixin:
                 SoundManager.get_instance().play_error()
             except Exception:
                 pass
-            self.log(f"[ERROR] {message}" if en else f"[HATA] {message}")
+            self.log(tx(f"[ERROR] {message}", f"[HATA] {message}"))
 
     def restore_backup(self):
         if not self.server_dir: return
         lang = getattr(self, "lang", "tr")
-        en = lang == "en"
         if self.server_thread and (self.server_thread.isRunning() or getattr(self.server_thread, 'is_running', False)):
             QMessageBox.warning(
                 self,
-                "Warning" if en else "Uyarı",
-                "Cannot restore backup while the server is running. Please stop the server first."
-                if en else
-                "Sunucu çalışırken yedek geri yüklenemez. Lütfen önce sunucuyu durdurun."
+                tx("Warning", "Uyarı"),
+                tx("Cannot restore backup while the server is running. Please stop the server first.", "Sunucu çalışırken yedek geri yüklenemez. Lütfen önce sunucuyu durdurun.")
             )
             return
 
@@ -461,10 +443,8 @@ class ServerContentMixin:
             except (PermissionError, OSError):
                 QMessageBox.warning(
                     self,
-                    "Warning" if en else "Uyarı",
-                    "Server world files are currently in use by another process. Please wait for the server to fully shut down."
-                    if en else
-                    "Sunucu dünya dosyaları başka bir işlem tarafından kilitlenmiş. Lütfen sunucunun tamamen kapanmasını bekleyin."
+                    tx("Warning", "Uyarı"),
+                    tx("Server world files are currently in use by another process. Please wait for the server to fully shut down.", "Sunucu dünya dosyaları başka bir işlem tarafından kilitlenmiş. Lütfen sunucunun tamamen kapanmasını bekleyin.")
                 )
                 return
             
@@ -472,17 +452,15 @@ class ServerContentMixin:
         if not selected:
             QMessageBox.warning(
                 self,
-                "Warning" if en else "Uyarı",
-                "Please select a backup to restore." if en else "Lütfen geri yüklenecek bir yedek seçin."
+                tx("Warning", "Uyarı"),
+                tx("Please select a backup to restore.", "Lütfen geri yüklenecek bir yedek seçin.")
             )
             return
         
         reply = QMessageBox.question(
             self,
-            "Confirm" if en else "Onay",
-            "The selected backup will be restored. Existing files may be overwritten. Are you sure?"
-            if en else
-            "Seçilen yedek geri yüklenecek. Mevcut dosyalar üzerine yazılabilir. Emin misiniz?",
+            tx("Confirm", "Onay"),
+            tx("The selected backup will be restored. Existing files may be overwritten. Are you sure?", "Seçilen yedek geri yüklenecek. Mevcut dosyalar üzerine yazılabilir. Emin misiniz?"),
             QMessageBox.Yes | QMessageBox.No
         )
         if reply == QMessageBox.Yes:
@@ -492,7 +470,7 @@ class ServerContentMixin:
             except Exception:
                 pass
             self.btn_restore_backup.setEnabled(False)
-            self.log(f"[INFO] Restoring {selected.text()}..." if en else f"[BİLGİ] {selected.text()} geri yükleniyor...")
+            self.log(tx(f"[INFO] Restoring {selected.text()}...", f"[BİLGİ] {selected.text()} geri yükleniyor..."))
             
             if not hasattr(self, '_api_threads'): self._api_threads = []
             self._api_threads = [t for t in self._api_threads if t.isRunning()]
@@ -504,7 +482,6 @@ class ServerContentMixin:
             thread.start()
 
     def on_restore_finished(self, success, message):
-        en = getattr(self, "lang", "tr") == "en"
         self.btn_restore_backup.setEnabled(True)
         if success:
             try:
@@ -512,24 +489,23 @@ class ServerContentMixin:
                 SoundManager.get_instance().play_levelup()
             except Exception:
                 pass
-            self.log(f"[INFO] {message}" if en else f"[BİLGİ] {message}")
+            self.log(tx(f"[INFO] {message}", f"[BİLGİ] {message}"))
         else:
             try:
                 from sound_manager import SoundManager
                 SoundManager.get_instance().play_error()
             except Exception:
                 pass
-            self.log(f"[ERROR] {message}" if en else f"[HATA] {message}")
+            self.log(tx(f"[ERROR] {message}", f"[HATA] {message}"))
 
     def search_modrinth(self):
         if not self.btn_search_mod.isEnabled(): return
         query = self.mod_search_input.text().strip()
         if not query: return
-        en = getattr(self, "lang", "tr") == "en"
         
         project_type = "mod" if self.mod_type_combo.currentText() == "Mod" else "plugin"
         self.btn_search_mod.setEnabled(False)
-        self.lbl_mod_status.setText("Searching..." if en else "Aranıyor...")
+        self.lbl_mod_status.setText(tx("Searching...", "Aranıyor..."))
         self.mod_result_list.clear()
         
         if not hasattr(self, '_api_threads'): self._api_threads = []
@@ -542,16 +518,15 @@ class ServerContentMixin:
         thread.start()
 
     def on_search_finished(self, results):
-        en = getattr(self, "lang", "tr") == "en"
         self.btn_search_mod.setEnabled(True)
         if not results:
-            self.lbl_mod_status.setText("No results found." if en else "Sonuç bulunamadı.")
+            self.lbl_mod_status.setText(tx("No results found.", "Sonuç bulunamadı."))
             return
         
-        self.lbl_mod_status.setText(f"{len(results)} results found." if en else f"{len(results)} sonuç bulundu.")
+        self.lbl_mod_status.setText(tx(f"{len(results)} results found.", f"{len(results)} sonuç bulundu."))
         for item in results:
-            title = item.get("title", "Untitled" if en else "İsimsiz")
-            author = item.get("author", "Unknown" if en else "Bilinmiyor")
+            title = item.get("title", tx("Untitled", "İsimsiz"))
+            author = item.get("author", tx("Unknown", "Bilinmiyor"))
             desc = item.get("description", "")
             project_id = item.get("project_id", "")
             
@@ -563,7 +538,6 @@ class ServerContentMixin:
     def download_modrinth_project(self):
         if not self.server_dir: return
         lang = getattr(self, "lang", "tr")
-        en = lang == "en"
         selected = self.mod_result_list.currentItem()
         if not selected:
             try:
@@ -573,8 +547,8 @@ class ServerContentMixin:
                 pass
             QMessageBox.warning(
                 self,
-                "Warning" if en else "Uyarı",
-                "Please select a mod/plugin to download." if en else "Lütfen indirilecek modu/eklentiyi seçin."
+                tx("Warning", "Uyarı"),
+                tx("Please select a mod/plugin to download.", "Lütfen indirilecek modu/eklentiyi seçin.")
             )
             return
             
@@ -589,7 +563,7 @@ class ServerContentMixin:
         
         self.btn_download_mod.setEnabled(False)
         proj_title = selected.text().split(' (')[0]
-        self.lbl_mod_status.setText(f"Downloading {proj_title}..." if en else f"{proj_title} indiriliyor...")
+        self.lbl_mod_status.setText(tx(f"Downloading {proj_title}...", f"{proj_title} indiriliyor..."))
         
         if not hasattr(self, '_api_threads'): self._api_threads = []
         self._api_threads = [t for t in self._api_threads if t.isRunning()]
@@ -601,7 +575,6 @@ class ServerContentMixin:
         thread.start()
 
     def on_download_finished(self, success, message):
-        en = getattr(self, "lang", "tr") == "en"
         self.btn_download_mod.setEnabled(True)
         if success:
             try:
@@ -609,8 +582,8 @@ class ServerContentMixin:
                 SoundManager.get_instance().play_levelup()
             except Exception:
                 pass
-            self.lbl_mod_status.setText("Download completed!" if en else "İndirme tamamlandı!")
-            self.log(f"[INFO] {message}" if en else f"[BİLGİ] {message}")
+            self.lbl_mod_status.setText(tx("Download completed!", "İndirme tamamlandı!"))
+            self.log(tx(f"[INFO] {message}", f"[BİLGİ] {message}"))
             self.update_dashboard_cards()
         else:
             try:
@@ -618,13 +591,12 @@ class ServerContentMixin:
                 SoundManager.get_instance().play_error()
             except Exception:
                 pass
-            self.lbl_mod_status.setText("Download failed!" if en else "İndirme başarısız!")
-            self.log(f"[ERROR] {message}" if en else f"[HATA] {message}")
+            self.lbl_mod_status.setText(tx("Download failed!", "İndirme başarısız!"))
+            self.log(tx(f"[ERROR] {message}", f"[HATA] {message}"))
 
     def open_software_dialog(self):
-        en = getattr(self, "lang", "tr") == "en"
         if not self.server_dir:
-            self.log("[ERROR] Please select or create a server first." if en else "[HATA] Lütfen önce bir sunucu seçin veya oluşturun.")
+            self.log(tx("[ERROR] Please select or create a server first.", "[HATA] Lütfen önce bir sunucu seçin veya oluşturun."))
             return
             
         dialog = ServerSoftwareDialog(self, self.server_dir)
@@ -632,13 +604,10 @@ class ServerContentMixin:
         self.update_dashboard_cards()
 
     def open_server_folder(self):
-        en = getattr(self, "lang", "tr") == "en"
         if self.server_dir and os.path.exists(self.server_dir):
             from ui_components import safe_open_path
             if not safe_open_path(self.server_dir):
                 return
             self.log(
-                "[INFO] Server folder opened. You can drag mods into 'mods' and plugins into 'plugins'."
-                if en else
-                "[BİLGİ] Sunucu klasörü açıldı. Modlarınızı 'mods', eklentilerinizi 'plugins' klasörüne sürükleyebilirsiniz."
+                tx("[INFO] Server folder opened. You can drag mods into 'mods' and plugins into 'plugins'.", "[BİLGİ] Sunucu klasörü açıldı. Modlarınızı 'mods', eklentilerinizi 'plugins' klasörüne sürükleyebilirsiniz.")
             )

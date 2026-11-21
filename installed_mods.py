@@ -6,6 +6,7 @@ import os
 import re
 
 from ui_components import safe_open_path, _ensure_minecraft_fonts
+from i18n import tx, is_en
 
 _RE_LOADER = re.compile(r'(?:[-_+](fabric|forge|neoforge|quilt)(?:[-_+]|$))', re.IGNORECASE)
 _RE_FABRIC_API = re.compile(r'^fabric[-_]api', re.IGNORECASE)
@@ -194,7 +195,7 @@ class ModItemWidget(QWidget):
         self.del_btn.setObjectName("ModDelBtn")
         self.del_btn.setFixedSize(30, 30)
         self.del_btn.setCursor(Qt.PointingHandCursor)
-        self.del_btn.setToolTip("Delete Mod" if self.lang == "en" else "Modu Sil")
+        self.del_btn.setToolTip(tx("Delete Mod", "Modu Sil"))
         self.del_btn.clicked.connect(lambda x=None: self.delete_mod())
         layout.addWidget(self.del_btn)
 
@@ -250,14 +251,14 @@ class ModItemWidget(QWidget):
             on_style, off_style = "", ""
 
         if self.is_disabled:
-            self.toggle_btn.setText("OFF" if self.lang == "en" else "KAPALI")
-            self.toggle_btn.setToolTip("Enable Mod" if self.lang == "en" else "Modu Etkinleştir")
+            self.toggle_btn.setText(tx("OFF", "KAPALI"))
+            self.toggle_btn.setToolTip(tx("Enable Mod", "Modu Etkinleştir"))
             if off_style:
                 self.toggle_btn.setStyleSheet(off_style)
             self.name_lbl.setStyleSheet("color: #64748B;")
         else:
-            self.toggle_btn.setText("ON" if self.lang == "en" else "AÇIK")
-            self.toggle_btn.setToolTip("Disable Mod" if self.lang == "en" else "Modu Devre Dışı Bırak")
+            self.toggle_btn.setText(tx("ON", "AÇIK"))
+            self.toggle_btn.setToolTip(tx("Disable Mod", "Modu Devre Dışı Bırak"))
             if on_style:
                 self.toggle_btn.setStyleSheet(on_style)
             self.name_lbl.setStyleSheet("color: #F8FAFC;")
@@ -266,7 +267,7 @@ class ModItemWidget(QWidget):
         self.lang = lang
         self.update_toggle_style()
         if hasattr(self, "del_btn"):
-            self.del_btn.setToolTip("Delete Mod" if self.lang == "en" else "Modu Sil")
+            self.del_btn.setToolTip(tx("Delete Mod", "Modu Sil"))
             
     def toggle_mod(self):
         try:
@@ -293,12 +294,12 @@ class ModItemWidget(QWidget):
             except Exception:
                 pass
         except Exception as e:
-            err_msg = f"Could not change mod state:\n{e}" if self.lang == "en" else f"Mod durumu değiştirilemedi:\n{e}"
-            QMessageBox.warning(self, "Error" if self.lang == "en" else "Hata", err_msg)
+            err_msg = tx(f"Could not change mod state:\n{e}", f"Mod durumu değiştirilemedi:\n{e}")
+            QMessageBox.warning(self, tx("Error", "Hata"), err_msg)
             
     def delete_mod(self):
-        title = "Confirm" if self.lang == "en" else "Onay"
-        msg = "Are you sure you want to delete this mod?" if self.lang == "en" else "Bu modu silmek istediğinize emin misiniz?"
+        title = tx("Confirm", "Onay")
+        msg = tx("Are you sure you want to delete this mod?", "Bu modu silmek istediğinize emin misiniz?")
         reply = QMessageBox.question(self, title, msg, QMessageBox.Yes | QMessageBox.No)
         if reply == QMessageBox.Yes:
             try:
@@ -315,8 +316,8 @@ class ModItemWidget(QWidget):
                     SoundManager.get_instance().play_error()
                 except Exception:
                     pass
-                err_msg = f"Could not delete mod:\n{e}" if self.lang == "en" else f"Mod silinemedi:\n{e}"
-                QMessageBox.warning(self, "Error" if self.lang == "en" else "Hata", err_msg)
+                err_msg = tx(f"Could not delete mod:\n{e}", f"Mod silinemedi:\n{e}")
+                QMessageBox.warning(self, tx("Error", "Hata"), err_msg)
 
 _SCREENSHOT_ICON_CACHE = {}
 
@@ -393,7 +394,7 @@ class InstalledModsPanel(QWidget):
         search_bar_layout.setSpacing(8)
 
         self.mod_search_input = QLineEdit()
-        self.mod_search_input.setPlaceholderText("Modlarda ara..." if self.lang == "tr" else "Search installed mods...")
+        self.mod_search_input.setPlaceholderText(tx("Search installed mods...", "Modlarda ara..."))
         self.mod_search_input.setClearButtonEnabled(True)
         self.mod_search_input.setStyleSheet("""
             QLineEdit {
@@ -536,7 +537,7 @@ class InstalledModsPanel(QWidget):
             except Exception:
                 pass
         self.sub_stack.setCurrentIndex(index)
-        en = self.lang == "en"
+        en = is_en()
         titles = (
             ["Installed Mods", "Saved Worlds", "Screenshots", "Logs & Crash Analyzer"]
             if en else
@@ -798,7 +799,7 @@ class InstalledModsPanel(QWidget):
 
     def set_language(self, lang="tr"):
         self.lang = lang
-        en = lang == "en"
+        en = is_en(lang)
         tab_labels = (
             ["MODS", "WORLDS", "SCREENSHOTS", "LOGS / CRASH"]
             if en else
@@ -807,9 +808,9 @@ class InstalledModsPanel(QWidget):
         for i, lbl in enumerate(tab_labels):
             self.sub_tab_btns[i].setText(lbl)
         if hasattr(self, "install_engine_btn"):
-            self.install_engine_btn.setText("Install Loader" if en else "Motor Kur (Forge/Fabric)")
+            self.install_engine_btn.setText(tx("Install Loader", "Motor Kur (Forge/Fabric)", lang))
         if hasattr(self, "mod_search_input"):
-            self.mod_search_input.setPlaceholderText("Search installed mods..." if en else "Modlarda ara...")
+            self.mod_search_input.setPlaceholderText(tx("Search installed mods...", "Modlarda ara...", lang))
         if hasattr(self, "mod_search_input") and hasattr(self, "_filter_mods"):
             self._filter_mods(self.mod_search_input.text())
         if hasattr(self, "mod_list"):
@@ -817,23 +818,23 @@ class InstalledModsPanel(QWidget):
                 w = self.mod_list.itemWidget(self.mod_list.item(i))
                 if w and hasattr(w, "set_language"):
                     w.set_language(lang)
-        self.btn_world_backup.setText("Backup .zip" if en else ".zip Yedekle")
-        self.btn_world_folder.setText("Open Folder" if en else "Klasörü Aç")
-        self.btn_world_del.setText("Delete" if en else "Sil")
-        self.btn_shot_copy.setText("Copy Image" if en else "Panoya Kopyala")
-        self.btn_shot_folder.setText("Open Folder" if en else "Klasörü Aç")
-        self.btn_shot_del.setText("Delete" if en else "Sil")
-        self.btn_log_refresh.setText("Refresh" if en else "Yenile")
-        self.btn_log_copy.setText("Copy Report" if en else "Raporu Kopyala")
-        self.btn_log_folder.setText("Logs Folder" if en else "Log Klasörü")
+        self.btn_world_backup.setText(tx("Backup .zip", ".zip Yedekle", lang))
+        self.btn_world_folder.setText(tx("Open Folder", "Klasörü Aç", lang))
+        self.btn_world_del.setText(tx("Delete", "Sil", lang))
+        self.btn_shot_copy.setText(tx("Copy Image", "Panoya Kopyala", lang))
+        self.btn_shot_folder.setText(tx("Open Folder", "Klasörü Aç", lang))
+        self.btn_shot_del.setText(tx("Delete", "Sil", lang))
+        self.btn_log_refresh.setText(tx("Refresh", "Yenile", lang))
+        self.btn_log_copy.setText(tx("Copy Report", "Raporu Kopyala", lang))
+        self.btn_log_folder.setText(tx("Logs Folder", "Log Klasörü", lang))
 
     def open_engine_installer(self):
         if not self.pdata or not self.pid or not self.main_window:
             from PySide6.QtWidgets import QMessageBox
             QMessageBox.information(
                 self,
-                "Info" if self.lang == "en" else "Bilgi",
-                "Please select a profile first." if self.lang == "en" else "Lütfen önce bir profil seçin."
+                tx("Info", "Bilgi"),
+                tx("Please select a profile first.", "Lütfen önce bir profil seçin.")
             )
             return
         from engine_installer import EngineInstallDialog
@@ -901,8 +902,7 @@ class InstalledModsPanel(QWidget):
     def _update_mod_count_label(self, visible_count: int, total_count: int):
         if not hasattr(self, "mod_count_lbl"):
             return
-        en = self.lang == "en"
-        suffix = "mods" if en else "mod"
+        suffix = tx("mods", "mod")
         query = self.mod_search_input.text().strip() if hasattr(self, "mod_search_input") else ""
         if query:
             self.mod_count_lbl.setText(f"{visible_count} / {total_count} {suffix}")
@@ -913,7 +913,7 @@ class InstalledModsPanel(QWidget):
         self._mod_load_gen = getattr(self, "_mod_load_gen", 0) + 1
         gen = self._mod_load_gen
         self.mod_list.clear()
-        empty_txt = "No mods installed in this profile." if self.lang == "en" else "Bu profilde henüz mod yok."
+        empty_txt = tx("No mods installed in this profile.", "Bu profilde henüz mod yok.")
         if not self.current_dir or not os.path.exists(self.current_dir):
             self._last_loaded_count = 0
             self._is_batch_loading = False
@@ -984,18 +984,17 @@ class InstalledModsPanel(QWidget):
     def refresh_worlds(self):
         import datetime
         self.world_list.clear()
-        en = self.lang == "en"
         root = self._get_profile_root()
         saves_dir = os.path.join(root, "saves") if root else None
         if not saves_dir or not os.path.exists(saves_dir):
-            item = QListWidgetItem("No saved worlds found." if en else "Bu profilde henüz kayıtlı dünya yok.")
+            item = QListWidgetItem(tx("No saved worlds found.", "Bu profilde henüz kayıtlı dünya yok."))
             item.setTextAlignment(Qt.AlignCenter)
             item.setFlags(Qt.NoItemFlags)
             self.world_list.addItem(item)
             return
         worlds = [d for d in os.listdir(saves_dir) if os.path.isdir(os.path.join(saves_dir, d))]
         if not worlds:
-            item = QListWidgetItem("No saved worlds found." if en else "Bu profilde henüz kayıtlı dünya yok.")
+            item = QListWidgetItem(tx("No saved worlds found.", "Bu profilde henüz kayıtlı dünya yok."))
             item.setTextAlignment(Qt.AlignCenter)
             item.setFlags(Qt.NoItemFlags)
             self.world_list.addItem(item)
@@ -1007,7 +1006,7 @@ class InstalledModsPanel(QWidget):
             level_dat = os.path.join(w_path, "level.dat")
             latest_mtime = os.path.getmtime(level_dat) if os.path.exists(level_dat) else os.path.getmtime(w_path)
             dt_str = datetime.datetime.fromtimestamp(latest_mtime).strftime("%Y-%m-%d %H:%M")
-            calc_txt = "calculating..." if en else "hesaplanıyor..."
+            calc_txt = tx("calculating...", "hesaplanıyor...")
             item = QListWidgetItem(f"{w}   •   {calc_txt}   •   {dt_str}")
             item.setData(Qt.UserRole, w_path)
             self.world_list.addItem(item)
@@ -1038,15 +1037,14 @@ class InstalledModsPanel(QWidget):
 
     def backup_selected_world(self):
         import datetime
-        en = self.lang == "en"
         item = self.world_list.currentItem()
         w_path = item.data(Qt.UserRole) if item else None
         if not w_path or not os.path.exists(w_path):
-            QMessageBox.information(self, "Info" if en else "Bilgi", "Please select a world first." if en else "Lütfen önce listeden bir dünya seçin.")
+            QMessageBox.information(self, tx("Info", "Bilgi"), tx("Please select a world first.", "Lütfen önce listeden bir dünya seçin."))
             return
 
         if getattr(self, '_world_backup_thread', None) and self._world_backup_thread.isRunning():
-            QMessageBox.warning(self, "Warning" if en else "Uyarı", "A backup is already in progress, please wait." if en else "Zaten devam eden bir yedekleme var, lütfen bekleyin.")
+            QMessageBox.warning(self, tx("Warning", "Uyarı"), tx("A backup is already in progress, please wait.", "Zaten devam eden bir yedekleme var, lütfen bekleyin."))
             return
 
         root = self._get_profile_root()
@@ -1063,16 +1061,15 @@ class InstalledModsPanel(QWidget):
             pass
 
         self.btn_world_backup.setEnabled(False)
-        self.btn_world_backup.setText("Archiving..." if en else "Zipleniyor...")
+        self.btn_world_backup.setText(tx("Archiving...", "Zipleniyor..."))
 
         self._world_backup_thread = WorldBackupThread(base_zip, w_path, parent=self)
         self._world_backup_thread.backup_finished.connect(self._on_world_backup_finished)
         self._world_backup_thread.start()
 
     def _on_world_backup_finished(self, success, result):
-        en = self.lang == "en"
         self.btn_world_backup.setEnabled(True)
-        self.btn_world_backup.setText("Backup .zip" if en else ".zip Yedekle")
+        self.btn_world_backup.setText(tx("Backup .zip", ".zip Yedekle"))
         if success:
             try:
                 from sound_manager import SoundManager
@@ -1081,8 +1078,8 @@ class InstalledModsPanel(QWidget):
                 pass
             QMessageBox.information(
                 self,
-                "Backup Created" if en else "Yedek Alındı",
-                f"{'World backed up to:' if en else 'Dünya başarıyla yedeklendi:'}\n{result}"
+                tx("Backup Created", "Yedek Alındı"),
+                f"{tx('World backed up to:', 'Dünya başarıyla yedeklendi:')}\n{result}"
             )
         else:
             try:
@@ -1090,7 +1087,7 @@ class InstalledModsPanel(QWidget):
                 SoundManager.get_instance().play_error()
             except Exception:
                 pass
-            QMessageBox.warning(self, "Error" if en else "Hata", result)
+            QMessageBox.warning(self, tx("Error", "Hata"), result)
 
     def open_worlds_folder(self):
         root = self._get_profile_root()
@@ -1102,7 +1099,6 @@ class InstalledModsPanel(QWidget):
 
     def delete_selected_world(self):
         import shutil
-        en = self.lang == "en"
         item = self.world_list.currentItem()
         w_path = item.data(Qt.UserRole) if item else None
         if not w_path or not os.path.exists(w_path):
@@ -1115,8 +1111,8 @@ class InstalledModsPanel(QWidget):
         if not (w_real.startswith(saves_real + os.sep) and os.path.isdir(w_real)):
             return
         w_name = os.path.basename(w_real)
-        msg = f"Delete world '{w_name}' permanently?" if en else f"'{w_name}' dünyasını kalıcı olarak silmek istediğinize emin misiniz?"
-        if QMessageBox.question(self, "Confirm" if en else "Onay", msg, QMessageBox.Yes | QMessageBox.No) == QMessageBox.Yes:
+        msg = tx(f"Delete world '{w_name}' permanently?", f"'{w_name}' dünyasını kalıcı olarak silmek istediğinize emin misiniz?")
+        if QMessageBox.question(self, tx("Confirm", "Onay"), msg, QMessageBox.Yes | QMessageBox.No) == QMessageBox.Yes:
             try:
                 from sound_manager import SoundManager
                 SoundManager.get_instance().play_break()
@@ -1126,16 +1122,15 @@ class InstalledModsPanel(QWidget):
                 shutil.rmtree(w_real)
                 self.refresh_worlds()
             except Exception as e:
-                QMessageBox.warning(self, "Error" if en else "Hata", str(e))
+                QMessageBox.warning(self, tx("Error", "Hata"), str(e))
 
     def refresh_screenshots(self):
         import datetime
         from PySide6.QtGui import QIcon, QPixmap
         self.shot_list.clear()
-        en = self.lang == "en"
         root = self._get_profile_root()
         shots_dir = os.path.join(root, "screenshots") if root else None
-        empty_txt = "No screenshots yet." if en else "Bu profilde henüz ekran görüntüsü yok."
+        empty_txt = tx("No screenshots yet.", "Bu profilde henüz ekran görüntüsü yok.")
         if not shots_dir or not os.path.exists(shots_dir):
             item = QListWidgetItem(empty_txt)
             item.setTextAlignment(Qt.AlignCenter)
@@ -1188,7 +1183,6 @@ class InstalledModsPanel(QWidget):
     def copy_selected_screenshot(self):
         from PySide6.QtWidgets import QApplication
         from PySide6.QtGui import QImage
-        en = self.lang == "en"
         item = self.shot_list.currentItem()
         fpath = item.data(Qt.UserRole) if item else None
         if not fpath or not os.path.exists(fpath):
@@ -1201,7 +1195,7 @@ class InstalledModsPanel(QWidget):
             except Exception:
                 pass
             QApplication.clipboard().setImage(img)
-            QMessageBox.information(self, "Copied" if en else "Kopyalandı", "Screenshot copied to clipboard!" if en else "Ekran görüntüsü panoya kopyalandı!")
+            QMessageBox.information(self, tx("Copied", "Kopyalandı"), tx("Screenshot copied to clipboard!", "Ekran görüntüsü panoya kopyalandı!"))
 
     def open_screenshots_folder(self):
         root = self._get_profile_root()
@@ -1212,7 +1206,6 @@ class InstalledModsPanel(QWidget):
         safe_open_path(shots_dir)
 
     def delete_selected_screenshot(self):
-        en = self.lang == "en"
         item = self.shot_list.currentItem()
         fpath = item.data(Qt.UserRole) if item else None
         if not fpath or not os.path.exists(fpath):
@@ -1224,7 +1217,7 @@ class InstalledModsPanel(QWidget):
         f_real = os.path.realpath(fpath)
         if not (f_real.startswith(shots_real + os.sep) and os.path.isfile(f_real)):
             return
-        if QMessageBox.question(self, "Confirm" if en else "Onay", "Delete this screenshot?" if en else "Bu ekran görüntüsü silinsin mi?", QMessageBox.Yes | QMessageBox.No) == QMessageBox.Yes:
+        if QMessageBox.question(self, tx("Confirm", "Onay"), tx("Delete this screenshot?", "Bu ekran görüntüsü silinsin mi?"), QMessageBox.Yes | QMessageBox.No) == QMessageBox.Yes:
             try:
                 from sound_manager import SoundManager
                 SoundManager.get_instance().play_break()
@@ -1234,52 +1227,40 @@ class InstalledModsPanel(QWidget):
                 os.remove(f_real)
                 self.refresh_screenshots()
             except Exception as e:
-                QMessageBox.warning(self, "Error" if en else "Hata", str(e))
+                QMessageBox.warning(self, tx("Error", "Hata"), str(e))
 
     def _diagnose_log_text(self, content, is_crash_report=False, exit_code=0):
         import re
-        en = self.lang == "en"
         if not content.strip():
-            return "No log data generated yet." if en else "Henüz log veya çökme kaydı oluşmadı."
+            return tx("No log data generated yet.", "Henüz log veya çökme kaydı oluşmadı.")
         if "OutOfMemoryError" in content or "Java heap space" in content:
             return (
-                "Diagnosis: Out of Memory (RAM). Increase profile RAM in Settings or Profile Edit."
-                if en else
-                "Teşhis: Bellek (RAM) Yetersizliği (`OutOfMemoryError`). Profilin RAM miktarını artırın."
+                tx("Diagnosis: Out of Memory (RAM). Increase profile RAM in Settings or Profile Edit.", "Teşhis: Bellek (RAM) Yetersizliği (`OutOfMemoryError`). Profilin RAM miktarını artırın.")
             )
         if "UnsupportedClassVersionError" in content or "class file version" in content:
             return (
-                "Diagnosis: Incompatible Java Version (`UnsupportedClassVersionError`). Reset custom Java path in Settings or install Java 17/21."
-                if en else
-                "Teşhis: Uyumsuz Java Sürümü (`UnsupportedClassVersionError`). Ayarlar'dan Özel Java Yolunu sıfırlayın veya uygun Java (17/21) sürümünü seçin."
+                tx("Diagnosis: Incompatible Java Version (`UnsupportedClassVersionError`). Reset custom Java path in Settings or install Java 17/21.", "Teşhis: Uyumsuz Java Sürümü (`UnsupportedClassVersionError`). Ayarlar'dan Özel Java Yolunu sıfırlayın veya uygun Java (17/21) sürümünü seçin.")
             )
         mod_match = re.search(r"(?:Mod ID:\s*'[^']+'|Missing or unsupported mandatory dependencies|missing mandatory dependencies|ModResolutionException|FormattedException|ModLoadingException|requires\s+[a-z0-9_]+\s+[0-9])[^\n]{0,120}", content, re.IGNORECASE)
         if mod_match or "Missing or unsupported mandatory dependencies" in content or "net.fabricmc.loader.impl.FormattedException" in content or "ModLoadingException" in content:
             snippet = mod_match.group(0).strip() if mod_match else ""
             return (
-                f"Diagnosis: Missing or incompatible Mod dependency! {snippet}"
-                if en else
-                f"Teşhis: Eksik kütüphane modu veya uyumsuz mod çakışması! ({snippet})"
+                tx(f"Diagnosis: Missing or incompatible Mod dependency! {snippet}", f"Teşhis: Eksik kütüphane modu veya uyumsuz mod çakışması! ({snippet})")
             )
         if "MixinApplyError" in content or "MixinTransformerError" in content or "MixinPrepareError" in content:
             return (
-                "Diagnosis: Mixin Mod Conflict (`MixinApplyError`). Disable recently added mods in the Mods tab."
-                if en else
-                "Teşhis: Mixin Mod Çakışması (`MixinApplyError`). Son eklediğiniz modları Modlar sekmesinden devre dışı bırakıp deneyin."
+                tx("Diagnosis: Mixin Mod Conflict (`MixinApplyError`). Disable recently added mods in the Mods tab.", "Teşhis: Mixin Mod Çakışması (`MixinApplyError`). Son eklediğiniz modları Modlar sekmesinden devre dışı bırakıp deneyin.")
             )
         if is_crash_report or (exit_code and exit_code != 0):
             return (
-                f"Crash / Non-zero exit detected (Code: {exit_code}). Check stack trace below."
-                if en else
-                f"Oyun hata ile kapandı (Çıkış kodu: {exit_code}). Aşağıdaki hata dökümünü inceleyin."
+                tx(f"Crash / Non-zero exit detected (Code: {exit_code}). Check stack trace below.", f"Oyun hata ile kapandı (Çıkış kodu: {exit_code}). Aşağıdaki hata dökümünü inceleyin.")
             )
-        return "Latest session log looks healthy (no crash signature detected)." if en else "Son oturum logu normal görünüyor (çökme imzası tespit edilmedi)."
+        return tx("Latest session log looks healthy (no crash signature detected).", "Son oturum logu normal görünüyor (çökme imzası tespit edilmedi).")
 
     def refresh_logs(self, exit_code=0):
         root = self._get_profile_root()
-        en = self.lang == "en"
         if not root or not os.path.exists(root):
-            self.lbl_crash_diagnosis.setText("Select a profile first." if en else "Lütfen önce bir profil seçin.")
+            self.lbl_crash_diagnosis.setText(tx("Select a profile first.", "Lütfen önce bir profil seçin."))
             self.log_viewer.setPlainText("")
             return
         crash_dir = os.path.join(root, "crash-reports")
@@ -1297,7 +1278,7 @@ class InstalledModsPanel(QWidget):
         if not chosen_file and os.path.exists(latest_log):
             chosen_file = latest_log
         if not chosen_file:
-            self.lbl_crash_diagnosis.setText("No logs or crash reports found in this profile yet." if en else "Bu profilde henüz log veya çökme raporu bulunmuyor.")
+            self.lbl_crash_diagnosis.setText(tx("No logs or crash reports found in this profile yet.", "Bu profilde henüz log veya çökme raporu bulunmuyor."))
             self.log_viewer.setPlainText("")
             return
         try:
@@ -1329,7 +1310,6 @@ class InstalledModsPanel(QWidget):
 
     def copy_log_report(self):
         from PySide6.QtWidgets import QApplication
-        en = self.lang == "en"
         txt = self.lbl_crash_diagnosis.text() + "\n\n" + self.log_viewer.toPlainText()
         try:
             from sound_manager import SoundManager
@@ -1337,7 +1317,7 @@ class InstalledModsPanel(QWidget):
         except Exception:
             pass
         QApplication.clipboard().setText(txt)
-        QMessageBox.information(self, "Copied" if en else "Kopyalandı", "Crash/Log report copied to clipboard!" if en else "Log ve teşhis raporu panoya kopyalandı!")
+        QMessageBox.information(self, tx("Copied", "Kopyalandı"), tx("Crash/Log report copied to clipboard!", "Log ve teşhis raporu panoya kopyalandı!"))
 
     def open_logs_folder(self):
         root = self._get_profile_root()

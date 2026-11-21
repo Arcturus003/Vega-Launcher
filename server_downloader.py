@@ -5,6 +5,7 @@ from PySide6.QtWidgets import (QDialog, QVBoxLayout, QLabel, QComboBox,
 from mod_manager import ModrinthAPI
 from sound_manager import SoundManager
 from runtime_provisioner import RuntimeProvisioner, DEFAULT_PROVISIONER
+from i18n import tx, is_en
 
 _active_download_threads = []
 
@@ -25,7 +26,6 @@ class ServerDownloadThread(QThread):
     def run(self):
         # Server download and provisioning delegating to RuntimeProvisioner using headers=ModrinthAPI.HEADERS
         self.is_downloading = True
-        en = self.lang == "en"
         try:
             self.provisioner.provision_server_runtime(
                 self.software,
@@ -38,7 +38,7 @@ class ServerDownloadThread(QThread):
             )
             self.finished_dl.emit(True)
         except Exception as e:
-            self.log_msg.emit(f"[ERROR] Download failed: {e}" if en else f"[HATA] İndirme başarısız: {e}")
+            self.log_msg.emit(tx(f"[ERROR] Download failed: {e}", f"[HATA] İndirme başarısız: {e}", self.lang))
             self.finished_dl.emit(False)
         finally:
             self.is_downloading = False
@@ -61,15 +61,15 @@ class ServerSoftwareDialog(QDialog):
                 self.lang = p.lang
                 break
             p = getattr(p, "parent", lambda: None)()
-        en = (self.lang == "en")
+        en = is_en()
 
-        self.setWindowTitle("Change Server Software / Engine" if en else "Yazılım / Motor Değiştir")
+        self.setWindowTitle(tx("Change Server Software / Engine", "Yazılım / Motor Değiştir"))
         self.setFixedSize(400, 250)
         self.setStyleSheet("background-color: #2D2D30; color: white;")
         
         layout = QVBoxLayout(self)
         
-        lbl = QLabel("Server Software (Mod/Plugin Framework):" if en else "Sunucu Yazılımı (Mod/Eklenti Altyapısı):")
+        lbl = QLabel(tx("Server Software (Mod/Plugin Framework):", "Sunucu Yazılımı (Mod/Eklenti Altyapısı):"))
         layout.addWidget(lbl)
         
         self.combo_software = QComboBox()
@@ -81,7 +81,7 @@ class ServerSoftwareDialog(QDialog):
         self.combo_software.setStyleSheet("padding: 5px; background: #1E1E1E;")
         layout.addWidget(self.combo_software)
         
-        lbl2 = QLabel("Version:" if en else "Sürüm:")
+        lbl2 = QLabel(tx("Version:", "Sürüm:"))
         layout.addWidget(lbl2)
         
         self.combo_version = QComboBox()
@@ -96,7 +96,7 @@ class ServerSoftwareDialog(QDialog):
         self.lbl_status = QLabel("")
         layout.addWidget(self.lbl_status)
         
-        self.btn_install = QPushButton("Install Software" if en else "Yazılımı Kur")
+        self.btn_install = QPushButton(tx("Install Software", "Yazılımı Kur"))
         self.btn_install.setObjectName("PrimaryAccentButton")
         self.btn_install.setCursor(Qt.PointingHandCursor)
         self.btn_install.clicked.connect(self.install_software)
@@ -119,7 +119,7 @@ class ServerSoftwareDialog(QDialog):
             self.combo_version.hide()
             self.btn_install.hide()
             self.setFixedSize(400, 100)
-            self.setWindowTitle("Automatic Installation" if en else "Otomatik Kurulum")
+            self.setWindowTitle(tx("Automatic Installation", "Otomatik Kurulum"))
             
             from PySide6.QtCore import QTimer
             self._auto_install_timer = QTimer(self)
@@ -128,24 +128,21 @@ class ServerSoftwareDialog(QDialog):
             self._auto_install_timer.start(500)
         
     def closeEvent(self, event):
-        en = (self.lang == "en")
         if self.dl_thread and self.dl_thread.is_downloading:
-            QMessageBox.warning(self, "Warning" if en else "Uyarı", "Download in progress, please wait!" if en else "İndirme işlemi devam ediyor, lütfen bekleyin!")
+            QMessageBox.warning(self, tx("Warning", "Uyarı"), tx("Download in progress, please wait!", "İndirme işlemi devam ediyor, lütfen bekleyin!"))
             event.ignore()
         else:
             event.accept()
 
     def reject(self):
-        en = (self.lang == "en")
         if self.dl_thread and self.dl_thread.is_downloading:
-            QMessageBox.warning(self, "Warning" if en else "Uyarı", "Download in progress, please wait!" if en else "İndirme işlemi devam ediyor, lütfen bekleyin!")
+            QMessageBox.warning(self, tx("Warning", "Uyarı"), tx("Download in progress, please wait!", "İndirme işlemi devam ediyor, lütfen bekleyin!"))
             return
         super().reject()
             
     def install_software(self):
-        en = (self.lang == "en")
         if not self.server_dir:
-            self.lbl_status.setText("No valid server selected!" if en else "Geçerli bir sunucu seçili değil!")
+            self.lbl_status.setText(tx("No valid server selected!", "Geçerli bir sunucu seçili değil!"))
             return
             
         try:
@@ -159,7 +156,7 @@ class ServerSoftwareDialog(QDialog):
         target_jar = os.path.join(self.server_dir, "server.jar")
         
         self.btn_install.setEnabled(False)
-        self.lbl_status.setText(f"Downloading {software} {version}..." if en else f"{software} {version} indiriliyor...")
+        self.lbl_status.setText(tx(f"Downloading {software} {version}...", f"{software} {version} indiriliyor..."))
         self.progress.setValue(0)
         
         self.dl_thread = ServerDownloadThread(software, version, target_jar, parent=None, lang=self.lang)
@@ -180,7 +177,6 @@ class ServerSoftwareDialog(QDialog):
         self.dl_thread.start()
         
     def on_finished(self, success):
-        en = (self.lang == "en")
         self.btn_install.setEnabled(True)
         try:
             from sound_manager import SoundManager
@@ -193,15 +189,15 @@ class ServerSoftwareDialog(QDialog):
         if success:
             QMessageBox.information(
                 self,
-                "Success" if en else "Başarılı",
-                "Software updated successfully!\nYou can check your mods or plugins folder." if en else "Yazılım başarıyla güncellendi!\nMods veya Plugins klasörünüzü kontrol edebilirsiniz."
+                tx("Success", "Başarılı"),
+                tx("Software updated successfully!\nYou can check your mods or plugins folder.", "Yazılım başarıyla güncellendi!\nMods veya Plugins klasörünüzü kontrol edebilirsiniz.")
             )
             self.accept()
         else:
             if not self.btn_install.isVisible():
                 QMessageBox.warning(
                     self,
-                    "Error" if en else "Hata",
-                    "Installation failed or unsupported software." if en else "Kurulum başarısız oldu veya desteklenmeyen yazılım."
+                    tx("Error", "Hata"),
+                    tx("Installation failed or unsupported software.", "Kurulum başarısız oldu veya desteklenmeyen yazılım.")
                 )
                 self.reject()

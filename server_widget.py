@@ -17,6 +17,7 @@ from server_lifecycle import ServerLifecycleMixin
 from server_pages import ServerPagesMixin
 from server_content import (ServerContentMixin, BackupThread, RestoreThread, ProfileSelectDialog,
                             get_base_dir, detect_server_loader_and_version)
+from i18n import tx, is_en
 
 
 
@@ -198,16 +199,14 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
 
     def set_language(self, lang="tr"):
         self.lang = lang
-        en = lang == "en"
+        en = is_en(lang)
         if self.server_thread:
             self.server_thread.lang = lang
-        self.lbl_srv_title.setText("Server Profiles" if en else "Sunucu Profilleri")
+        self.lbl_srv_title.setText(tx("Server Profiles", "Sunucu Profilleri", lang))
         self.lbl_srv_info.setText(
-            "Create different servers and switch between them anytime."
-            if en else
-            "Farklı sunucular oluşturun ve istediğiniz zaman aralarında geçiş yapın."
+            tx("Create different servers and switch between them anytime.", "Farklı sunucular oluşturun ve istediğiniz zaman aralarında geçiş yapın.", lang)
         )
-        self.lbl_srv_sel.setText("Select Server:" if en else "Sunucu Seç:")
+        self.lbl_srv_sel.setText(tx("Select Server:", "Sunucu Seç:", lang))
         tab_texts = (
             ["Dashboard", "Console", "Settings", "Players", "Backups", "Mods/Plugins"]
             if en else
@@ -217,85 +216,81 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
             if i < self.side_tabs.count():
                 self.side_tabs.item(i).setText(txt)
 
-        self.lbl_card_sw_hdr.setText("SOFTWARE & WORLD" if en else "YAZILIM & DÜNYA")
-        self.lbl_card_addr_hdr.setText("SERVER ADDRESS" if en else "BAĞLANTI ADRESİ")
-        self.lbl_card_address_sub.setText("Copy" if en else "Kopyala")
-        self.lbl_card_pl_hdr.setText("PLAYERS" if en else "OYUNCULAR")
-        self.lbl_card_players_sub.setText("Go to Players ➔" if en else "Oyunculara git ➔")
-        self.lbl_card_cnt_hdr.setText("MODS & BACKUPS" if en else "MOD & YEDEK")
-        self.lbl_card_content_sub.setText("Mods & Backups ➔" if en else "Modlar & Yedekler ➔")
+        self.lbl_card_sw_hdr.setText(tx("SOFTWARE & WORLD", "YAZILIM & DÜNYA", lang))
+        self.lbl_card_addr_hdr.setText(tx("SERVER ADDRESS", "BAĞLANTI ADRESİ", lang))
+        self.lbl_card_address_sub.setText(tx("Copy", "Kopyala", lang))
+        self.lbl_card_pl_hdr.setText(tx("PLAYERS", "OYUNCULAR", lang))
+        self.lbl_card_players_sub.setText(tx("Go to Players ➔", "Oyunculara git ➔", lang))
+        self.lbl_card_cnt_hdr.setText(tx("MODS & BACKUPS", "MOD & YEDEK", lang))
+        self.lbl_card_content_sub.setText(tx("Mods & Backups ➔", "Modlar & Yedekler ➔", lang))
 
-        self.lbl_mc_title.setText("Console" if en else "Konsol")
-        self.btn_goto_console.setText("Full Console ➔" if en else "Tam Konsol ➔")
-        self.mini_console.setPlaceholderText("Live server logs will stream here..." if en else "Sunucu logları burada canlı olarak akacaktır...")
-        self.mini_cmd_input.setPlaceholderText("Send command to server... (e.g. op yourname)" if en else "Sunucuya komut gönder... (örn: op isminiz)")
-        self.btn_mini_send.setText("Send" if en else "Gönder")
+        self.lbl_mc_title.setText(tx("Console", "Konsol", lang))
+        self.btn_goto_console.setText(tx("Full Console ➔", "Tam Konsol ➔", lang))
+        self.mini_console.setPlaceholderText(tx("Live server logs will stream here...", "Sunucu logları burada canlı olarak akacaktır...", lang))
+        self.mini_cmd_input.setPlaceholderText(tx("Send command to server... (e.g. op yourname)", "Sunucuya komut gönder... (örn: op isminiz)", lang))
+        self.btn_mini_send.setText(tx("Send", "Gönder", lang))
 
-        self.lbl_ram_gb.setText("Memory (RAM) GB:" if en else "Bellek (RAM) GB:")
+        self.lbl_ram_gb.setText(tx("Memory (RAM) GB:", "Bellek (RAM) GB:", lang))
         is_running = bool(self.server_thread and getattr(self.server_thread, "is_running", False))
         cur_status = self.lbl_server_status.text()
         if "Başlatılıyor" in cur_status or "Starting" in cur_status:
-            self.lbl_server_status.setText("🟡 Status: Starting..." if en else "🟡 Durum: Başlatılıyor...")
+            self.lbl_server_status.setText(tx("🟡 Status: Starting...", "🟡 Durum: Başlatılıyor...", lang))
         elif is_running:
-            self.lbl_server_status.setText("🟢 Status: Online" if en else "🟢 Durum: Açık")
+            self.lbl_server_status.setText(tx("🟢 Status: Online", "🟢 Durum: Açık", lang))
         else:
-            self.lbl_server_status.setText("🔴 Status: Offline" if en else "🔴 Durum: Kapalı")
+            self.lbl_server_status.setText(tx("🔴 Status: Offline", "🔴 Durum: Kapalı", lang))
 
-        self.btn_start.setText("Start Server" if en else "Sunucuyu Başlat")
+        self.btn_start.setText(tx("Start Server", "Sunucuyu Başlat", lang))
         if self.btn_stop.text() in ("Kapatmaya Zorla", "Force Stop"):
-            self.btn_stop.setText("Force Stop" if en else "Kapatmaya Zorla")
+            self.btn_stop.setText(tx("Force Stop", "Kapatmaya Zorla", lang))
         else:
-            self.btn_stop.setText("Stop Server" if en else "Sunucuyu Durdur")
-        self.btn_new_server.setText("Create New Server" if en else "Yeni Sunucu Oluştur")
-        self.btn_change_software.setText("Change Software/Version" if en else "Yazılım/Sürüm Değiştir")
-        self.btn_open_folder.setText("Open Server Folder (Mods/Plugins)" if en else "Sunucu Dosyalarını Aç (Mod/Plugin Yükle)")
-        self.btn_import_profile.setText("Export Client Profile to Server" if en else "İstemci Profilini Sunucuya Aktar")
-        self.btn_delete_server.setText("Delete Server Permanently" if en else "Sunucuyu Tamamen Sil")
+            self.btn_stop.setText(tx("Stop Server", "Sunucuyu Durdur", lang))
+        self.btn_new_server.setText(tx("Create New Server", "Yeni Sunucu Oluştur", lang))
+        self.btn_change_software.setText(tx("Change Software/Version", "Yazılım/Sürüm Değiştir", lang))
+        self.btn_open_folder.setText(tx("Open Server Folder (Mods/Plugins)", "Sunucu Dosyalarını Aç (Mod/Plugin Yükle)", lang))
+        self.btn_import_profile.setText(tx("Export Client Profile to Server", "İstemci Profilini Sunucuya Aktar", lang))
+        self.btn_delete_server.setText(tx("Delete Server Permanently", "Sunucuyu Tamamen Sil", lang))
 
-        self.cmd_input.setPlaceholderText("Send command to server... (e.g. op yourname)" if en else "Sunucuya komut gönder... (örn: op isminiz)")
-        self.btn_send.setText("Send" if en else "Gönder")
+        self.cmd_input.setPlaceholderText(tx("Send command to server... (e.g. op yourname)", "Sunucuya komut gönder... (örn: op isminiz)", lang))
+        self.btn_send.setText(tx("Send", "Gönder", lang))
 
         if hasattr(self, "lbl_prop_max_players"):
-            self.lbl_prop_max_players.setText("Max Players:" if en else "Maksimum Oyuncu:")
-            self.lbl_prop_view_dist.setText("View Distance:" if en else "Görüş Mesafesi:")
-            self.lbl_prop_difficulty.setText("Difficulty:" if en else "Zorluk:")
-            self.lbl_prop_seed.setText("World Seed:" if en else "Dünya Seed'i:")
-            self.line_seed.setPlaceholderText("Random (Leave empty)" if en else "Rastgele (Boş bırakın)")
-            self.lbl_prop_level_name.setText("World (Folder) Name:" if en else "Dünya (Klasör) Adı:")
-            self.lbl_prop_gamemode.setText("Gamemode:" if en else "Oyun Modu:")
-            self.lbl_prop_motd.setText("MOTD (Description):" if en else "MOTD (Açıklama):")
-            self.line_motd.setPlaceholderText("Server description..." if en else "Sunucu açıklaması...")
-            self.lbl_prop_spawn_prot.setText("Spawn Protection Radius:" if en else "Spawn Koruma Yarıçapı:")
-            self.lbl_prop_sim_dist.setText("Simulation Distance:" if en else "Simülasyon Mesafesi:")
-            self.lbl_prop_crack.setText("Cracked Login:" if en else "Crackli Giriş:")
-            self.chk_crack.setText("Enabled (online-mode=false)" if en else "Aktif (online-mode=false)")
+            self.lbl_prop_max_players.setText(tx("Max Players:", "Maksimum Oyuncu:", lang))
+            self.lbl_prop_view_dist.setText(tx("View Distance:", "Görüş Mesafesi:", lang))
+            self.lbl_prop_difficulty.setText(tx("Difficulty:", "Zorluk:", lang))
+            self.lbl_prop_seed.setText(tx("World Seed:", "Dünya Seed'i:", lang))
+            self.line_seed.setPlaceholderText(tx("Random (Leave empty)", "Rastgele (Boş bırakın)", lang))
+            self.lbl_prop_level_name.setText(tx("World (Folder) Name:", "Dünya (Klasör) Adı:", lang))
+            self.lbl_prop_gamemode.setText(tx("Gamemode:", "Oyun Modu:", lang))
+            self.lbl_prop_motd.setText(tx("MOTD (Description):", "MOTD (Açıklama):", lang))
+            self.line_motd.setPlaceholderText(tx("Server description...", "Sunucu açıklaması...", lang))
+            self.lbl_prop_spawn_prot.setText(tx("Spawn Protection Radius:", "Spawn Koruma Yarıçapı:", lang))
+            self.lbl_prop_sim_dist.setText(tx("Simulation Distance:", "Simülasyon Mesafesi:", lang))
+            self.lbl_prop_crack.setText(tx("Cracked Login:", "Crackli Giriş:", lang))
+            self.chk_crack.setText(tx("Enabled (online-mode=false)", "Aktif (online-mode=false)", lang))
             self.lbl_prop_pvp.setText("PVP:")
-            self.chk_pvp.setText("Enabled" if en else "Aktif")
-        self.btn_save_settings.setText("Save Settings" if en else "Ayarları Kaydet")
+            self.chk_pvp.setText(tx("Enabled", "Aktif", lang))
+        self.btn_save_settings.setText(tx("Save Settings", "Ayarları Kaydet", lang))
 
-        self.btn_op.setText("Toggle OP" if en else "OP Ver/Al")
-        self.btn_msg.setText("Send Message" if en else "Mesaj Gönder")
-        self.btn_kick.setText("Kick Player" if en else "Oyundan At")
-        self.btn_ban.setText("Ban Player" if en else "Uzaklaştır (Ban)")
+        self.btn_op.setText(tx("Toggle OP", "OP Ver/Al", lang))
+        self.btn_msg.setText(tx("Send Message", "Mesaj Gönder", lang))
+        self.btn_kick.setText(tx("Kick Player", "Oyundan At", lang))
+        self.btn_ban.setText(tx("Ban Player", "Uzaklaştır (Ban)", lang))
 
-        self.lbl_yedek_title.setText("Server Backups" if en else "Sunucu Yedekleri")
+        self.lbl_yedek_title.setText(tx("Server Backups", "Sunucu Yedekleri", lang))
         self.lbl_yedek_info.setText(
-            "Backs up world, plugins, mods, config and properties in your server folder."
-            if en else
-            "Sunucu klasörünüzdeki world, plugins, mods, config ve ayar dosyalarını yedekler."
+            tx("Backs up world, plugins, mods, config and properties in your server folder.", "Sunucu klasörünüzdeki world, plugins, mods, config ve ayar dosyalarını yedekler.", lang)
         )
         self.chk_delete_local.setText(
-            "Delete local copy after uploading backup to Google Drive"
-            if en else
-            "Yedek Drive'a yüklendikten sonra bilgisayarımdaki kopyayı sil"
+            tx("Delete local copy after uploading backup to Google Drive", "Yedek Drive'a yüklendikten sonra bilgisayarımdaki kopyayı sil", lang)
         )
-        self.btn_take_backup.setText("Take New Backup" if en else "Yeni Yedek Al")
-        self.btn_restore_backup.setText("Restore Backup" if en else "Geri Yükle")
+        self.btn_take_backup.setText(tx("Take New Backup", "Yeni Yedek Al", lang))
+        self.btn_restore_backup.setText(tx("Restore Backup", "Geri Yükle", lang))
 
-        self.lbl_mod_title.setText("Download Mod/Plugin from Modrinth" if en else "Modrinth'den Mod/Eklenti İndir")
-        self.mod_search_input.setPlaceholderText("Search Mod or Plugin..." if en else "Mod veya Eklenti ara...")
-        self.btn_search_mod.setText("Search" if en else "Ara")
-        self.btn_download_mod.setText("Download & Install" if en else "İndir ve Kur")
+        self.lbl_mod_title.setText(tx("Download Mod/Plugin from Modrinth", "Modrinth'den Mod/Eklenti İndir", lang))
+        self.mod_search_input.setPlaceholderText(tx("Search Mod or Plugin...", "Mod veya Eklenti ara...", lang))
+        self.btn_search_mod.setText(tx("Search", "Ara", lang))
+        self.btn_download_mod.setText(tx("Download & Install", "İndir ve Kur", lang))
         self.refresh_player_list()
         self.update_dashboard_cards()
             
@@ -332,13 +327,12 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
 
                 
     def delete_server(self):
-        en = getattr(self, "lang", "tr") == "en"
         if self.server_dir and os.path.exists(self.server_dir):
             if self.server_thread and self.server_thread.is_running:
                 QMessageBox.warning(
                     self,
-                    "Warning" if en else "Uyarı",
-                    "Cannot delete server while it is running." if en else "Sunucu çalışırken silinemez."
+                    tx("Warning", "Uyarı"),
+                    tx("Cannot delete server while it is running.", "Sunucu çalışırken silinemez.")
                 )
                 return
             real_target = os.path.realpath(self.server_dir)
@@ -346,18 +340,14 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
             if not real_target.startswith(real_base):
                 QMessageBox.warning(
                     self,
-                    "Security Warning" if en else "Güvenlik Uyarısı",
-                    "Server folder could not be deleted because it is outside the allowed directory."
-                    if en else
-                    "Sunucu klasörü izin verilen dizin dışında olduğu için silinemedi."
+                    tx("Security Warning", "Güvenlik Uyarısı"),
+                    tx("Server folder could not be deleted because it is outside the allowed directory.", "Sunucu klasörü izin verilen dizin dışında olduğu için silinemedi.")
                 )
                 return
             reply = QMessageBox.warning(
                 self,
-                "Warning" if en else "Uyarı",
-                "This action cannot be undone. The server, world, and all backups will be permanently deleted. Do you want to continue?"
-                if en else
-                "Bu işlem geri alınamaz. Sunucu, dünya ve tüm yedekler tamamen silinecek. Devam etmek istiyor musunuz?",
+                tx("Warning", "Uyarı"),
+                tx("This action cannot be undone. The server, world, and all backups will be permanently deleted. Do you want to continue?", "Bu işlem geri alınamaz. Sunucu, dünya ve tüm yedekler tamamen silinecek. Devam etmek istiyor musunuz?"),
                 QMessageBox.Yes | QMessageBox.No
             )
             if reply == QMessageBox.Yes:
@@ -373,11 +363,9 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
                 except Exception as e:
                     QMessageBox.critical(
                         self,
-                        "Error" if en else "Hata",
+                        tx("Error", "Hata"),
                         (
-                            f"Deletion failed. One of the files may be in use by another program.\n\nDetails: {str(e)}"
-                            if en else
-                            f"Silme işlemi başarısız oldu. Dosyalardan biri başka bir program tarafından kullanılıyor olabilir.\n\nDetay: {str(e)}"
+                            tx(f"Deletion failed. One of the files may be in use by another program.\n\nDetails: {str(e)}", f"Silme işlemi başarısız oldu. Dosyalardan biri başka bir program tarafından kullanılıyor olabilir.\n\nDetay: {str(e)}")
                         )
                     )
         
@@ -450,14 +438,13 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
             self._save_last_server("")
             
     def on_server_selected(self, text):
-        en = getattr(self, "lang", "tr") == "en"
         if text:
             self.server_dir = os.path.join(self.servers_dir, text)
             self._detected_tunnel_addr = None
             self.btn_start.setEnabled(True)
             self.btn_delete_server.setEnabled(True)
             self._sync_fs_watcher()
-            self.log(f"[INFO] Active server profile: {text}" if en else f"[BİLGİ] Aktif sunucu profili: {text}")
+            self.log(tx(f"[INFO] Active server profile: {text}", f"[BİLGİ] Aktif sunucu profili: {text}"))
             self.load_server_properties()
             self.refresh_backup_list()
             self.refresh_player_list()
@@ -495,33 +482,31 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
     def copy_server_address(self):
         if not hasattr(self, 'lbl_card_address'):
             return
-        en = getattr(self, "lang", "tr") == "en"
         addr = self.lbl_card_address.text().strip()
         if addr:
             QApplication.clipboard().setText(addr)
-            self.lbl_card_address_sub.setText("Copied!" if en else "Kopyalandı!")
+            self.lbl_card_address_sub.setText(tx("Copied!", "Kopyalandı!"))
             QTimer.singleShot(
                 2000,
-                lambda: self.lbl_card_address_sub.setText("Copy" if getattr(self, "lang", "tr") == "en" else "Kopyala")
+                lambda: self.lbl_card_address_sub.setText(tx("Copy", "Kopyala"))
                 if hasattr(self, 'lbl_card_address_sub') else None
             )
 
     def update_dashboard_cards(self):
         if not hasattr(self, 'lbl_card_software'):
             return
-        en = getattr(self, "lang", "tr") == "en"
         if not self.server_dir or not os.path.exists(self.server_dir):
-            self.lbl_card_software.setText("No Server Selected" if en else "Sunucu Seçilmedi")
-            self.lbl_card_software_sub.setText("Create a new server" if en else "Yeni sunucu oluşturun")
+            self.lbl_card_software.setText(tx("No Server Selected", "Sunucu Seçilmedi"))
+            self.lbl_card_software_sub.setText(tx("Create a new server", "Yeni sunucu oluşturun"))
             self.lbl_card_address.setText("localhost:25565")
-            self.lbl_card_players.setText("0 / 20 Online" if en else "0 / 20 Çevrimiçi")
-            self.lbl_card_content.setText("0 Mods • 0 Backups" if en else "0 Mod • 0 Yedek")
+            self.lbl_card_players.setText(tx("0 / 20 Online", "0 / 20 Çevrimiçi"))
+            self.lbl_card_content.setText(tx("0 Mods • 0 Backups", "0 Mod • 0 Yedek"))
             return
 
         inst = self._get_server_instance()
 
         # 1. Software & World
-        sw_name = "Not Installed" if en else "Kurulmadı"
+        sw_name = tx("Not Installed", "Kurulmadı")
         if os.path.exists(os.path.join(self.server_dir, "libraries", "net", "neoforged")):
             sw_name = "NeoForge"
         elif os.path.exists(os.path.join(self.server_dir, "libraries", "net", "minecraftforge")):
@@ -529,7 +514,7 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
         elif os.path.exists(os.path.join(self.server_dir, "fabric-server-launch.jar")) or os.path.exists(os.path.join(self.server_dir, ".fabric")):
             sw_name = "Fabric"
         elif inst.has_launch_artifact():
-            sw_name = "Installed (Jar/Engine)" if en else "Kurulu (Jar/Motor)"
+            sw_name = tx("Installed (Jar/Engine)", "Kurulu (Jar/Motor)")
         world_name = self.line_level_name.text().strip() or "world"
         diff_name = self.combo_difficulty.currentText()
         self.lbl_card_software.setText(sw_name)
@@ -543,12 +528,12 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
         # 3. Players
         online_cnt = len(getattr(self, 'online_players', set()))
         max_cnt = self.spin_max_players.value()
-        self.lbl_card_players.setText(f"{online_cnt} / {max_cnt} {'Online' if en else 'Çevrimiçi'}")
+        self.lbl_card_players.setText(f"{online_cnt} / {max_cnt} {tx('Online', 'Çevrimiçi')}")
 
         # 4. Mods & Backups
         mod_cnt, bkp_cnt = inst.count_content_and_backups()
         self.lbl_card_content.setText(
-            f"{mod_cnt} {'Mods' if en else 'Mod'} • {bkp_cnt} {'Backups' if en else 'Yedek'}"
+            f"{mod_cnt} {tx('Mods', 'Mod')} • {bkp_cnt} {tx('Backups', 'Yedek')}"
         )
 
 

@@ -4,6 +4,7 @@ from PySide6.QtCore import Qt, Signal, QPoint
 from PySide6.QtGui import QFontDatabase
 import os
 import time
+from i18n import tx
 
 _LAST_OPEN_TIMES: dict[str, float] = {}
 
@@ -107,7 +108,6 @@ class UserCard(QFrame):
         self._update_display()
 
     def _update_display(self):
-        en = self.lang == "en"
         self.avatar_lbl.setFixedSize(30, 30)
         self.avatar_lbl.setAlignment(Qt.AlignCenter)
         if self.is_logged_in and self.user_name:
@@ -118,8 +118,8 @@ class UserCard(QFrame):
             self.avatar_lbl.setText(initial)
             self.avatar_lbl.setStyleSheet("background-color: #7C3AED; color: #FFFFFF; font-weight: 900; font-size: 13px; border-radius: 15px; border: 1px solid #A78BFA;")
         else:
-            self.name_lbl.setText("Guest" if en else "Misafir")
-            self.status_lbl.setText("Sign In ▾" if en else "Giriş Yapılmadı ▾")
+            self.name_lbl.setText(tx("Guest", "Misafir"))
+            self.status_lbl.setText(tx("Sign In ▾", "Giriş Yapılmadı ▾"))
             self.status_lbl.setStyleSheet("font-size: 10px; color: #94A3B8; background: transparent; border: none;")
             self.avatar_lbl.setText("")
             self.avatar_lbl.setStyleSheet("font-size: 14px; background: rgba(255, 255, 255, 0.05); border-radius: 15px; border: 1px solid #282830;")
@@ -130,7 +130,6 @@ class UserCard(QFrame):
         super().mousePressEvent(event)
 
     def _show_menu(self):
-        en = self.lang == "en"
         menu = QMenu(self)
         menu.setStyleSheet("""
             QMenu {
@@ -152,11 +151,11 @@ class UserCard(QFrame):
             }
         """)
         
-        act_login = menu.addAction("Sign In / Switch Account" if en else "Giriş Yap / Hesap Değiştir")
+        act_login = menu.addAction(tx("Sign In / Switch Account", "Giriş Yap / Hesap Değiştir"))
         act_login.triggered.connect(lambda checked=False: self.login_requested.emit())
         
         if self.is_logged_in:
-            act_logout = menu.addAction("Sign Out" if en else "Hesaptan Çık")
+            act_logout = menu.addAction(tx("Sign Out", "Hesaptan Çık"))
             act_logout.triggered.connect(lambda checked=False: self.logout_requested.emit())
             
         menu.exec(self.mapToGlobal(QPoint(0, self.height() + 4)))
@@ -469,20 +468,19 @@ class ActionBar(QFrame):
 
     def set_language(self, lang="tr"):
         self.lang = lang
-        en = lang == "en"
         cur_txt = self.play_btn.text()
         if cur_txt in ("OYNA", "PLAY"):
-            self.play_btn.setText("PLAY" if en else "OYNA")
+            self.play_btn.setText(tx("PLAY", "OYNA", lang))
         elif cur_txt in ("İndiriliyor...", "Downloading..."):
-            self.play_btn.setText("Downloading..." if en else "İndiriliyor...")
+            self.play_btn.setText(tx("Downloading...", "İndiriliyor...", lang))
         elif cur_txt in ("Başlatılıyor...", "Starting..."):
-            self.play_btn.setText("Starting..." if en else "Başlatılıyor...")
+            self.play_btn.setText(tx("Starting...", "Başlatılıyor...", lang))
         elif cur_txt in ("OYUNDA", "IN GAME"):
-            self.play_btn.setText("IN GAME" if en else "OYUNDA")
+            self.play_btn.setText(tx("IN GAME", "OYUNDA", lang))
         elif cur_txt in ("Giriş doğrulanıyor...", "Verifying login..."):
-            self.play_btn.setText("Verifying login..." if en else "Giriş doğrulanıyor...")
+            self.play_btn.setText(tx("Verifying login...", "Giriş doğrulanıyor...", lang))
         if self.pack_name.text() in ("Seçili Profil Yok", "No Profile Selected", "Profil Seçilmedi"):
-            self.pack_name.setText("No Profile Selected" if en else "Seçili Profil Yok")
+            self.pack_name.setText(tx("No Profile Selected", "Seçili Profil Yok", lang))
 
     def set_theme(self, theme_key: str):
         self._active_theme = theme_key
