@@ -972,6 +972,7 @@ class ServerWidget(QWidget):
         
         self.lbl_yedek_info = QLabel("Sunucu klasörünüzdeki world, plugins, mods, config ve ayar dosyalarını yedekler.")
         self.lbl_yedek_info.setStyleSheet("color: #AAAAAA;")
+        self.lbl_yedek_info.setWordWrap(True)
         layout_yedekler.addWidget(self.lbl_yedek_info)
         
         self.backup_list = QListWidget()
@@ -979,6 +980,7 @@ class ServerWidget(QWidget):
         
         self.chk_delete_local = QCheckBox("Yedek Drive'a yüklendikten sonra bilgisayarımdaki kopyayı sil")
         self.chk_delete_local.setChecked(False)
+        self.chk_delete_local.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         layout_yedekler.addWidget(self.chk_delete_local)
         
         yedek_btn_layout = QHBoxLayout()

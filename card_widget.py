@@ -232,7 +232,7 @@ class CardWidget(QFrame):
 
         self.update_btn = QPushButton("Update" if en else "Güncelle", self)
         self.update_btn.setWindowFlags(Qt.Widget)
-        self.update_btn.setStyleSheet("background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #F59E0B, stop:1 #D97706); color: white; font-weight: 700; border: none; border-radius: 4px; padding: 2px 6px; font-size: 10px;")
+        self.update_btn.setStyleSheet("background: #D97706; color: white; font-weight: 700; border: none; border-radius: 4px; padding: 2px 6px; font-size: 10px;")
         self.update_btn.setVisible(False)
         self.update_btn.setCursor(Qt.PointingHandCursor)
         self.update_btn.clicked.connect(lambda checked=False: self.update_clicked.emit(self.data) if hasattr(self, 'update_clicked') else None)
