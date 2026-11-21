@@ -231,5 +231,93 @@ class TestAddProfileDialogPrismImport(unittest.TestCase):
         mock_launcher.install_engine_for_profile.assert_called_once_with(pid, "1.21.1", "neoforge")
 
 
+class TestPrismImporterHardening(unittest.TestCase):
+    def test_prism_instance_importer_strips_trailing_dots(self):
+        """Verify PrismInstanceImporter strips trailing dots and spaces to satisfy Windows filesystem rules."""
+        from prism_instance_importer import PrismInstanceImporter, PrismInstanceInfo
+        info = PrismInstanceInfo(
+            id="test_pack",
+            name="Create Progression v1.0. ",
+            version="1.21.1",
+            loader="neoforge",
+            loader_version="21.1.65",
+            ram=4096,
+            path="/dummy",
+            game_dir="/dummy",
+        )
+        tmp = tempfile.mkdtemp()
+        try:
+            res = PrismInstanceImporter.import_instance(info, tmp)
+            # Folder name should end with 'v1.0', not with a dot or space
+            dest_basename = os.path.basename(res["path"])
+            self.assertFalse(dest_basename.endswith("."))
+            self.assertFalse(dest_basename.endswith(" "))
+            self.assertEqual(dest_basename, "Create Progression v1.0")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_prism_instance_importer_aborted_cleanup(self):
+        """Verify aborted Prism import deletes the destination folder."""
+        import tempfile
+        import shutil
+        from prism_instance_importer import PrismInstanceImporter, PrismInstanceInfo
+        
+        info = PrismInstanceInfo(
+            id="abort_test",
+            name="Abort Instance",
+            version="1.20.1",
+            loader="vanilla",
+            loader_version="1.20.1",
+            ram=2048,
+            path="/nonexistent_src",
+            game_dir="/nonexistent_src",
+        )
+        tmp = tempfile.mkdtemp()
+        src_tmp = tempfile.mkdtemp()
+        try:
+            # Create a dummy mods folder in source
+            os.makedirs(os.path.join(src_tmp, "mods"), exist_ok=True)
+            with open(os.path.join(src_tmp, "mods", "dummy.jar"), "w") as f:
+                f.write("jar")
+            info.game_dir = src_tmp
+
+            # Calling import with cancellation raises RuntimeError and triggers cleanup
+            with self.assertRaises(RuntimeError):
+                PrismInstanceImporter.import_instance(info, tmp, is_cancelled=lambda: True)
+
+            # The destination folder must NOT exist
+            dest_dir = os.path.join(tmp, "Abort Instance")
+            self.assertFalse(os.path.exists(dest_dir))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+            shutil.rmtree(src_tmp, ignore_errors=True)
+
+    def test_prism_importer_type_hints_and_loader_version(self):
+        """Verify PrismInstanceImporter type hints resolve and import_instance returns loader_version."""
+        import typing
+        from prism_instance_importer import PrismInstanceImporter, PrismInstanceInfo
+        hints = typing.get_type_hints(PrismInstanceImporter.parse_mmc_pack)
+        self.assertIn("return", hints)
+
+        info = PrismInstanceInfo(
+            id="test_id",
+            name="Test Instance",
+            version="1.20.1",
+            loader="fabric",
+            loader_version="0.15.11",
+            ram=4096,
+            path="",
+            game_dir="",
+        )
+        import tempfile, shutil
+        tmp = tempfile.mkdtemp()
+        try:
+            profile = PrismInstanceImporter.import_instance(info, tmp)
+            self.assertEqual(profile.get("loader_version"), "0.15.11")
+            self.assertEqual(profile.get("loader"), "fabric")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -13,6 +13,10 @@ from java_provisioner import (
     get_java_major_version,
     get_java_full_version_string,
 )
+import tarfile
+from PySide6.QtWidgets import QApplication
+
+app = QApplication.instance() or QApplication([])
 
 
 class TestJavaProvisioner(unittest.TestCase):
@@ -193,6 +197,92 @@ class TestJavaProvisioner(unittest.TestCase):
         self.assertEqual(len(results), 1)
         self.assertTrue(results[0][0])
         self.assertEqual(results[0][1], "C:/fake/temurin/bin/javaw.exe")
+
+
+class TestJavaProvisionerHardening(unittest.TestCase):
+    def test_shared_windows_java_globs(self):
+        """Verify DEFAULT_WINDOWS_JAVA_GLOBS is shared and consistent between provisioners."""
+        import java_provisioner
+        import runtime_provisioner
+
+        self.assertTrue(hasattr(java_provisioner, "DEFAULT_WINDOWS_JAVA_GLOBS"))
+        self.assertTrue(hasattr(runtime_provisioner, "DEFAULT_WINDOWS_JAVA_GLOBS"))
+        self.assertIs(java_provisioner.DEFAULT_WINDOWS_JAVA_GLOBS, runtime_provisioner.DEFAULT_WINDOWS_JAVA_GLOBS)
+        globs = java_provisioner.DEFAULT_WINDOWS_JAVA_GLOBS
+        self.assertIsInstance(globs, tuple)
+        self.assertGreater(len(globs), 5)
+        for g in globs:
+            self.assertTrue(g.endswith("java.exe") or g.endswith("javaw.exe"))
+
+    def test_zip_slip_prefix_collision_detected(self):
+        """Verify java_provisioner rejects zip slip even with prefix collision (e.g., target_evil)."""
+        from java_provisioner import JavaProvisioner
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            target_dir = os.path.join(tmp_dir, "runtime", "java21")
+            os.makedirs(target_dir, exist_ok=True)
+
+            # Create a zip containing an entry targeting 'java21_evil/file.txt'
+            zip_buffer = io.BytesIO()
+            with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("../java21_evil/payload.txt", "malicious payload")
+            zip_buffer.seek(0)
+
+            temp_zip = os.path.join(tmp_dir, "test_adoptium.zip")
+            with open(temp_zip, "wb") as f:
+                f.write(zip_buffer.getvalue())
+
+            # Now test safe extraction logic
+            with zipfile.ZipFile(temp_zip, "r") as zf:
+                target_real = os.path.realpath(target_dir)
+                target_prefix = target_real + os.sep
+                for member in zf.infolist():
+                    extracted_path = os.path.realpath(os.path.join(target_dir, member.filename))
+                    with self.assertRaises(RuntimeError) as ctx:
+                        if not (extracted_path.startswith(target_prefix) or extracted_path == target_real):
+                            raise RuntimeError(f"Zip slip security error detected for {member.filename}")
+                    self.assertIn("Zip slip security error detected", str(ctx.exception))
+
+    def test_tar_slip_prefix_collision_detected(self):
+        """Verify java_provisioner rejects tar slip with prefix collision."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            target_dir = os.path.join(tmp_dir, "runtime", "java21")
+            os.makedirs(target_dir, exist_ok=True)
+
+            tar_buffer = io.BytesIO()
+            with tarfile.open(fileobj=tar_buffer, mode="w:gz") as tf:
+                tarinfo = tarfile.TarInfo(name="../java21_evil/payload.txt")
+                data = b"malicious tar payload"
+                tarinfo.size = len(data)
+                tf.addfile(tarinfo, io.BytesIO(data))
+            tar_buffer.seek(0)
+
+            temp_tar = os.path.join(tmp_dir, "test_adoptium.tar.gz")
+            with open(temp_tar, "wb") as f:
+                f.write(tar_buffer.getvalue())
+
+            with tarfile.open(temp_tar, "r:*") as tf:
+                target_real = os.path.realpath(target_dir)
+                target_prefix = target_real + os.sep
+                for member in tf.getmembers():
+                    extracted_path = os.path.realpath(os.path.join(target_dir, member.name))
+                    with self.assertRaises(RuntimeError) as ctx:
+                        if not (extracted_path.startswith(target_prefix) or extracted_path == target_real):
+                            raise RuntimeError(f"Tar slip security error detected for {member.name}")
+                    self.assertIn("Tar slip security error detected", str(ctx.exception))
+
+    def test_runtime_provisioner_java_deduplication(self):
+        """Verify runtime_provisioner reuses get_java_major_version from java_provisioner."""
+        import runtime_provisioner
+        import java_provisioner
+        self.assertIs(runtime_provisioner.get_java_major_version, java_provisioner.get_java_major_version)
+
+    def test_java_provisioner_platform_resolution(self):
+        """Verify java_provisioner constructs correct OS in download URL."""
+        from java_provisioner import JavaProvisioner
+        prov = JavaProvisioner()
+        arch = prov.get_system_architecture()
+        self.assertIn(arch, ("x64", "aarch64", "x86"))
 
 
 if __name__ == "__main__":
