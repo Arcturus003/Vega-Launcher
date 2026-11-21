@@ -1,4 +1,5 @@
 import unittest
+import i18n
 import os
 import sys
 import tempfile
@@ -437,6 +438,7 @@ class TestCustomizationSystem(unittest.TestCase):
             self.assertTrue(launcher1.settings.get("sound_enabled"))
 
             # Switch language to English and ensure checkbox remains checked
+            self.addCleanup(i18n.set_language, "tr")
             launcher1.apply_language("en")
             self.assertTrue(launcher1.check_sounds.isChecked())
             self.assertEqual(launcher1.check_sounds.text(), "UI & Alert Sound Effects")
