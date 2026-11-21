@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch, MagicMock
 from sound_manager import SoundManager, SOUND_VERSION
 from PySide6.QtCore import QUrl
-from ui_components import InstalledModsPanel
+from installed_mods import InstalledModsPanel
 from PySide6.QtWidgets import QApplication
 
 app = QApplication.instance() or QApplication([])
@@ -63,7 +63,7 @@ class TestSoundManager(unittest.TestCase):
     def test_installed_mods_subtab_sound(self):
         """Verify switch_sub_tab plays bookshelf_insert only on tab change."""
         from unittest.mock import patch, MagicMock
-        from ui_components import InstalledModsPanel
+        from installed_mods import InstalledModsPanel
         panel = InstalledModsPanel()
         panel.sub_stack.setCurrentIndex(0)
 
