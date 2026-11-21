@@ -12,6 +12,7 @@ from runtime_provisioner import RuntimeProvisioner
 from sound_manager import SoundManager
 from auth_vault import AuthenticationVault
 import theme_manager
+import i18n
 from i18n import tx, is_en
 from prism_meta_provider import DEFAULT_META_PROVIDER, MetaFetchWorker
 from prism_instance_importer import PrismInstanceImporter, InstanceImportWorkerThread, PrismInstanceInfo
@@ -209,7 +210,7 @@ class EditProfileDialog(QDialog):
         # Banner Presets
         banner_chips_lay = QHBoxLayout()
         banner_chips_lay.setSpacing(6)
-        presets_info = theme_manager.get_banner_preset_names(tx("en", "tr"))
+        presets_info = theme_manager.get_banner_preset_names(i18n.current())
         for key, name in presets_info:
             b_btn = QPushButton(name)
             b_btn.setCursor(Qt.PointingHandCursor)

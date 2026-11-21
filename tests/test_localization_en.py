@@ -1,6 +1,7 @@
 import os
 import tempfile
 import unittest
+import i18n
 from pathlib import Path
 from PySide6.QtWidgets import QApplication
 
@@ -32,6 +33,7 @@ class TestEnglishLocalization(unittest.TestCase):
 
     def tearDown(self):
         self.launcher.close()
+        i18n.set_language("tr")
         self.tmp_dir.cleanup()
 
     def test_launcher_apply_language_english_and_turkish(self):
