@@ -459,3 +459,15 @@ class TestImportClientProfileVersionGuard(unittest.TestCase):
         self.assertEqual(ssd.call_args.kwargs["auto_version"], "1.21.1")
         self.assertEqual(ssd.call_args.kwargs["auto_software"], "NeoForge (Mod)")
         self.assertEqual(os.listdir(servers_dir), ["Pack_Server"])
+
+
+class TestPlayitNeoForgeLogFormat(unittest.TestCase):
+    def test_claim_url_from_neoforge_logger_tag(self):
+        p = ServerConsoleParser()
+        evs = p.feed_line("[22Nov2026 01:28:19.678] [Timer-0/INFO] [playit_companion/]: https://playit.gg/claim/ddfmwe")
+        self.assertEqual([(e.event_type, e.data) for e in evs], [("claim_url", "https://playit.gg/claim/ddfmwe")])
+
+    def test_tunnel_address_from_neoforge_logger_tag(self):
+        p = ServerConsoleParser()
+        evs = p.feed_line("[22Nov2026 01:29:02.001] [Timer-0/INFO] [playit_companion/]: Tunnel ready at fresh-cat.gl.joinmc.link")
+        self.assertIn(("tunnel_detected", "fresh-cat.gl.joinmc.link"), [(e.event_type, e.data) for e in evs])
