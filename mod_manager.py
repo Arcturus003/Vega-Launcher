@@ -224,6 +224,23 @@ class ModrinthAPI:
             return requests.get(url, **kwargs)
         return cls.get_session().get(url, **kwargs)
 
+    @classmethod
+    def _post(cls, url, **kwargs):
+        if hasattr(requests.post, "mock_calls"):
+            return requests.post(url, **kwargs)
+        return cls.get_session().post(url, **kwargs)
+
+    @staticmethod
+    def get_versions_by_hashes(hashes, algorithm="sha512"):
+        """{hash: version} for files Modrinth knows. Raises on network/API errors so callers can fall back."""
+        response = ModrinthAPI._post(
+            f"{ModrinthAPI.BASE_URL}/version_files",
+            json={"hashes": list(hashes), "algorithm": algorithm},
+            timeout=30,
+        )
+        response.raise_for_status()
+        return response.json()
+
     @staticmethod
     def search_projects(query, project_type="mod", index="relevance", limit=12, version=None, loader=None, category=None):
         url = f"{ModrinthAPI.BASE_URL}/search"

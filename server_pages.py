@@ -779,5 +779,10 @@ class ServerPagesMixin:
         self.btn_download_mod.setStyleSheet("background-color: #4682B4; color: white; padding: 10px; font-weight: bold; border-radius: 5px;")
         self.btn_download_mod.clicked.connect(self.download_modrinth_project)
         layout_modlar.addWidget(self.btn_download_mod)
+
+        self.btn_join_pack = QPushButton("Arkadaşlar için paket oluştur")
+        self.btn_join_pack.setToolTip("Sunucunun modlarını ve adresini, arkadaşlarının kurabileceği bir .mrpack dosyasına koyar.")
+        self.btn_join_pack.clicked.connect(self.create_join_pack)
+        layout_modlar.addWidget(self.btn_join_pack)
         
         self.stacked_widget.addWidget(page_modlar)

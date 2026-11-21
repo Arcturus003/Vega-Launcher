@@ -291,6 +291,9 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
         self.mod_search_input.setPlaceholderText(tx("Search Mod or Plugin...", "Mod veya Eklenti ara...", lang))
         self.btn_search_mod.setText(tx("Search", "Ara", lang))
         self.btn_download_mod.setText(tx("Download & Install", "İndir ve Kur", lang))
+        self.btn_join_pack.setText(tx("Create pack for friends", "Arkadaşlar için paket oluştur", lang))
+        self.btn_join_pack.setToolTip(tx("Puts the server's mods and address into a .mrpack your friends can install.",
+                                         "Sunucunun modlarını ve adresini, arkadaşlarının kurabileceği bir .mrpack dosyasına koyar.", lang))
         self.refresh_player_list()
         self.update_dashboard_cards()
             
