@@ -41,7 +41,8 @@ from mod_manager import (
     DEFAULT_CURSEFORGE_CATALOG,
 )
 from curseforge_api import CurseForgeAPI
-from ui_components import NavBar, ActionBar, InstalledModsPanel, safe_open_path
+from ui_components import NavBar, ActionBar, safe_open_path
+from installed_mods import InstalledModsPanel
 from card_widget import CardWidget, ImageLoaderThread, format_number, _ICON_CACHE
 from settings_page import SettingsPageMixin
 from launch_flow import LaunchFlowMixin

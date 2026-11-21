@@ -23,7 +23,8 @@ from content_browser import DetailPanel, ModrinthBrowser
 from main import EditProfileDialog, VegaLauncher, handle_cli_args
 from server_widget import ServerProperties, ServerWidget
 from sound_manager import SoundManager
-from ui_components import InstalledModsPanel, NavBar, safe_open_path
+from installed_mods import InstalledModsPanel
+from ui_components import NavBar, safe_open_path
 
 
 class TestRepeatedClickGuards(unittest.TestCase):

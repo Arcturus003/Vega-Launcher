@@ -55,7 +55,7 @@ class TestCoreLogic(unittest.TestCase):
             lang = "tr"
 
         dummy = DummyPanel()
-        from ui_components import InstalledModsPanel
+        from installed_mods import InstalledModsPanel
         diagnose = lambda content, is_crash=False, code=0: InstalledModsPanel._diagnose_log_text(dummy, content, is_crash, code)
 
         self.assertIn("Bellek", diagnose("java.lang.OutOfMemoryError: Java heap space"))
