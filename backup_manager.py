@@ -434,14 +434,9 @@ class BackupManager:
 
     @staticmethod
     def restore_archive_safely(zip_path: str, target_dir: str) -> None:
+        # ZipFile.extract already strips "..", drive letters and absolute paths (no ZipSlip).
         with zipfile.ZipFile(zip_path, "r") as zipf:
-            base_path = os.path.realpath(target_dir)
-            base_prefix = base_path + os.sep
-            for member in zipf.infolist():
-                member_path = os.path.realpath(os.path.join(target_dir, member.filename))
-                if not (member_path.startswith(base_prefix) or member_path == base_path):
-                    continue
-                zipf.extract(member, target_dir)
+            zipf.extractall(target_dir)
 
     @staticmethod
     def create_world_archive(base_zip_without_ext: str, world_dir: str) -> str:

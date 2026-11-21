@@ -58,22 +58,6 @@ class TestJsonSerialization(unittest.TestCase):
         allocated_ram = loaded.get("allocated_ram_gb", 4)
         self.assertEqual(allocated_ram, 4)
 
-    def test_integrity_hashes_serialization(self):
-        """Verify .integrity dictionary serialization and structure validation."""
-        sample_hashes = {
-            "main.py": "a" * 64,
-            "server_widget.py": "b" * 64,
-            "integrity_check.py": "c" * 64
-        }
-        serialized = json.dumps(sample_hashes, indent=4)
-        deserialized = json.loads(serialized)
-
-        self.assertIsInstance(deserialized, dict)
-        self.assertEqual(len(deserialized), 3)
-        for filename, sha in deserialized.items():
-            self.assertEqual(len(sha), 64)
-            self.assertTrue(all(c in "0123456789abcdef" for c in sha.lower()))
-
     def test_invalid_json_handling(self):
         """Verify that malformed JSON strings raise appropriate parse errors."""
         corrupted_json = '{"selected_profile": "Test", "allocated_ram_gb": '

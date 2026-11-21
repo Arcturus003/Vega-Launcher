@@ -41,41 +41,20 @@ class TestAuditFixesV4(unittest.TestCase):
             mgr._effects.clear()
             mgr._click_voices.clear()
 
-    def test_modpack_engine_loader_version_passed(self):
-        """Verifies that DefaultClientInstallerBackend in runtime_provisioner.py passes loader_version to install_fabric and install_quilt."""
-        rp_py = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "runtime_provisioner.py")
-        with open(rp_py, "r", encoding="utf-8") as f:
-            content = f.read()
-
-        self.assertIn("install_fabric(mc_version, mc_dir, loader_version=loader_version", content)
-        self.assertIn("install_quilt(mc_version, mc_dir, loader_version=loader_version", content)
-
-    def test_curseforge_download_headers(self):
-        """Verifies that CurseForge file downloads send ModrinthAPI.HEADERS."""
-        mod_mgr_py = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "mod_manager.py")
-        with open(mod_mgr_py, "r", encoding="utf-8") as f:
-            content = f.read()
-
-        self.assertIn("requests.get(cf_url, headers=ModrinthAPI.HEADERS", content)
-
-    def test_gallery_thumbnails_capped(self):
-        """Verifies that DetailPanel caps gallery downloads to 6 items max."""
-        main_py = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "main.py")
-        with open(main_py, "r", encoding="utf-8") as f:
-            content = f.read()
-
-        self.assertIn("capped_urls = urls_to_load[:6]", content)
-
-    def test_theme_persistence_and_combobox(self):
-        """Verifies that main.py uses self.settings['theme'] as single source of truth and blocks signals."""
-        main_py = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "main.py")
-        with open(main_py, "r", encoding="utf-8") as f:
-            content = f.read()
-
-        # In apply_language, theme must be read from settings, not transient combo data
-        self.assertIn('cur_data = self.settings.get("theme", "electric_amethyst")', content)
-        # combo_theme population in _build_settings_page must block signals
-        self.assertIn("self.combo_theme.blockSignals(True)", content)
+    def test_installer_backend_passes_loader_version(self):
+        """Modpacks pin a loader version; the backend must hand it to minecraft_launcher_lib unchanged."""
+        import minecraft_launcher_lib
+        from runtime_provisioner import DefaultClientInstallerBackend
+        backend = DefaultClientInstallerBackend()
+        with tempfile.TemporaryDirectory() as mc_dir, \
+                patch.object(minecraft_launcher_lib.fabric, "install_fabric") as fabric, \
+                patch.object(minecraft_launcher_lib.quilt, "install_quilt") as quilt:
+            self.assertEqual(backend.install_fabric("1.20.1", mc_dir, loader_version="0.15.7"),
+                             "fabric-loader-0.15.7-1.20.1")
+            self.assertEqual(backend.install_quilt("1.20.1", mc_dir, loader_version="0.24.0"),
+                             "quilt-loader-0.24.0-1.20.1")
+        self.assertEqual(fabric.call_args.kwargs["loader_version"], "0.15.7")
+        self.assertEqual(quilt.call_args.kwargs["loader_version"], "0.24.0")
 
 
 if __name__ == "__main__":

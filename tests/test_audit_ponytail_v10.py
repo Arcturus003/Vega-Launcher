@@ -61,25 +61,44 @@ class TestAuditPonytailV10(unittest.TestCase):
                 self.assertFalse(kwargs.get("shell", True))
 
     def test_app_updater_sha256_detection_and_verification(self):
-        fake_release = {
-            "tag_name": "v9.9.9",
-            "body": "Bugfixes and enhancements.\nSHA256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-            "assets": [
-                {
-                    "name": "VegaLauncher_Setup.exe",
-                    "browser_download_url": "https://github.com/example/VegaLauncher/releases/download/v9.9.9/VegaLauncher_Setup.exe",
-                    "size": 1024,
-                }
-            ]
+        import json
+        good = "sha256:" + "0123456789abcdef" * 4
+        asset = {
+            "name": "VegaLauncher_Setup.exe",
+            "browser_download_url": "https://github.com/example/VegaLauncher/releases/download/v9.9.9/VegaLauncher_Setup.exe",
+            "size": 1024,
         }
-        checker = UpdateCheckThread("v1.0.0")
-        with patch("urllib.request.urlopen") as mock_urlopen:
+
+        def check(release):
+            checker = UpdateCheckThread("v1.0.0")
+            offered = []
+            checker.update_available.connect(lambda *a: offered.append(a))
+            with patch("urllib.request.urlopen") as mock_urlopen:
+                mock_resp = MagicMock()
+                mock_resp.read.return_value = json.dumps(release).encode("utf-8")
+                mock_urlopen.return_value.__enter__.return_value = mock_resp
+                checker.run()
+            return checker, offered
+
+        checker, offered = check({"tag_name": "v9.9.9", "assets": [dict(asset, digest=good)]})
+        self.assertEqual(checker.asset_digest, good)
+        self.assertEqual(len(offered), 1)
+
+        # No GitHub digest -> no update offered, even if the body claims a hash.
+        _, offered = check({"tag_name": "v9.9.9", "body": "SHA256: " + "0" * 64, "assets": [asset]})
+        self.assertEqual(offered, [])
+
+        # Missing expected digest must fail the download, not skip the check.
+        t0 = UpdateDownloadThread("https://fake/url", "test_setup.exe", expected_digest="")
+        with patch("urllib.request.urlopen") as mock_dl:
             mock_resp = MagicMock()
-            import json
-            mock_resp.read.return_value = json.dumps(fake_release).encode("utf-8")
-            mock_urlopen.return_value.__enter__.return_value = mock_resp
-            checker.run()
-        self.assertEqual(checker.asset_digest, "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+            mock_resp.headers.get.return_value = "12"
+            mock_resp.read.side_effect = [b"hello world\n", b""]
+            mock_dl.return_value.__enter__.return_value = mock_resp
+            res0 = []
+            t0.download_finished.connect(lambda ok, val: res0.append(ok))
+            t0.run()
+        self.assertEqual(res0, [False])
 
         # Test UpdateDownloadThread digest verification failure
         t = UpdateDownloadThread(
