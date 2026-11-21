@@ -267,67 +267,111 @@ class ServerContentMixin:
             )
             return
                     
+        # Decide version and loader before copying anything, so a bad profile record leaves no half-made server
+        mods_dir = os.path.join(client_dir, "mods")
+        probe_data = dict(matched_pdata) if isinstance(matched_pdata, dict) else {}
+        probe_data["path"] = client_dir
+        spec = RuntimeProvisioner.detect_client_runtime(probe_data)
+        profile_version = spec.mc_version if (probe_data.get("version") or probe_data.get("game_version")) else None
+        detected_loader = "fabric" if spec.loader == "quilt" else (spec.loader if spec.loader != "vanilla" else None)
+        mods_version = RuntimeProvisioner.guess_mc_version_from_mods(mods_dir)
+        auto_version = profile_version or mods_version or "1.20.1"
+
+        if profile_version and mods_version and mods_version != profile_version:
+            reply = QMessageBox.question(
+                self,
+                tx("Version mismatch", "Sürüm uyuşmazlığı"),
+                tx(f"The profile is saved as Minecraft {profile_version}, but most of its mods are for {mods_version}.\n\n"
+                   f"Yes: create the server for {mods_version} (recommended)\nNo: use {profile_version}",
+                   f"Profil Minecraft {profile_version} olarak kayıtlı, ama modlarının çoğu {mods_version} için.\n\n"
+                   f"Evet: sunucuyu {mods_version} için kur (önerilen)\nHayır: {profile_version} kullan"),
+                QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel,
+                QMessageBox.Yes,
+            )
+            if reply == QMessageBox.Cancel:
+                return
+            if reply == QMessageBox.Yes:
+                auto_version = mods_version
+                self.log(tx(f"[INFO] Using Minecraft {mods_version} from the profile's mods instead of {profile_version}.",
+                            f"[BİLGİ] Profil kaydındaki {profile_version} yerine modlardaki {mods_version} kullanılıyor."))
+
+        if detected_loader and not RuntimeProvisioner.is_loader_supported_for_version(detected_loader, auto_version):
+            msg = tx(f"{detected_loader} does not support Minecraft {auto_version}. Fix the profile's version (Edit Profile) and try again.",
+                     f"{detected_loader}, Minecraft {auto_version} sürümünü desteklemiyor. Profilin sürümünü (Profili Düzenle) düzeltip tekrar deneyin.")
+            self.log(tx(f"[ERROR] {msg}", f"[HATA] {msg}"))
+            QMessageBox.warning(self, tx("Error", "Hata"), msg)
+            return
+
         try:
             ServerInstance(new_dir).import_from_client_profile(client_dir)
-            mods_dir = os.path.join(client_dir, "mods")
-                
+
             self.refresh_server_list(preferred_name=new_name)
-            
+
             idx = self.server_selector.findText(new_name)
             if idx >= 0:
                 self.server_selector.setCurrentIndex(idx)
             self.server_dir = new_dir
             self.load_server_properties()
-                
+
             self.log(tx(f"[INFO] Client profile exported: {new_name}", f"[BİLGİ] İstemci profili aktarıldı: {new_name}"))
-            
-            # Sürümü ve motoru otomatik bulmaya çalış
-            probe_data = dict(matched_pdata) if isinstance(matched_pdata, dict) else {}
-            probe_data["path"] = client_dir
-            spec = RuntimeProvisioner.detect_client_runtime(probe_data)
-            auto_version = spec.mc_version if (probe_data.get("version") or probe_data.get("game_version")) else None
-            detected_loader = "fabric" if spec.loader == "quilt" else (spec.loader if spec.loader != "vanilla" else None)
-                    
-            if not auto_version and os.path.exists(mods_dir):
-                mod_files = os.listdir(mods_dir)
-                versions_to_check = ["1.21.1", "1.20.4", "1.20.1", "1.19.4", "1.18.2", "1.16.5"]
-                version_counts = {v: 0 for v in versions_to_check}
-                
-                for mod in mod_files:
-                    for v in versions_to_check:
-                        if v in mod:
-                            version_counts[v] += 1
-                
-                best_version = max(version_counts, key=version_counts.get)
-                if version_counts[best_version] > 0:
-                    auto_version = best_version
-                    
-            if not auto_version:
-                auto_version = "1.20.1"
 
             if detected_loader == "fabric":
                 self.log(
                     tx(f"[INFO] Fabric client profile detected. Installing Fabric server automatically... (Version: {auto_version})", f"[BİLGİ] Fabric istemci profili tespit edildi. Otomatik Fabric sunucusu kuruluyor... (Sürüm: {auto_version})")
                 )
                 dialog = ServerSoftwareDialog(self, self.server_dir, auto_software="Fabric (Mod)", auto_version=auto_version)
-                dialog.exec()
+                installed = dialog.exec() == QDialog.Accepted
             elif detected_loader in ("forge", "neoforge"):
                 loader_display = "Forge" if detected_loader == "forge" else "NeoForge"
                 self.log(
                     tx(f"[INFO] {loader_display} client profile detected. Installing {loader_display} server automatically... (Version: {auto_version})", f"[BİLGİ] {loader_display} istemci profili tespit edildi. Otomatik {loader_display} sunucusu kuruluyor... (Sürüm: {auto_version})")
                 )
                 dialog = ServerSoftwareDialog(self, self.server_dir, auto_software=f"{loader_display} (Mod)", auto_version=auto_version)
-                dialog.exec()
+                installed = dialog.exec() == QDialog.Accepted
             else:
                 self.log(
                     tx(f"[INFO] Vanilla or external client profile detected. Opening server software selection... (Version: {auto_version})", f"[BİLGİ] Vanilla veya harici istemci profili tespit edildi. Sunucu yazılımı seçim ekranı açılıyor... (Sürüm: {auto_version})")
                 )
                 dialog = ServerSoftwareDialog(self, self.server_dir, auto_version=auto_version)
-                dialog.exec()
+                installed = dialog.exec() == QDialog.Accepted
+            if not installed:
+                self._offer_discard_new_server(new_dir, new_name)
+                return
             self.update_dashboard_cards()
-            
+
         except Exception as e:
             self.log(tx(f"[ERROR] Error exporting profile: {e}", f"[HATA] Profil aktarılırken hata oluştu: {e}"))
+            self._offer_discard_new_server(new_dir, new_name)
+
+    def _offer_discard_new_server(self, new_dir, new_name):
+        """Server software was not installed: offer to remove the folder this import just created."""
+        if not os.path.isdir(new_dir):
+            return
+        real_target = os.path.realpath(new_dir)
+        if not real_target.startswith(os.path.realpath(self.servers_dir) + os.sep):
+            return
+        reply = QMessageBox.question(
+            self,
+            tx("Server not installed", "Sunucu kurulmadı"),
+            tx(f"The server software for '{new_name}' was not installed, so the server cannot start.\n"
+               "Delete the half-created server folder (copied mods and configs)?",
+               f"'{new_name}' için sunucu yazılımı kurulmadı, bu yüzden sunucu başlatılamaz.\n"
+               "Yarım oluşturulan sunucu klasörü (kopyalanan modlar ve configler) silinsin mi?"),
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.Yes,
+        )
+        if reply != QMessageBox.Yes:
+            return
+        import shutil
+        try:
+            shutil.rmtree(real_target)
+            if os.path.realpath(self.server_dir or "") == real_target:
+                self.server_dir = ""
+            self.refresh_server_list()
+            self.log(tx(f"[INFO] Removed half-created server '{new_name}'.", f"[BİLGİ] Yarım oluşturulan '{new_name}' sunucusu silindi."))
+        except Exception as e:
+            self.log(tx(f"[ERROR] Could not delete '{new_name}': {e}", f"[HATA] '{new_name}' silinemedi: {e}"))
+
 
     def create_new_server(self, checked=False):
         from PySide6.QtWidgets import QInputDialog

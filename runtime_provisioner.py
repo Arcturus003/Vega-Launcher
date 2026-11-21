@@ -323,6 +323,23 @@ class RuntimeProvisioner:
         return loaders
 
     @staticmethod
+    def guess_mc_version_from_mods(mods_dir: str) -> Optional[str]:
+        """Most common Minecraft version in mod jar names, if it covers at least 3 jars and 30% of them."""
+        try:
+            jars = [f for f in os.listdir(mods_dir) if f.lower().endswith(".jar")]
+        except OSError:
+            return None
+        counts: dict[str, int] = {}
+        for name in jars:
+            m = re.search(r"(?<![\d.])(1\.(?:[7-9]|\d{2})(?:\.\d{1,2})?)(?!\.?\d)", name)
+            if m:
+                counts[m.group(1)] = counts.get(m.group(1), 0) + 1
+        if not counts:
+            return None
+        best = max(counts, key=counts.get)
+        return best if counts[best] >= 3 and counts[best] >= 0.3 * len(jars) else None
+
+    @staticmethod
     def detect_client_runtime(pdata: Optional[dict]) -> RuntimeSpec:
         if not pdata or not isinstance(pdata, dict):
             return RuntimeSpec(mc_version="1.20.1", loader="vanilla")
