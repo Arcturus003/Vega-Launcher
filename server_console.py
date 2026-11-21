@@ -4,6 +4,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 from server_console_parser import ServerConsoleParser
 from server_process_coordinator import ServerProcessCoordinator
+from i18n import tx
 
 class ServerConsoleMixin:
     def _classify_log(self, text):
@@ -64,17 +65,15 @@ class ServerConsoleMixin:
                 self.update_dashboard_cards()
             elif ev.event_type == "online":
                 if hasattr(self, 'lbl_server_status'):
-                    en = getattr(self, "lang", "tr") == "en"
-                    self.lbl_server_status.setText("🟢 Status: Online" if en else "🟢 Durum: Açık (Çevrimiçi)")
+                    self.lbl_server_status.setText(tx("🟢 Status: Online", "🟢 Durum: Açık (Çevrimiçi)"))
                     self.lbl_server_status.setStyleSheet("font-size: 16px; font-weight: bold; color: #2E8B57; margin-top: 10px; margin-bottom: 10px;")
             elif ev.event_type == "stopping":
-                en = getattr(self, "lang", "tr") == "en"
                 self._user_stopped = True
                 if hasattr(self, 'lbl_server_status'):
-                    self.lbl_server_status.setText("🟡 Status: Stopping..." if en else "🟡 Durum: Kapatılıyor...")
+                    self.lbl_server_status.setText(tx("🟡 Status: Stopping...", "🟡 Durum: Kapatılıyor..."))
                     self.lbl_server_status.setStyleSheet("font-size: 16px; font-weight: bold; color: #DAA520; margin-top: 10px; margin-bottom: 10px;")
                 if hasattr(self, 'btn_stop') and self.btn_stop.isEnabled():
-                    self.btn_stop.setText("Force Stop" if en else "Kapatmaya Zorla")
+                    self.btn_stop.setText(tx("Force Stop", "Kapatmaya Zorla"))
                 self._start_stop_watchdog(timeout_ms=10000)
             elif ev.event_type == "world_saved":
                 self._start_stop_watchdog(timeout_ms=3000)
@@ -116,7 +115,6 @@ class ServerConsoleMixin:
             self.mini_cmd_input.clear()
 
     def refresh_player_list(self):
-        en = getattr(self, "lang", "tr") == "en"
         if not hasattr(self, 'online_players'):
             self.online_players = set()
             
@@ -124,8 +122,8 @@ class ServerConsoleMixin:
         inst = self._get_server_instance()
         statuses = inst.get_player_statuses(getattr(self, "online_players", set()))
 
-        online_tag = "Online" if en else "Çevrimiçi"
-        offline_tag = "Offline" if en else "Çevrimdışı"
+        online_tag = tx("Online", "Çevrimiçi")
+        offline_tag = tx("Offline", "Çevrimdışı")
         for st in statuses:
             tag = online_tag if st.online else offline_tag
             item = QListWidgetItem(f"[{tag}] {st.name}")
@@ -171,7 +169,6 @@ class ServerConsoleMixin:
                 self.server_thread.send_command(f"op {player_name}")
 
     def send_message_to_player(self):
-        en = getattr(self, "lang", "tr") == "en"
         selected = self.player_list.currentItem()
         if not selected:
             return
@@ -185,27 +182,27 @@ class ServerConsoleMixin:
             player_name = match.group(1)
         
         if not (self.server_thread and self.server_thread.is_running):
-            self.log("[ERROR] Cannot send messages while server is offline." if en else "[HATA] Sunucu kapalıyken mesaj gönderemezsiniz.")
+            self.log(tx("[ERROR] Cannot send messages while server is offline.", "[HATA] Sunucu kapalıyken mesaj gönderemezsiniz."))
             return
             
         from PySide6.QtWidgets import QInputDialog, QDialog, QVBoxLayout, QLabel, QLineEdit, QPushButton, QHBoxLayout
         
         # Özel bir diyalog penceresi oluşturalım ki hem gönderen ismini hem mesajı tek seferde sorabilelim.
         dialog = QDialog(self)
-        dialog.setWindowTitle("Send Private Message" if en else "Özel Mesaj Gönder")
+        dialog.setWindowTitle(tx("Send Private Message", "Özel Mesaj Gönder"))
         layout = QVBoxLayout(dialog)
         
-        layout.addWidget(QLabel("Sender Name (e.g. Admin, Owner, System):" if en else "Gönderen İsmi (Örn: Yönetici, Kurucu, Sistem):"))
-        sender_input = QLineEdit("Admin" if en else "Yönetici")
+        layout.addWidget(QLabel(tx("Sender Name (e.g. Admin, Owner, System):", "Gönderen İsmi (Örn: Yönetici, Kurucu, Sistem):")))
+        sender_input = QLineEdit(tx("Admin", "Yönetici"))
         layout.addWidget(sender_input)
         
-        layout.addWidget(QLabel(f"Message to {player_name}:" if en else f"{player_name} adlı oyuncuya mesajınız:"))
+        layout.addWidget(QLabel(tx(f"Message to {player_name}:", f"{player_name} adlı oyuncuya mesajınız:")))
         msg_input = QLineEdit()
         layout.addWidget(msg_input)
         
         btn_layout = QHBoxLayout()
-        btn_ok = QPushButton("Send" if en else "Gönder")
-        btn_cancel = QPushButton("Cancel" if en else "İptal")
+        btn_ok = QPushButton(tx("Send", "Gönder"))
+        btn_cancel = QPushButton(tx("Cancel", "İptal"))
         btn_ok.clicked.connect(dialog.accept)
         btn_cancel.clicked.connect(dialog.reject)
         btn_layout.addWidget(btn_ok)
@@ -213,7 +210,7 @@ class ServerConsoleMixin:
         layout.addLayout(btn_layout)
         
         if dialog.exec() == QDialog.Accepted:
-            sender = sender_input.text().strip() or ("System" if en else "Sistem")
+            sender = sender_input.text().strip() or (tx("System", "Sistem"))
             msg = msg_input.text().strip()
             if msg:
                 # Strip newlines and escape quotes to prevent console command injection

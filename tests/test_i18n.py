@@ -5,7 +5,12 @@ import unittest
 import i18n
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-CONVERTED_FILES = ["main.py", "settings_page.py", "launch_flow.py", "profile_dialogs.py"]
+CONVERTED_FILES = [
+    "main.py", "settings_page.py", "launch_flow.py", "profile_dialogs.py",
+    "server_widget.py", "server_pages.py", "server_console.py", "server_lifecycle.py",
+    "server_content.py", "installed_mods.py", "ui_components.py", "content_browser.py",
+    "card_widget.py", "server_downloader.py", "engine_installer.py", "auth_window.py",
+]
 
 
 def _is_str(n):

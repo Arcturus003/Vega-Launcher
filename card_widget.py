@@ -2,6 +2,7 @@ from PySide6.QtWidgets import (QVBoxLayout, QHBoxLayout, QLabel, QFrame, QPushBu
 from PySide6.QtCore import Qt, Signal, QThread
 from PySide6.QtGui import QPixmap
 import requests
+from i18n import tx
 
 def format_number(val):
     if not val:
@@ -135,7 +136,6 @@ class CardWidget(QFrame):
                     break
                 p = p.parent() if hasattr(p, "parent") and callable(p.parent) else None
         self.lang = lang
-        en = self.lang == "en"
         self.setObjectName("ModpackCard")
         self.setMinimumWidth(210)
         self.setFixedHeight(132)
@@ -178,7 +178,7 @@ class CardWidget(QFrame):
         title_box.setSpacing(2)
         title_box.setAlignment(Qt.AlignVCenter)
         
-        raw_title = data.get("title", "Untitled" if en else "İsimsiz") or ""
+        raw_title = data.get("title", tx("Untitled", "İsimsiz")) or ""
         disp_title = raw_title
         if len(disp_title) > 48:
             disp_title = disp_title[:45].rsplit(" ", 1)[0] + "..."
@@ -230,7 +230,7 @@ class CardWidget(QFrame):
         self.version.setAlignment(Qt.AlignCenter)
         header_layout.addWidget(self.version)
 
-        self.update_btn = QPushButton("Update" if en else "Güncelle", self)
+        self.update_btn = QPushButton(tx("Update", "Güncelle"), self)
         self.update_btn.setWindowFlags(Qt.Widget)
         self.update_btn.setStyleSheet("background: #D97706; color: white; font-weight: 700; border: none; border-radius: 4px; padding: 2px 6px; font-size: 10px;")
         self.update_btn.setVisible(False)
@@ -258,7 +258,7 @@ class CardWidget(QFrame):
         
         downloads = data.get("downloads") or 0
         self.downloads_lbl = QLabel(format_number(downloads), self)
-        self.downloads_lbl.setToolTip("Downloads" if en else "İndirme")
+        self.downloads_lbl.setToolTip(tx("Downloads", "İndirme"))
         self.downloads_lbl.setWindowFlags(Qt.Widget)
         self.downloads_lbl.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self.downloads_lbl.setStyleSheet("color: #94A3B8; font-size: 11px; font-weight: 500; background: transparent; border: none;")
@@ -270,7 +270,7 @@ class CardWidget(QFrame):
         
         follows = data.get("follows") or 0
         self.follows_lbl = QLabel(format_number(follows), self)
-        self.follows_lbl.setToolTip("Followers" if en else "Takipçi")
+        self.follows_lbl.setToolTip(tx("Followers", "Takipçi"))
         self.follows_lbl.setWindowFlags(Qt.Widget)
         self.follows_lbl.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self.follows_lbl.setStyleSheet("color: #FBBF24; font-size: 11px; font-weight: 500; background: transparent; border: none;")
@@ -332,11 +332,10 @@ class CardWidget(QFrame):
 
     def set_language(self, lang="tr"):
         self.lang = lang
-        en = lang == "en"
         if hasattr(self, "update_btn"):
-            self.update_btn.setText("Update" if en else "Güncelle")
+            self.update_btn.setText(tx("Update", "Güncelle", lang))
         if hasattr(self, "title") and not self.data.get("title"):
-            self.title.setText("Untitled" if en else "İsimsiz")
+            self.title.setText(tx("Untitled", "İsimsiz", lang))
 
     def _update_style(self):
         if self.is_selected:

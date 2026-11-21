@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 import unittest
+import i18n
 
 from server_instance import (
     DEFAULT_SERVER_PROPERTIES,
@@ -222,12 +223,15 @@ class TestServerSoftwareDialog(unittest.TestCase):
         app.processEvents()
 
     def test_server_software_dialog_localization(self):
+        i18n.set_language("en")
+        self.addCleanup(i18n.set_language, "tr")
         parent_en = QWidget()
         parent_en.settings = {"language": "en"}
         dlg_en = ServerSoftwareDialog(parent=parent_en)
         self.assertEqual(dlg_en.windowTitle(), "Change Server Software / Engine")
         self.assertEqual(dlg_en.btn_install.text(), "Install Software")
 
+        i18n.set_language("tr")
         parent_tr = QWidget()
         parent_tr.settings = {"language": "tr"}
         dlg_tr = ServerSoftwareDialog(parent=parent_tr)

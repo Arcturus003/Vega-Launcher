@@ -16,6 +16,7 @@ from PySide6.QtGui import QDesktopServices, QPixmap, QImage
 import minecraft_launcher_lib
 
 from auth_vault import AuthenticationVault
+from i18n import tx, is_en
 
 CLIENT_ID = "00000000402b5328"
 REDIRECT_URI = "https://login.live.com/oauth20_desktop.srf"
@@ -207,9 +208,9 @@ class AccountLoginDialog(QDialog):
                 break
             p = getattr(p, "parent", lambda: None)()
         self.lang = lang
-        en = (self.lang == "en")
+        en = is_en()
 
-        self.setWindowTitle("Sign in with Microsoft" if en else "Microsoft ile Giriş Yap")
+        self.setWindowTitle(tx("Sign in with Microsoft", "Microsoft ile Giriş Yap"))
         self.setFixedSize(520, 480)
         self.setStyleSheet("""
             QDialog {
@@ -268,17 +269,16 @@ class AccountLoginDialog(QDialog):
         # 1. Tab: Microsoft
         self.tab_ms = QWidget()
         self._setup_microsoft_tab(en)
-        self.tabs.addTab(self.tab_ms, "🌐 " + ("Microsoft Account" if en else "Microsoft Hesabı"))
+        self.tabs.addTab(self.tab_ms, "🌐 " + (tx("Microsoft Account", "Microsoft Hesabı")))
 
         # 2. Tab: Offline
         self.tab_offline = QWidget()
         self._setup_offline_tab(en)
-        self.tabs.addTab(self.tab_offline, "🎮 " + ("Offline Player" if en else "Çevrimdışı Oyuncu"))
+        self.tabs.addTab(self.tab_offline, "🎮 " + (tx("Offline Player", "Çevrimdışı Oyuncu")))
 
         # Overlay loading label
         self.lbl_loading = QLabel(
-            "Completing login, please wait..." if en else
-            "Giriş tamamlanıyor, lütfen bekleyin...",
+            tx("Completing login, please wait...", "Giriş tamamlanıyor, lütfen bekleyin..."),
             self
         )
         self.loading_label = self.lbl_loading
@@ -308,20 +308,18 @@ class AccountLoginDialog(QDialog):
         lay.setContentsMargins(8, 8, 8, 8)
 
         lbl_desc = QLabel(
-            "<b>Official Minecraft & Microsoft Sign-In:</b><br>"
+            tx("<b>Official Minecraft & Microsoft Sign-In:</b><br>"
             "Click the button below to sign in via your web browser. No third-party apps (Prism etc.) will be shown.<br><br>"
-            "<i>Once you log in, simply copy (Ctrl+C) the blank page's address bar. Vega Launcher will automatically detect it!</i>"
-            if en else
-            "<b>Resmi Minecraft & Microsoft Girişi:</b><br>"
+            "<i>Once you log in, simply copy (Ctrl+C) the blank page's address bar. Vega Launcher will automatically detect it!</i>", "<b>Resmi Minecraft & Microsoft Girişi:</b><br>"
             "Aşağıdaki butona tıklayarak tarayıcınızda resmi Microsoft sayfasından giriş yapın.<br><br>"
-            "<i>Giriş yaptıktan sonra açılan sayfanın adresini kopyalamanız (Ctrl+C) yeterlidir. Başlatıcı linki otomatik algılayacaktır!</i>"
+            "<i>Giriş yaptıktan sonra açılan sayfanın adresini kopyalamanız (Ctrl+C) yeterlidir. Başlatıcı linki otomatik algılayacaktır!</i>")
         )
         lbl_desc.setWordWrap(True)
         lbl_desc.setStyleSheet("color: #CBD5E1; font-size: 12px; line-height: 1.4;")
         lay.addWidget(lbl_desc)
 
         # Step 1: Open browser button
-        self.btn_open_browser = QPushButton("🚀 " + ("1. Open Sign-In in Browser" if en else "1. Tarayıcıda Giriş Sayfasını Aç"))
+        self.btn_open_browser = QPushButton("🚀 " + (tx("1. Open Sign-In in Browser", "1. Tarayıcıda Giriş Sayfasını Aç")))
         self.btn_open_browser.setCursor(Qt.PointingHandCursor)
         self.btn_open_browser.setStyleSheet("""
             QPushButton {
@@ -337,7 +335,7 @@ class AccountLoginDialog(QDialog):
         lay.addWidget(self.btn_open_browser)
 
         # Status badge
-        self.lbl_ms_status = QLabel("Ready. Click button above to open browser." if en else "Hazır. Tarayıcıyı açmak için butona tıklayın.")
+        self.lbl_ms_status = QLabel(tx("Ready. Click button above to open browser.", "Hazır. Tarayıcıyı açmak için butona tıklayın."))
         self.lbl_ms_status.setAlignment(Qt.AlignCenter)
         self.lbl_ms_status.setStyleSheet("""
             QLabel {
@@ -353,22 +351,22 @@ class AccountLoginDialog(QDialog):
         lay.addWidget(self.lbl_ms_status)
 
         # Manual entry section
-        lbl_manual = QLabel("Manual fallback:" if en else "Manuel yapıştırma:")
+        lbl_manual = QLabel(tx("Manual fallback:", "Manuel yapıştırma:"))
         lbl_manual.setStyleSheet("color: #64748B; font-size: 11px; font-weight: 600; margin-top: 6px;")
         lay.addWidget(lbl_manual)
 
         self.txt_code = QLineEdit()
-        self.txt_code.setPlaceholderText("https://login.live.com/oauth20_desktop.srf?code=..." if en else "https://login.live.com/... linkini veya kodunu buraya yapıştırın...")
+        self.txt_code.setPlaceholderText(tx("https://login.live.com/oauth20_desktop.srf?code=...", "https://login.live.com/... linkini veya kodunu buraya yapıştırın..."))
         lay.addWidget(self.txt_code)
 
         btn_row = QHBoxLayout()
-        self.btn_paste = QPushButton("📋 " + ("Paste from Clipboard" if en else "Panodan Yapıştır"))
+        self.btn_paste = QPushButton("📋 " + (tx("Paste from Clipboard", "Panodan Yapıştır")))
         self.btn_paste.setCursor(Qt.PointingHandCursor)
         self.btn_paste.setStyleSheet("background-color: #2D3149; color: #E2E8F0;")
         self.btn_paste.clicked.connect(self._on_paste_clicked)
         btn_row.addWidget(self.btn_paste)
 
-        self.btn_submit_code = QPushButton("✓ " + ("Complete Login" if en else "Girişi Tamamla"))
+        self.btn_submit_code = QPushButton("✓ " + (tx("Complete Login", "Girişi Tamamla")))
         self.btn_submit_code.setCursor(Qt.PointingHandCursor)
         self.btn_submit_code.setStyleSheet("background-color: #059669; color: #FFFFFF;")
         self.btn_submit_code.clicked.connect(self._on_manual_submit_clicked)
@@ -383,13 +381,11 @@ class AccountLoginDialog(QDialog):
         lay.setContentsMargins(8, 8, 8, 8)
 
         lbl_desc = QLabel(
-            "<b>Offline Player Profile:</b><br>"
+            tx("<b>Offline Player Profile:</b><br>"
             "Play offline without a Microsoft account. You only need a nickname.<br>"
-            "<i>Note: Offline accounts work on singleplayer worlds and servers with online-mode=false.</i>"
-            if en else
-            "<b>Çevrimdışı Oyuncu Profili:</b><br>"
+            "<i>Note: Offline accounts work on singleplayer worlds and servers with online-mode=false.</i>", "<b>Çevrimdışı Oyuncu Profili:</b><br>"
             "Microsoft hesabı olmadan, yalnızca bir takma ad belirleyerek hemen oynayın.<br>"
-            "<i>Not: Çevrimdışı hesaplar tek oyunculu dünyalarda ve çevrimdışı (online-mode=false) sunucularda çalışır.</i>"
+            "<i>Not: Çevrimdışı hesaplar tek oyunculu dünyalarda ve çevrimdışı (online-mode=false) sunucularda çalışır.</i>")
         )
         lbl_desc.setWordWrap(True)
         lbl_desc.setStyleSheet("color: #CBD5E1; font-size: 12px; line-height: 1.4;")
@@ -412,13 +408,13 @@ class AccountLoginDialog(QDialog):
         # Nickname inputs
         input_lay = QVBoxLayout()
         input_lay.setSpacing(6)
-        lbl_nick = QLabel("Player Nickname:" if en else "Oyuncu Adı (Nickname):")
+        lbl_nick = QLabel(tx("Player Nickname:", "Oyuncu Adı (Nickname):"))
         lbl_nick.setStyleSheet("color: #E2E8F0; font-weight: 700; font-size: 12px;")
         input_lay.addWidget(lbl_nick)
 
         self.txt_offline_name = QLineEdit()
         self.txt_offline_name.setMaxLength(16)
-        self.txt_offline_name.setPlaceholderText("Steve, Alex, ProGamer..." if en else "örn: Steve, Alex, Oyuncu123...")
+        self.txt_offline_name.setPlaceholderText(tx("Steve, Alex, ProGamer...", "örn: Steve, Alex, Oyuncu123..."))
         self.txt_offline_name.textChanged.connect(self._on_offline_name_changed)
         input_lay.addWidget(self.txt_offline_name)
 
@@ -426,7 +422,7 @@ class AccountLoginDialog(QDialog):
         lay.addWidget(card_frame)
 
         # Offline Submit Button
-        self.btn_offline_submit = QPushButton("✓ " + ("Play Offline with this Name" if en else "Bu İsimle Çevrimdışı Başlat"))
+        self.btn_offline_submit = QPushButton("✓ " + (tx("Play Offline with this Name", "Bu İsimle Çevrimdışı Başlat")))
         self.btn_offline_submit.setCursor(Qt.PointingHandCursor)
         self.btn_offline_submit.setStyleSheet("""
             QPushButton {
@@ -450,12 +446,10 @@ class AccountLoginDialog(QDialog):
         self._skin_timer.timeout.connect(self._fetch_avatar_preview)
 
     def _on_open_browser_clicked(self):
-        en = (self.lang == "en")
         self._browser_opened = True
         QDesktopServices.openUrl(QUrl(OFFICIAL_AUTH_URL))
         self.lbl_ms_status.setText(
-            "⏳ Listening to clipboard: Copy (Ctrl+C) the blank page URL after login..." if en else
-            "⏳ Pano dinleniyor: Giriş sonrası tarayıcıdaki linki kopyalayın (Ctrl+C)..."
+            tx("⏳ Listening to clipboard: Copy (Ctrl+C) the blank page URL after login...", "⏳ Pano dinleniyor: Giriş sonrası tarayıcıdaki linki kopyalayın (Ctrl+C)...")
         )
         self.lbl_ms_status.setStyleSheet("""
             QLabel {
@@ -497,12 +491,10 @@ class AccountLoginDialog(QDialog):
     def _on_manual_submit_clicked(self):
         code = extract_auth_code(self.txt_code.text().strip())
         if not code:
-            en = (self.lang == "en")
             QMessageBox.warning(
                 self,
-                "Invalid Code" if en else "Geçersiz Link/Kod",
-                "Please enter a valid Microsoft authorization URL or code." if en else
-                "Lütfen geçerli bir Microsoft giriş linki veya kodu yapıştırın."
+                tx("Invalid Code", "Geçersiz Link/Kod"),
+                tx("Please enter a valid Microsoft authorization URL or code.", "Lütfen geçerli bir Microsoft giriş linki veya kodu yapıştırın.")
             )
             return
         self._start_login(code)
@@ -521,7 +513,6 @@ class AccountLoginDialog(QDialog):
         self._login_worker.start()
 
     def _on_login_finished(self, success: bool, data: object, error_msg: str):
-        en = (self.lang == "en")
         self.lbl_loading.hide()
         self.tabs.show()
         self._is_logging_in = False
@@ -532,10 +523,10 @@ class AccountLoginDialog(QDialog):
         else:
             QMessageBox.critical(
                 self,
-                "Sign-In Error" if en else "Giriş Hatası",
-                f"{'Login could not be completed:' if en else 'Giriş tamamlanamadı:'}\n{error_msg}"
+                tx("Sign-In Error", "Giriş Hatası"),
+                f"{tx('Login could not be completed:', 'Giriş tamamlanamadı:')}\n{error_msg}"
             )
-            self.lbl_ms_status.setText("Failed. Please try opening browser again." if en else "Başarısız. Lütfen tarayıcıyı tekrar açmayı deneyin.")
+            self.lbl_ms_status.setText(tx("Failed. Please try opening browser again.", "Başarısız. Lütfen tarayıcıyı tekrar açmayı deneyin."))
 
     def _on_offline_name_changed(self, text: str):
         self._skin_timer.start()
@@ -562,15 +553,12 @@ class AccountLoginDialog(QDialog):
                 self.lbl_avatar.setPixmap(pix)
 
     def _on_offline_submit_clicked(self):
-        en = (self.lang == "en")
         name = self.txt_offline_name.text().strip()
         if not re.match(r"^[a-zA-Z0-9_]{3,16}$", name):
             QMessageBox.warning(
                 self,
-                "Invalid Username" if en else "Geçersiz Kullanıcı Adı",
-                "Username must be 3-16 characters long and contain only letters, numbers, and underscores."
-                if en else
-                "Kullanıcı adı 3-16 karakter uzunluğunda olmalı, yalnızca harf, rakam ve alt çizgi (_) içermelidir."
+                tx("Invalid Username", "Geçersiz Kullanıcı Adı"),
+                tx("Username must be 3-16 characters long and contain only letters, numbers, and underscores.", "Kullanıcı adı 3-16 karakter uzunluğunda olmalı, yalnızca harf, rakam ve alt çizgi (_) içermelidir.")
             )
             return
 

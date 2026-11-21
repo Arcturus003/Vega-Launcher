@@ -1,4 +1,5 @@
 import unittest
+import i18n
 import sys
 from unittest.mock import MagicMock, patch
 from PySide6.QtWidgets import QApplication, QWidget
@@ -116,6 +117,8 @@ class TestAuthDialogsAndThreads(unittest.TestCase):
         self.assertEqual(results[0].get("status"), "need_login")
 
     def test_microsoft_login_dialog_localization_and_cleanup(self):
+        i18n.set_language("en")
+        self.addCleanup(i18n.set_language, "tr")
         parent_en = QWidget()
         parent_en.settings = {"language": "en"}
         with patch("minecraft_launcher_lib.microsoft_account.get_secure_login_data", return_value=("http://login", "state", "verif")):
