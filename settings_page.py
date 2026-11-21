@@ -8,6 +8,7 @@ from PySide6.QtCore import Qt
 from auth_window import MicrosoftLoginDialog
 from ui_components import safe_open_path
 import theme_manager
+import i18n
 from i18n import tx
 from version_info import __version__, __author__
 
@@ -646,7 +647,7 @@ class SettingsPageMixin:
         self.java_manual_thread = JavaDownloadThread(
             target_major=major,
             mc_dir=self.mc_dir,
-            lang=tx("en", "tr"),
+            lang=i18n.current(),
             parent=self,
         )
         self._active_threads = [t for t in self._active_threads if t.isRunning()]

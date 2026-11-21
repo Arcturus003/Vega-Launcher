@@ -10,6 +10,7 @@ from vanilla_thread import DownloadVanillaThread
 from runtime_provisioner import RuntimeProvisioner
 from playtime_tracker import PlaytimeTrackerThread
 from profile_dialogs import TokenValidationThread
+import i18n
 from i18n import tx
 from version_info import __version__
 
@@ -300,7 +301,7 @@ class LaunchFlowMixin:
         self.java_dl_thread = JavaDownloadThread(
             target_major=req_major,
             mc_dir=self.mc_dir,
-            lang=tx("en", "tr"),
+            lang=i18n.current(),
             parent=self,
         )
         self._active_threads = [t for t in self._active_threads if t.isRunning()]
