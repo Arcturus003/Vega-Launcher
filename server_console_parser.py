@@ -26,7 +26,8 @@ class ServerConsoleParser:
     RE_PLAYIT_CLAIM = re.compile(r'(https://playit\.gg/(?:claim|mc)/[a-zA-Z0-9\-]+)')
     RE_PLAYIT_IP = re.compile(r'\b([a-zA-Z0-9\-\.]+\.(?:playit\.gg|ply\.gg)(?::\d+)?)\b')
     RE_CHAT = re.compile(r'<\w+>|\*\s+\w+')
-    RE_PLAYIT_TAG = re.compile(r'\[playit(?:-companion|\.gg)?(?::|\/|\])', re.IGNORECASE)
+    # NeoForge/Forge loggers print the mod id with an underscore: [playit_companion/]
+    RE_PLAYIT_TAG = re.compile(r'\[playit(?:[-_]companion|\.gg)?(?::|\/|\])', re.IGNORECASE)
 
     def __init__(self, max_history: int = 2000):
         self.max_history = max_history
