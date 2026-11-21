@@ -10,6 +10,11 @@ from mod_manager import (
     ContentCatalog,
     TransactionalRollback,
 )
+import shutil
+from unittest.mock import MagicMock
+from PySide6.QtWidgets import QApplication
+
+app = QApplication.instance() or QApplication([])
 
 
 class FakeTransportAdapter:
@@ -226,6 +231,88 @@ class TestContentCatalogDeepModule(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(out_dir, "normal.pak")))
             self.assertTrue(os.path.isfile(os.path.join(out_dir, "nested.pak")))
             self.assertFalse(os.path.isfile(os.path.join(tmpdir, "evil.txt")))
+
+
+class TestContentCatalogModpackLoaders(unittest.TestCase):
+    def test_curseforge_modpack_loader_neoforge_and_quilt(self):
+        """Verify CurseForge modpack installer dispatches to loader_installer for neoforge and quilt."""
+        import tempfile
+        import zipfile
+        import json
+        from mod_manager import ContentCatalog
+
+        tmp_dir = tempfile.mkdtemp()
+        try:
+            mock_installer = MagicMock()
+            mock_installer.install.return_value = "neoforge-21.1.65"
+            catalog = ContentCatalog(mc_dir=tmp_dir, loader_installer=mock_installer)
+
+            # Test NeoForge CurseForge zip
+            neo_zip = os.path.join(tmp_dir, "test_neo.zip")
+            with zipfile.ZipFile(neo_zip, "w") as zf:
+                zf.writestr("manifest.json", json.dumps({
+                    "minecraft": {
+                        "version": "1.21.1",
+                        "modLoaders": [{"id": "neoforge-21.1.65", "primary": True}]
+                    },
+                    "files": []
+                }))
+
+            prof_dir = os.path.join(tmp_dir, "test_profile")
+            os.makedirs(prof_dir, exist_ok=True)
+            res = catalog.install_modpack(prof_dir, neo_zip, is_local=True)
+            self.assertTrue(res.ok)
+            mock_installer.install.assert_called_with("1.21.1", "neoforge", "21.1.65", tmp_dir, on_progress=unittest.mock.ANY)
+
+            # Test Quilt CurseForge zip
+            mock_installer.reset_mock()
+            mock_installer.install.return_value = "quilt-0.25.0"
+            quilt_zip = os.path.join(tmp_dir, "test_quilt.zip")
+            with zipfile.ZipFile(quilt_zip, "w") as zf:
+                zf.writestr("manifest.json", json.dumps({
+                    "minecraft": {
+                        "version": "1.20.1",
+                        "modLoaders": [{"id": "quilt-0.25.0", "primary": True}]
+                    },
+                    "files": []
+                }))
+            res_q = catalog.install_modpack(prof_dir, quilt_zip, is_local=True)
+            self.assertTrue(res_q.ok)
+            mock_installer.install.assert_called_with("1.20.1", "quilt", "0.25.0", tmp_dir, on_progress=unittest.mock.ANY)
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    def test_modpack_installer_empty_loader_version_fallback(self):
+        """Verify CurseForge modpack with empty loader version (e.g. 'fabric-') defaults to latest loader."""
+        import tempfile
+        import zipfile
+        import json
+        from mod_manager import ContentCatalog
+
+        tmp_dir = tempfile.mkdtemp()
+        try:
+            mock_installer = MagicMock()
+            mock_installer.install.return_value = "fabric-loader-0.16.0-1.20.1"
+            catalog = ContentCatalog(mc_dir=tmp_dir, loader_installer=mock_installer)
+
+            pack_zip = os.path.join(tmp_dir, "test_empty_loader.zip")
+            with zipfile.ZipFile(pack_zip, "w") as zf:
+                zf.writestr("manifest.json", json.dumps({
+                    "minecraft": {
+                        "version": "1.20.1",
+                        "modLoaders": [{"id": "fabric-", "primary": True}]
+                    },
+                    "files": []
+                }))
+
+            prof_dir = os.path.join(tmp_dir, "test_profile")
+            os.makedirs(prof_dir, exist_ok=True)
+            res = catalog.install_modpack(prof_dir, pack_zip, is_local=True)
+            self.assertTrue(res.ok)
+            # Empty version after 'fabric-' should be converted to None (not empty string)
+            mock_installer.install.assert_called_with("1.20.1", "fabric", None, tmp_dir, on_progress=unittest.mock.ANY)
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":

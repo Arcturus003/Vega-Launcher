@@ -10,6 +10,11 @@ from mod_manager import (
     find_existing_mod_files,
     DEFAULT_CURSEFORGE_CATALOG,
 )
+import shutil
+import curseforge_api
+from PySide6.QtWidgets import QApplication
+
+app = QApplication.instance() or QApplication([])
 
 
 class TestCurseForgeAPI(unittest.TestCase):
@@ -167,6 +172,48 @@ class TestCurseForgeAPI(unittest.TestCase):
     def test_default_curseforge_catalog_pluggability(self):
         self.assertIsNotNone(DEFAULT_CURSEFORGE_CATALOG)
         self.assertEqual(DEFAULT_CURSEFORGE_CATALOG.transport, CurseForgeAPI)
+
+
+class TestCurseForgeSortAndCategories(unittest.TestCase):
+    def test_curseforge_sort_fields_and_categories(self):
+        """Verify CurseForge sorting enum mappings match official API specification."""
+        import curseforge_api
+        self.assertEqual(curseforge_api.SORT_FIELDS["downloads"], 6)  # TotalDownloads, not Author (5)
+        self.assertEqual(curseforge_api.SORT_FIELDS["newest"], 11)   # ReleasedDate, not Popularity (2)
+        self.assertEqual(curseforge_api.SORT_FIELDS["relevance"], 2)
+        self.assertEqual(curseforge_api.SORT_FIELDS["updated"], 3)
+        self.assertIn("modpack", curseforge_api.CATEGORY_MAPS)
+        self.assertIn("mod", curseforge_api.CATEGORY_MAPS)
+        self.assertEqual(curseforge_api.CATEGORY_MAPS["modpack"]["technology"], 4472)
+        self.assertEqual(curseforge_api.CATEGORY_MAPS["mod"]["technology"], 412)
+
+
+
+class TestCurseForgeApiKey(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.mkdtemp(prefix="vega_test_v10_")
+
+    def tearDown(self):
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_curseforge_api_key_obfuscated_and_valid(self):
+        # Key must begin with expected prefix and not be empty
+        self.assertTrue(curseforge_api.API_KEY.startswith("$2a$10$"))
+        # Must honor environment override
+        with patch.dict(os.environ, {"CURSEFORGE_API_KEY": "custom_override_key"}):
+            import importlib
+            importlib.reload(curseforge_api)
+            self.assertEqual(curseforge_api.API_KEY, "custom_override_key")
+        importlib.reload(curseforge_api)
+
+    def test_curseforge_api_key_env_override(self):
+        """Verify curseforge_api supports CURSEFORGE_API_KEY environment override."""
+        import importlib
+        import curseforge_api
+        with patch.dict(os.environ, {"CURSEFORGE_API_KEY": "custom_test_key_123"}):
+            importlib.reload(curseforge_api)
+            self.assertEqual(curseforge_api.API_KEY, "custom_test_key_123")
+        importlib.reload(curseforge_api)
 
 
 if __name__ == "__main__":

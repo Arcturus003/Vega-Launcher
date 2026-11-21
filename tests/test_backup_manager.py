@@ -9,6 +9,12 @@ from backup_manager import (
     CloudUploadResult,
     GoogleDriveBackupAdapter,
 )
+from ui_components import WorldBackupThread
+from PySide6.QtWidgets import QApplication
+
+app = QApplication.instance()
+if not app:
+    app = QApplication([])
 
 
 class FakeCloudAdapter(CloudBackupAdapter):
@@ -148,6 +154,41 @@ class TestBackupManager(unittest.TestCase):
         mock_media._fd.close.assert_called_once()
         token_file = os.path.join(creds_dir, "token.json")
         self.assertTrue(os.path.exists(token_file))
+
+
+class TestWorldBackupThread(unittest.TestCase):
+    def tearDown(self):
+        app.processEvents()
+
+    def test_world_backup_thread_execution_and_error(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            world_dir = os.path.join(temp_dir, "MyWorld")
+            os.makedirs(world_dir)
+            with open(os.path.join(world_dir, "level.dat"), "w") as f:
+                f.write("dummy world data")
+
+            base_zip = os.path.join(temp_dir, "MyWorld_backup")
+            thread = WorldBackupThread(base_zip, world_dir)
+            
+            backup_results = []
+            thread.backup_finished.connect(lambda success, path: backup_results.append((success, path)))
+            thread.run()
+
+            self.assertEqual(len(backup_results), 1)
+            success, zip_path = backup_results[0]
+            self.assertTrue(success)
+            self.assertTrue(os.path.exists(zip_path))
+
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                self.assertIn("level.dat", zf.namelist())
+
+        # Test error handling
+        bad_thread = WorldBackupThread("/invalid/path/backup", "/nonexistent/world/dir")
+        err_results = []
+        bad_thread.backup_finished.connect(lambda success, path: err_results.append((success, path)))
+        bad_thread.run()
+        self.assertEqual(len(err_results), 1)
+        self.assertFalse(err_results[0][0])
 
 
 if __name__ == "__main__":

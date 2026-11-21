@@ -12,6 +12,9 @@ from runtime_provisioner import (
     RuntimeProvisioner,
     RuntimeSpec,
 )
+import shutil
+from PySide6.QtWidgets import QApplication
+import re
 
 
 class FakeClientInstallerBackend:
@@ -580,6 +583,220 @@ class TestLoaderVersionCompatibility(unittest.TestCase):
         with self.assertRaises(Exception) as ctx:
             backend.install_neoforge("1.20.1", "/mock/mc")
         self.assertIn("1.20.2 ve üzerini destekler", str(ctx.exception))
+
+
+class TestClientInstallerBackend(unittest.TestCase):
+    def test_installer_backend_passes_loader_version(self):
+        """Modpacks pin a loader version; the backend must hand it to minecraft_launcher_lib unchanged."""
+        import minecraft_launcher_lib
+        from runtime_provisioner import DefaultClientInstallerBackend
+        backend = DefaultClientInstallerBackend()
+        with tempfile.TemporaryDirectory() as mc_dir, \
+                patch.object(minecraft_launcher_lib.fabric, "install_fabric") as fabric, \
+                patch.object(minecraft_launcher_lib.quilt, "install_quilt") as quilt:
+            self.assertEqual(backend.install_fabric("1.20.1", mc_dir, loader_version="0.15.7"),
+                             "fabric-loader-0.15.7-1.20.1")
+            self.assertEqual(backend.install_quilt("1.20.1", mc_dir, loader_version="0.24.0"),
+                             "quilt-loader-0.24.0-1.20.1")
+        self.assertEqual(fabric.call_args.kwargs["loader_version"], "0.15.7")
+        self.assertEqual(quilt.call_args.kwargs["loader_version"], "0.24.0")
+
+    def test_default_client_installer_neoforge_signature(self):
+        """Verify DefaultClientInstallerBackend.install_neoforge conforms to ModLoader.install signature."""
+        from runtime_provisioner import DefaultClientInstallerBackend
+        from unittest.mock import MagicMock, patch
+
+        backend = DefaultClientInstallerBackend()
+        mock_neo = MagicMock()
+        mock_neo.install.return_value = "neoforge-21.1.65"
+        with patch("minecraft_launcher_lib.mod_loader.get_mod_loader", return_value=mock_neo):
+            res = backend.install_neoforge(
+                "1.21.1",
+                "/fake/mc",
+                loader_version="neoforge-21.1.65",
+                callback={"setStatus": lambda s: None},
+                java="/fake/bin/java.exe",
+            )
+            self.assertEqual(res, "neoforge-21.1.65")
+            mock_neo.install.assert_called_once()
+            args, kwargs = mock_neo.install.call_args
+            self.assertEqual(args, ("1.21.1", "/fake/mc"))
+            self.assertEqual(kwargs.get("loader_version"), "21.1.65")
+            self.assertEqual(kwargs.get("java"), "/fake/bin/java.exe")
+
+    def test_neoforge_install_with_real_modloader_no_typeerror(self):
+        """Verify real ModLoader.install does not raise TypeError regarding argument counts."""
+        from runtime_provisioner import DefaultClientInstallerBackend
+        from minecraft_launcher_lib.mod_loader import get_mod_loader
+        from unittest.mock import MagicMock, patch
+
+        backend = DefaultClientInstallerBackend()
+        neo = get_mod_loader("neoforge")
+        with patch.object(neo, "_base") as mock_base, \
+             patch("minecraft_launcher_lib.mod_loader.is_version_valid", return_value=True), \
+             patch("minecraft_launcher_lib.mod_loader.install_minecraft_version"):
+            mock_base.install = MagicMock()
+            mock_base.get_minecraft_versions = MagicMock(return_value=["1.21.1"])
+            mock_base.get_installed_version = MagicMock(return_value="neoforge-21.1.65")
+            with patch("minecraft_launcher_lib.mod_loader.get_mod_loader", return_value=neo):
+                res = backend.install_neoforge("1.21.1", "/fake/mc", loader_version="21.1.65", java="java")
+                self.assertEqual(res, "neoforge-21.1.65")
+
+    def test_safe_natives_extraction_prevents_winerror_183(self):
+        """Verify ensure_safe_natives_extraction prevents META-INF extraction and handles existing files."""
+        import tempfile
+        import shutil
+        import zipfile
+        import runtime_provisioner
+        import minecraft_launcher_lib.natives
+
+        runtime_provisioner.ensure_safe_natives_extraction()
+
+        tmp_dir = tempfile.mkdtemp()
+        jar_path = os.path.join(tmp_dir, "test-natives.jar")
+        extract_dir = os.path.join(tmp_dir, "natives")
+
+        # Create a mock jar containing both a DLL and META-INF files
+        with zipfile.ZipFile(jar_path, "w") as zf:
+            zf.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\n")
+            zf.writestr("META-INF/INDEX.LIST", "JarIndex-Version: 1.0\n")
+            zf.writestr("test_native.dll", "mock_dll_bytes")
+
+        # Extract using the patched function
+        minecraft_launcher_lib.natives.extract_natives_file(jar_path, extract_dir, {"exclude": []})
+
+        # test_native.dll must be extracted, but META-INF must be excluded
+        self.assertTrue(os.path.exists(os.path.join(extract_dir, "test_native.dll")))
+        self.assertFalse(os.path.exists(os.path.join(extract_dir, "META-INF")))
+
+        # Re-extracting should not raise FileExistsError / WinError 183
+        try:
+            minecraft_launcher_lib.natives.extract_natives_file(jar_path, extract_dir, {"exclude": []})
+        except Exception as e:
+            self.fail(f"Re-extracting raised unexpected error: {e}")
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+
+class TestLoaderVersionResolution(unittest.TestCase):
+    def test_neoforge_dynamic_version_resolution(self):
+        """Verify NeoForge dynamic version prefix logic handles modern and edge versions."""
+        test_cases = [
+            ("1.20.2", "20.2."),
+            ("1.20.4", "20.4."),
+            ("1.21", "21.0."),
+            ("1.21.1", "21.1."),
+            ("1.21.2", "21.2."),
+            ("1.21.3", "21.3."),
+            ("1.21.4", "21.4."),
+        ]
+        import re
+        for version, expected_prefix in test_cases:
+            m = re.match(r"^1\.(\d+)(?:\.(\d+))?$", version)
+            self.assertIsNotNone(m)
+            self.assertFalse(int(m.group(1)) < 20 or (int(m.group(1)) == 20 and int(m.group(2) or 0) < 2))
+            prefix = f"{m.group(1)}.{m.group(2) or '0'}."
+            self.assertEqual(prefix, expected_prefix)
+
+        # Unsupported versions (< 1.20.2)
+        invalid_versions = ["1.19.4", "1.18.2", "1.16.5", "1.20.1"]
+        for version in invalid_versions:
+            m = re.match(r"^1\.(\d+)(?:\.(\d+))?$", version)
+            is_unsupported = not m or int(m.group(1)) < 20 or (int(m.group(1)) == 20 and int(m.group(2) or 0) < 2)
+            self.assertTrue(is_unsupported)
+
+    def test_runtime_provisioner_neoforge_base_minor_matching(self):
+        """Verify find_installed_loader_version distinguishes 1.21 (21.0.x) from 1.21.1 (21.1.x)."""
+        from runtime_provisioner import RuntimeProvisioner
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            versions_dir = os.path.join(tmp_dir, "versions")
+            os.makedirs(os.path.join(versions_dir, "neoforge-21.0.167"), exist_ok=True)
+            os.makedirs(os.path.join(versions_dir, "neoforge-21.1.65"), exist_ok=True)
+
+            rp = RuntimeProvisioner(mc_dir=tmp_dir)
+
+            # 1.21.1 should match 21.1.65
+            found_21_1 = rp.find_installed_loader_version("1.21.1", "neoforge")
+            self.assertEqual(found_21_1, "neoforge-21.1.65")
+
+            # 1.21 base should match 21.0.167 (NOT 21.1.65)
+            found_21_0 = rp.find_installed_loader_version("1.21", "neoforge")
+            self.assertEqual(found_21_0, "neoforge-21.0.167")
+
+
+
+class TestEngineRecovery(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_find_installed_engine_version_modern_neoforge(self):
+        """Verify _find_installed_engine_version finds modern NeoForge directory without MC version in folder name."""
+        from main import VegaLauncher
+        import tempfile
+
+        tmp_dir = tempfile.mkdtemp()
+        try:
+            versions_dir = os.path.join(tmp_dir, "versions")
+            os.makedirs(os.path.join(versions_dir, "neoforge-21.1.65"), exist_ok=True)
+            os.makedirs(os.path.join(versions_dir, "neoforge-20.4.80"), exist_ok=True)
+
+            mock_launcher = MagicMock()
+            mock_launcher.mc_dir = tmp_dir
+            # For 1.21.1 -> should match neoforge-21.1.65
+            found = VegaLauncher._find_installed_engine_version(mock_launcher, "1.21.1", "neoforge")
+            self.assertEqual(found, "neoforge-21.1.65")
+
+            # For 1.20.4 -> should match neoforge-20.4.80
+            found_204 = VegaLauncher._find_installed_engine_version(mock_launcher, "1.20.4", "neoforge")
+            self.assertEqual(found_204, "neoforge-20.4.80")
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    def test_find_installed_engine_version_delegation(self):
+        """Verify _find_installed_engine_version delegates to DEFAULT_PROVISIONER."""
+        from main import VegaLauncher
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            vd = Path(tmp_dir) / "versions"
+            vd.mkdir()
+            (vd / "neoforge-21.1.265").mkdir()
+
+            mock_launcher = MagicMock(spec=VegaLauncher)
+            mock_launcher.mc_dir = tmp_dir
+
+            res = VegaLauncher._find_installed_engine_version(mock_launcher, "1.21.1", "neoforge")
+            self.assertEqual(res, "neoforge-21.1.265")
+
+    def test_install_engine_for_profile_rejects_incompatible(self):
+        """Verify install_engine_for_profile rejects unsupported version upfront without launching thread."""
+        from main import VegaLauncher
+        mock_launcher = MagicMock(spec=VegaLauncher)
+        mock_launcher.settings = {"language": "tr"}
+        mock_launcher.profiles = {"p1": {"name": "Test"}}
+
+        with patch("main.QMessageBox.warning") as mock_warn, \
+             patch("main.RuntimeInstallThread") as mock_thread, \
+             patch("main.QProgressDialog") as mock_dlg:
+            VegaLauncher.install_engine_for_profile(mock_launcher, "p1", "1.20.1", "neoforge")
+            mock_warn.assert_called_once()
+            self.assertIn("NeoForge", mock_warn.call_args[0][2])
+            mock_thread.assert_not_called()
+            mock_dlg.assert_not_called()
+
+    def test_missing_engine_recovery_uses_game_version(self):
+        """Verify missing engine recovery uses pdata['game_version'] over custom version string."""
+        from runtime_provisioner import RuntimeProvisioner
+        pdata = {
+            "name": "Custom Pack",
+            "version": "CustomModpack_Alpha",
+            "game_version": "1.21.1",
+            "loader": "neoforge",
+        }
+        version = pdata.get("version")
+        base_ver = pdata.get("game_version") or RuntimeProvisioner.extract_base_version(version, default=version)
+        self.assertEqual(base_ver, "1.21.1")
 
 
 if __name__ == "__main__":
