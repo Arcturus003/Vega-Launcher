@@ -401,3 +401,61 @@ class TestServerProcessCoordinator(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestImportClientProfileVersionGuard(unittest.TestCase):
+    """Profile saved as NeoForge 1.20.1 but its mods are 1.21.1 (real-world bad record)."""
+
+    def _run(self, mismatch_answer):
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QMessageBox
+        import server_content
+        base = tempfile.mkdtemp(prefix="vega_import_guard_")
+        self.addCleanup(shutil.rmtree, base, True)
+        servers_dir = os.path.join(base, "servers")
+        client_dir = os.path.join(base, "profiles", "Pack")
+        os.makedirs(servers_dir)
+        os.makedirs(os.path.join(client_dir, "mods"))
+        for n in ("a-1.21.1.jar", "b-1.21.1.jar", "c-1.21.1.jar"):
+            open(os.path.join(client_dir, "mods", n), "wb").close()
+        store = MagicMock()
+        store.list_available_client_profiles.return_value = (["Pack"], {})
+        store.resolve_client_profile_dir.return_value = (client_dir, {"version": "1.20.1", "loader": "neoforge"})
+        fake = MagicMock()
+        fake._get_profile_store.return_value = store
+        fake.servers_dir = servers_dir
+        fake.server_dir = ""
+        fake.server_selector.findText.return_value = -1
+        dlg = MagicMock()
+        dlg.exec.return_value = True
+        dlg.get_selected.return_value = "Pack"
+        with patch.object(server_content, "ProfileSelectDialog", return_value=dlg), \
+             patch.object(server_content.QInputDialog, "getText", return_value=("Pack_Server", True)), \
+             patch.object(server_content.QMessageBox, "question", return_value=mismatch_answer) as q, \
+             patch.object(server_content.QMessageBox, "warning") as warn, \
+             patch.object(server_content, "ServerSoftwareDialog") as ssd:
+            ssd.return_value.exec.return_value = 1  # QDialog.Accepted
+            server_content.ServerContentMixin.import_client_profile(fake)
+        return servers_dir, q, warn, ssd
+
+    def test_keeping_unsupported_version_creates_nothing(self):
+        from PySide6.QtWidgets import QMessageBox
+        servers_dir, q, warn, ssd = self._run(QMessageBox.No)
+        q.assert_called_once()
+        warn.assert_called_once()
+        ssd.assert_not_called()
+        self.assertEqual(os.listdir(servers_dir), [])
+
+    def test_cancel_creates_nothing(self):
+        from PySide6.QtWidgets import QMessageBox
+        servers_dir, q, warn, ssd = self._run(QMessageBox.Cancel)
+        ssd.assert_not_called()
+        self.assertEqual(os.listdir(servers_dir), [])
+
+    def test_using_mods_version_installs_for_1_21_1(self):
+        from PySide6.QtWidgets import QMessageBox
+        servers_dir, q, warn, ssd = self._run(QMessageBox.Yes)
+        warn.assert_not_called()
+        self.assertEqual(ssd.call_args.kwargs["auto_version"], "1.21.1")
+        self.assertEqual(ssd.call_args.kwargs["auto_software"], "NeoForge (Mod)")
+        self.assertEqual(os.listdir(servers_dir), ["Pack_Server"])
