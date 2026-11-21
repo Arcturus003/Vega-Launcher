@@ -6,6 +6,7 @@ import json
 import os
 import tempfile
 import unittest
+import unittest.mock
 import zipfile
 from pathlib import Path
 
@@ -167,6 +168,10 @@ class TestVegaMCPServer(unittest.TestCase):
             servers_dir=self.servers_dir,
         )
         set_service(self.service)
+        # A real launcher open on the dev machine must not change test outcomes.
+        running = unittest.mock.patch.object(vms, "launcher_is_running", return_value=False)
+        running.start()
+        self.addCleanup(running.stop)
 
     def tearDown(self):
         set_service(None)
@@ -262,6 +267,15 @@ class TestVegaMCPServer(unittest.TestCase):
         )
         self.assertTrue(good_upd["ok"])
         self.assertEqual(good_upd["settings"]["default_ram"], 8192)
+
+    def test_config_writes_refused_while_launcher_open(self):
+        with unittest.mock.patch.object(vms, "launcher_is_running", return_value=True):
+            out = self._run(vms.vega_update_settings(UpdateSettingsInput(updates={"default_ram": 2048})))
+            self.assertEqual(out, vms.LAUNCHER_RUNNING_ERROR)
+            out = self._run(vms.vega_save_profile(SaveProfileInput(name="Blocked", game_version="1.20.1", loader="vanilla", ram_mb=2048)))
+            self.assertEqual(out, vms.LAUNCHER_RUNNING_ERROR)
+        self.assertNotEqual(self.store.load()[2]["default_ram"], 2048)
+        self.assertNotIn("Blocked", [p.get("name") for p in self.store.load()[0].values()])
 
     def test_modrinth_search_install_update_and_manage_content(self):
         self._run(

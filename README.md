@@ -45,7 +45,6 @@ python -m venv venv
 pip install -r requirements.txt
 
 # Run
-python integrity_check.py verify
 python main.py
 ```
 

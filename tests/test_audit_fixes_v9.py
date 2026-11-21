@@ -124,6 +124,11 @@ class TestAuthenticationVault(unittest.TestCase):
         decrypted = AuthenticationVault.decrypt_secret(encrypted)
         self.assertEqual(decrypted, raw)
 
+    @unittest.skipUnless(sys.platform == "win32", "DPAPI is Windows-only")
+    def test_dpapi_failure_never_returns_plaintext(self):
+        with patch("auth_vault._CryptProtectData", return_value=0):
+            self.assertEqual(AuthenticationVault.encrypt_secret("plain_secret"), "")
+
     def test_needs_rebind(self):
         self.assertFalse(AuthenticationVault.needs_rebind(""))
         self.assertFalse(AuthenticationVault.needs_rebind(None))

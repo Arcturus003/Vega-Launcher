@@ -6,6 +6,7 @@ import json
 import os
 import tempfile
 import unittest
+import unittest.mock
 import zipfile
 from pathlib import Path
 
@@ -117,6 +118,9 @@ class TestLegacyMCPServer(unittest.TestCase):
             vega_store=self.vega_store,
         )
         set_legacy_service(self.service)
+        running = unittest.mock.patch.object(lms, "launcher_is_running", return_value=False)
+        running.start()
+        self.addCleanup(running.stop)
 
     def tearDown(self):
         set_legacy_service(None)

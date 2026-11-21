@@ -22,7 +22,7 @@ except ImportError:  # pragma: no cover - fallback for mcp 1.x
 import vega_mcp_server as _vega_bootstrap  # noqa: F401 - ensures headless Qt stub is installed
 
 from mod_manager import CompatibilityPolicy, ContentCatalog
-from profile_store import ProfileAndConfigStore
+from profile_store import LAUNCHER_RUNNING_ERROR, ProfileAndConfigStore, launcher_is_running
 from runtime_provisioner import RuntimeProvisioner, RuntimeSpec
 
 mcp = MCPServer("legacy_mcp")
@@ -1004,15 +1004,9 @@ async def legacy_restore_world_backup(params: RestoreLegacyWorldBackupInput) -> 
 
     real_world_dir = os.path.realpath(world_dir)
     os.makedirs(real_world_dir, exist_ok=True)
-    base_prefix = real_world_dir + os.sep
-    extracted = 0
     with zipfile.ZipFile(zip_path, "r") as zf:
-        for member in zf.infolist():
-            member_path = os.path.realpath(os.path.join(real_world_dir, member.filename))
-            if not (member_path.startswith(base_prefix) or member_path == real_world_dir):
-                continue
-            zf.extract(member, real_world_dir)
-            extracted += 1
+        zf.extractall(real_world_dir)  # extract() itself blocks ZipSlip
+        extracted = len(zf.infolist())
 
     return json.dumps(
         {
@@ -1126,6 +1120,8 @@ async def legacy_sync_with_vega(params: SyncLegacyWithVegaInput) -> str:
         )
 
     # legacy_to_vega: import Legacy Launcher installed versions as Vega profiles if not already present
+    if launcher_is_running():
+        return LAUNCHER_RUNNING_ERROR
     existing_names = {
         str(p.get("name", "")).lower()
         for p in profiles.values()

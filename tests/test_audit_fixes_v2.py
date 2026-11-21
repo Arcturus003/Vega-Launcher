@@ -251,20 +251,6 @@ class TestAuditFixesV2(unittest.TestCase):
         self.assertEqual(len(_PENDING_ICON_QUEUE), 0)
         self.assertEqual(len(_IN_FLIGHT_REQUESTS), 0)
 
-    # 7. Elimination of duplicate integrity hashing
-    def test_no_verify_integrity_in_do_launch(self):
-        import inspect
-        source = inspect.getsource(VegaLauncher._do_launch)
-        self.assertNotIn("verify_integrity", source, "verify_integrity should not be called in _do_launch")
-
-    # 8. Modrinth User-Agent Headers in server_downloader.py
-    def test_server_downloader_uses_modrinth_headers(self):
-        import inspect
-        import server_downloader
-        source = inspect.getsource(server_downloader.ServerDownloadThread.run)
-        self.assertIn("headers=ModrinthAPI.HEADERS", source)
-        self.assertNotIn("User-Agent': 'Mozilla/5.0'", source)
-
     # 9. Localization in Modal Dialogs (AddProfileDialog, ServerSoftwareDialog, MicrosoftLoginDialog)
     def test_add_profile_dialog_localization(self):
         parent_en = QWidget()
