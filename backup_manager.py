@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Callable, List, Optional, Protocol, Tuple
 
 from auth_vault import AuthenticationVault
+from i18n import tx
 
 protect_token = AuthenticationVault.encrypt_secret
 unprotect_token = AuthenticationVault.decrypt_secret
@@ -113,25 +114,24 @@ class GoogleDriveBackupAdapter:
         on_progress: Optional[Callable[[int], None]] = None,
         lang: str = "tr",
     ) -> CloudUploadResult:
-        en = lang == "en"
         creds_path, invalid_creds_found = self._find_credentials()
         if not creds_path:
             if invalid_creds_found:
                 if on_stage:
-                    on_stage("credentials.json invalid — skipping Drive" if en else "credentials.json geçersiz — Drive atlanıyor")
+                    on_stage(tx("credentials.json invalid — skipping Drive", "credentials.json geçersiz — Drive atlanıyor", lang))
                 if on_progress:
                     on_progress(100)
                 return CloudUploadResult(
                     False,
-                    " (Drive upload skipped: credentials.json invalid)" if en else " (Drive yüklemesi atlandı: credentials.json geçersiz)"
+                    tx(" (Drive upload skipped: credentials.json invalid)", " (Drive yüklemesi atlandı: credentials.json geçersiz)", lang)
                 )
             if on_stage:
-                on_stage("credentials.json not found — skipping Drive" if en else "credentials.json bulunamadı — Drive atlanıyor")
+                on_stage(tx("credentials.json not found — skipping Drive", "credentials.json bulunamadı — Drive atlanıyor", lang))
             if on_progress:
                 on_progress(100)
             return CloudUploadResult(
                 False,
-                " (Drive upload skipped: credentials.json not found)" if en else " (Drive yüklemesi atlandı: credentials.json bulunamadı)"
+                tx(" (Drive upload skipped: credentials.json not found)", " (Drive yüklemesi atlandı: credentials.json bulunamadı)", lang)
             )
 
         token_path = os.path.join(self.base_dir, "token.json")
@@ -139,7 +139,7 @@ class GoogleDriveBackupAdapter:
         _ensure_google_drive()
         try:
             if on_stage:
-                on_stage("Connecting to Google Drive..." if en else "Google Drive'a bağlanılıyor...")
+                on_stage(tx("Connecting to Google Drive...", "Google Drive'a bağlanılıyor...", lang))
             if on_progress:
                 on_progress(55)
 
@@ -170,7 +170,7 @@ class GoogleDriveBackupAdapter:
                     creds = None
 
             if not creds or not creds.valid:
-                login_msg = "Sign in with your Google account (opening browser)..." if en else "Google hesabınızla giriş yapın (tarayıcı açılıyor)..."
+                login_msg = tx("Sign in with your Google account (opening browser)...", "Google hesabınızla giriş yapın (tarayıcı açılıyor)...", lang)
                 flow_err = None
                 if creds and creds.expired and creds.refresh_token:
                     try:
@@ -195,7 +195,7 @@ class GoogleDriveBackupAdapter:
                 if flow_err or not creds or not getattr(creds, "valid", False):
                     err_detail = f" (Drive auth error: {flow_err})" if flow_err else " (Drive authentication failed)"
                     if on_stage:
-                        on_stage("Google Drive sign-in failed" if en else "Google Drive girişi başarısız oldu")
+                        on_stage(tx("Google Drive sign-in failed", "Google Drive girişi başarısız oldu", lang))
                     return CloudUploadResult(False, err_detail)
 
                 try:
@@ -230,7 +230,7 @@ class GoogleDriveBackupAdapter:
             media = MediaFileUpload(zip_path, mimetype="application/zip", resumable=True)
 
             if on_stage:
-                on_stage("Uploading to Google Drive..." if en else "Google Drive'a yükleniyor...")
+                on_stage(tx("Uploading to Google Drive...", "Google Drive'a yükleniyor...", lang))
             if on_progress:
                 on_progress(60)
 
@@ -244,9 +244,7 @@ class GoogleDriveBackupAdapter:
                         on_progress(60 + upload_pct)
                     if on_stage:
                         on_stage(
-                            f"Uploading to Google Drive... {60 + upload_pct}%"
-                            if en else
-                            f"Google Drive'a yükleniyor... %{60 + upload_pct}"
+                            tx(f"Uploading to Google Drive... {60 + upload_pct}%", f"Google Drive'a yükleniyor... %{60 + upload_pct}", lang)
                         )
 
             if on_progress:
@@ -255,7 +253,7 @@ class GoogleDriveBackupAdapter:
         except Exception as e:
             return CloudUploadResult(
                 False,
-                f" (Drive upload failed: {str(e)})" if en else f" (Drive yüklemesi başarısız: {str(e)})"
+                tx(f" (Drive upload failed: {str(e)})", f" (Drive yüklemesi başarısız: {str(e)})", lang)
             )
         finally:
             if media is not None:
@@ -300,7 +298,6 @@ class BackupManager:
         on_progress: Optional[Callable[[int], None]] = None,
         lang: str = "tr",
     ) -> str:
-        en = lang == "en"
         backups_dir = os.path.join(server_dir, "backups")
         os.makedirs(backups_dir, exist_ok=True)
         stamp = timestamp or datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -308,14 +305,14 @@ class BackupManager:
         zip_path = os.path.join(backups_dir, f"{server_name}_{stamp}.zip")
 
         if on_stage:
-            on_stage("Scanning files..." if en else "Dosyalar taranıyor...")
+            on_stage(tx("Scanning files...", "Dosyalar taranıyor...", lang))
         if on_progress:
             on_progress(0)
 
         files_to_zip = cls.collect_server_backup_files(server_dir)
         total_files = len(files_to_zip)
         if on_stage:
-            on_stage(f"Creating ZIP... (0/{total_files})" if en else f"ZIP oluşturuluyor... (0/{total_files})")
+            on_stage(tx(f"Creating ZIP... (0/{total_files})", f"ZIP oluşturuluyor... (0/{total_files})", lang))
 
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zipf:
             for i, (file_path, arcname) in enumerate(files_to_zip):
@@ -323,7 +320,7 @@ class BackupManager:
                 if total_files > 0 and on_progress:
                     on_progress(int((i + 1) / total_files * 50))
                 if on_stage and ((i + 1) % 50 == 0 or i + 1 == total_files):
-                    on_stage(f"Creating ZIP... ({i + 1}/{total_files})" if en else f"ZIP oluşturuluyor... ({i + 1}/{total_files})")
+                    on_stage(tx(f"Creating ZIP... ({i + 1}/{total_files})", f"ZIP oluşturuluyor... ({i + 1}/{total_files})", lang))
         return zip_path
 
     @classmethod
@@ -368,7 +365,6 @@ class BackupManager:
         cloud_adapter: Optional[CloudBackupAdapter] = None,
         lang: str = "tr",
     ) -> Tuple[bool, str]:
-        en = lang == "en"
         try:
             if before_archive:
                 before_archive()
@@ -406,30 +402,24 @@ class BackupManager:
                     if not deleted:
                         return (
                             True,
-                            f"Backup created and uploaded to Google Drive, but local copy could not be deleted: {last_err}"
-                            if en else
-                            f"Yedek alındı ve Google Drive'a yüklendi ancak yerel kopya silinemedi: {last_err}",
+                            tx(f"Backup created and uploaded to Google Drive, but local copy could not be deleted: {last_err}", f"Yedek alındı ve Google Drive'a yüklendi ancak yerel kopya silinemedi: {last_err}", lang),
                         )
                     return (
                         True,
-                        "Backup created, uploaded to Google Drive, and local copy deleted!"
-                        if en else
-                        "Yedek alındı, Google Drive'a yüklendi ve yerel kopya silindi!"
+                        tx("Backup created, uploaded to Google Drive, and local copy deleted!", "Yedek alındı, Google Drive'a yüklendi ve yerel kopya silindi!", lang)
                     )
                 return (
                     True,
-                    "Backup created and uploaded to Google Drive!"
-                    if en else
-                    "Yedek alındı ve Google Drive'a yüklendi!"
+                    tx("Backup created and uploaded to Google Drive!", "Yedek alındı ve Google Drive'a yüklendi!", lang)
                 )
             return (
                 True,
-                f"Backup created{upload_res.message}" if en else f"Yedek alındı{upload_res.message}"
+                tx(f"Backup created{upload_res.message}", f"Yedek alındı{upload_res.message}", lang)
             )
         except Exception as e:
             return (
                 False,
-                f"Backup error: {str(e)}" if en else f"Yedek alma hatası: {str(e)}"
+                tx(f"Backup error: {str(e)}", f"Yedek alma hatası: {str(e)}", lang)
             )
 
     @staticmethod

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from PySide6.QtCore import QThread, Signal
+from i18n import tx
 
 
 def get_java_major_version(java_exe: str) -> Optional[int]:
@@ -344,7 +345,6 @@ class JavaProvisioner:
         Downloads the official Adoptium Temurin JDK portable zip for Windows,
         extracts to <mc_dir>/runtime/temurin-{target_major}/, and returns javaw.exe path.
         """
-        en = lang == "en"
         arch = self.get_system_architecture()
         target_dir = self.get_temurin_install_dir(target_major, mc_dir)
         os.makedirs(target_dir, exist_ok=True)
@@ -357,9 +357,7 @@ class JavaProvisioner:
         }
 
         msg_connecting = (
-            f"Connecting to Adoptium for Java {target_major} ({arch})..."
-            if en else
-            f"Adoptium Java {target_major} ({arch}) sunucusuna bağlanılıyor..."
+            tx(f"Connecting to Adoptium for Java {target_major} ({arch})...", f"Adoptium Java {target_major} ({arch}) sunucusuna bağlanılıyor...", lang)
         )
         if on_progress:
             on_progress(0, 100, msg_connecting)
@@ -376,7 +374,7 @@ class JavaProvisioner:
                 with open(temp_zip, "wb") as f_out:
                     while True:
                         if is_cancelled and is_cancelled():
-                            raise Exception("Download cancelled by user." if en else "İndirme kullanıcı tarafından iptal edildi.")
+                            raise Exception(tx("Download cancelled by user.", "İndirme kullanıcı tarafından iptal edildi.", lang))
                         chunk = resp.read(chunk_size)
                         if not chunk:
                             break
@@ -387,17 +385,13 @@ class JavaProvisioner:
                             mb_cur = downloaded / (1024 * 1024)
                             mb_tot = total_bytes / (1024 * 1024)
                             stat = (
-                                f"Downloading Adoptium Java {target_major}: {mb_cur:.1f} MB / {mb_tot:.1f} MB (%{percent})"
-                                if en else
-                                f"Adoptium Java {target_major} İndiriliyor: {mb_cur:.1f} MB / {mb_tot:.1f} MB (%{percent})"
+                                tx(f"Downloading Adoptium Java {target_major}: {mb_cur:.1f} MB / {mb_tot:.1f} MB (%{percent})", f"Adoptium Java {target_major} İndiriliyor: {mb_cur:.1f} MB / {mb_tot:.1f} MB (%{percent})", lang)
                             )
                             on_progress(downloaded, total_bytes if total_bytes > 0 else 100, stat)
 
             # Extraction
             msg_extract = (
-                f"Extracting Adoptium Java {target_major} runtime..."
-                if en else
-                f"Adoptium Java {target_major} dosyaları ayıklanıyor..."
+                tx(f"Extracting Adoptium Java {target_major} runtime...", f"Adoptium Java {target_major} dosyaları ayıklanıyor...", lang)
             )
             if on_progress:
                 on_progress(100, 100, msg_extract)
@@ -406,7 +400,7 @@ class JavaProvisioner:
                 with zipfile.ZipFile(temp_zip, "r") as zf:
                     for member in zf.infolist():
                         if is_cancelled and is_cancelled():
-                            raise Exception("Extraction cancelled by user." if en else "Ayıklama kullanıcı tarafından iptal edildi.")
+                            raise Exception(tx("Extraction cancelled by user.", "Ayıklama kullanıcı tarafından iptal edildi.", lang))
                         zf.extract(member, target_dir)  # extract() itself blocks ZipSlip
             elif tarfile.is_tarfile(temp_zip):
                 with tarfile.open(temp_zip, "r:*") as tf:
@@ -414,16 +408,14 @@ class JavaProvisioner:
                     target_prefix = target_real + os.sep
                     for member in tf.getmembers():
                         if is_cancelled and is_cancelled():
-                            raise Exception("Extraction cancelled by user." if en else "Ayıklama kullanıcı tarafından iptal edildi.")
+                            raise Exception(tx("Extraction cancelled by user.", "Ayıklama kullanıcı tarafından iptal edildi.", lang))
                         extracted_path = os.path.realpath(os.path.join(target_dir, member.name))
                         if not (extracted_path.startswith(target_prefix) or extracted_path == target_real):
                             raise RuntimeError(f"Tar slip security error detected for {member.name}")
                         tf.extract(member, target_dir)
             else:
                 raise ValueError(
-                    f"Downloaded Temurin archive is neither a valid zip nor tar archive: {temp_zip}"
-                    if en else
-                    f"İndirilen Adoptium arşivi geçerli bir zip veya tar dosyası değil: {temp_zip}"
+                    tx(f"Downloaded Temurin archive is neither a valid zip nor tar archive: {temp_zip}", f"İndirilen Adoptium arşivi geçerli bir zip veya tar dosyası değil: {temp_zip}", lang)
                 )
 
             # Cleanup temp zip
@@ -439,9 +431,7 @@ class JavaProvisioner:
                 return portable
 
             raise RuntimeError(
-                f"Adoptium Java {target_major} was installed, but Java executable could not be verified."
-                if en else
-                f"Adoptium Java {target_major} kuruldu ancak Java yürütülebilir dosyası doğrulanamadı."
+                tx(f"Adoptium Java {target_major} was installed, but Java executable could not be verified.", f"Adoptium Java {target_major} kuruldu ancak Java yürütülebilir dosyası doğrulanamadı.", lang)
             )
 
         except Exception as exc:

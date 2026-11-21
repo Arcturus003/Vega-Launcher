@@ -17,6 +17,7 @@ from typing import Callable, Optional, Sequence
 import requests
 from PySide6.QtCore import QThread, Signal
 from curseforge_api import CurseForgeAPI
+from i18n import tx, is_en
 
 
 def detect_profile_loader(pdata: Optional[dict]) -> Optional[str]:
@@ -516,7 +517,7 @@ class ContentCatalog:
         overwrite: bool = False,
         lang: str = "tr",
     ) -> InstallResult:
-        en = lang == "en"
+        en = is_en(lang)
         if explicit_url and explicit_filename:
             art = Artifact(
                 project_id=project_id or "",
@@ -528,7 +529,7 @@ class ContentCatalog:
         elif project_id:
             art = self.resolve_artifact(project_id, policy)
             if not art:
-                ver_lbl = policy.game_version or ("All" if en else "Tümü")
+                ver_lbl = policy.game_version or (tx("All", "Tümü", lang))
                 ldr_lbl = (
                     ", ".join(policy.effective_loaders)
                     if policy.effective_loaders
@@ -548,7 +549,7 @@ class ContentCatalog:
         else:
             return InstallResult(
                 ok=False,
-                message="No project or download URL specified." if en else "İndirilecek proje veya bağlantı belirtilmedi."
+                message=tx("No project or download URL specified.", "İndirilecek proje veya bağlantı belirtilmedi.", lang)
             )
 
         dest_dir = os.path.join(str(target_root), policy.target_subdir)
@@ -561,7 +562,7 @@ class ContentCatalog:
             existing_name = art.filename if os.path.exists(dest_path) else existing_files[0]
             return InstallResult(
                 ok=False,
-                message=f"This item is already installed:\n{existing_name}" if en else f"Bu öğe zaten yüklenmiş:\n{existing_name}",
+                message=tx(f"This item is already installed:\n{existing_name}", f"Bu öğe zaten yüklenmiş:\n{existing_name}", lang),
                 version_id=art.version_id,
                 filename=art.filename,
                 already_exists=True,
@@ -581,13 +582,13 @@ class ContentCatalog:
         if ok:
             return InstallResult(
                 ok=True,
-                message=f"{art.filename} downloaded successfully!" if en else f"{art.filename} başarıyla indirildi!",
+                message=tx(f"{art.filename} downloaded successfully!", f"{art.filename} başarıyla indirildi!", lang),
                 version_id=art.version_id,
                 filename=art.filename,
             )
         return InstallResult(
             ok=False,
-            message="Download failed." if en else "İndirme başarısız oldu.",
+            message=tx("Download failed.", "İndirme başarısız oldu.", lang),
             version_id=art.version_id,
             filename=art.filename,
         )
@@ -601,7 +602,7 @@ class ContentCatalog:
         _emit_val: Callable[[int, int], None],
         _cancelled: Callable[[], bool],
         cancel_item_msg: str,
-        en: bool,
+        lang: str,
     ) -> list[str]:
         total = len(files)
         completed = [0]
@@ -625,9 +626,9 @@ class ContentCatalog:
             else:
                 path = file_info.get("path")
                 downloads = file_info.get("downloads", [])
-                file_basename = os.path.basename(path) if path else ("Unknown File" if en else "Bilinmeyen Dosya")
+                file_basename = os.path.basename(path) if path else (tx("Unknown File", "Bilinmeyen Dosya", lang))
                 if not path or not downloads:
-                    return False, file_basename + (" (No download link)" if en else " (İndirme linki yok)")
+                    return False, file_basename + (tx(" (No download link)", " (İndirme linki yok)", lang))
                 dl_url = downloads[0]
                 is_cf = False
 
@@ -650,7 +651,7 @@ class ContentCatalog:
 
                     if not target_path.startswith(base_prof + os.sep):
                         err_label = f"Project ID: {file_info.get('projectID')}" if is_cf else file_basename
-                        return False, f"{err_label} (Invalid file path)" if en else f"{err_label} (Geçersiz dosya yolu)"
+                        return False, tx(f"{err_label} (Invalid file path)", f"{err_label} (Geçersiz dosya yolu)", lang)
                     os.makedirs(os.path.dirname(target_path), exist_ok=True)
 
                     with open(target_path, "wb") as f_out:
@@ -660,9 +661,7 @@ class ContentCatalog:
                         completed[0] += 1
                         prefix = "CurseForge: " if is_cf else ""
                         _emit_status(
-                            f"Downloading: {prefix}{file_basename} ({completed[0]}/{total})"
-                            if en else
-                            f"İndiriliyor: {prefix}{file_basename} ({completed[0]}/{total})"
+                            tx(f"Downloading: {prefix}{file_basename} ({completed[0]}/{total})", f"İndiriliyor: {prefix}{file_basename} ({completed[0]}/{total})", lang)
                         )
                         _emit_val(completed[0], total)
                     return True, ""
@@ -692,9 +691,9 @@ class ContentCatalog:
         is_cancelled: Optional[Callable[[], bool]] = None,
         lang: str = "tr",
     ) -> InstallResult:
-        en = lang == "en"
-        cancel_res_msg = "Modpack installation cancelled." if en else "Modpack kurulumu iptal edildi."
-        cancel_item_msg = "Cancelled" if en else "İptal edildi"
+        en = is_en(lang)
+        cancel_res_msg = tx("Modpack installation cancelled.", "Modpack kurulumu iptal edildi.", lang)
+        cancel_item_msg = tx("Cancelled", "İptal edildi", lang)
 
         def _emit_status(txt: str):
             if on_progress:
@@ -714,7 +713,7 @@ class ContentCatalog:
                 if is_local:
                     mrpack_path = pack_source
                 else:
-                    _emit_status("Downloading modpack archive..." if en else "Modpack arşivi indiriliyor...")
+                    _emit_status(tx("Downloading modpack archive...", "Modpack arşivi indiriliyor...", lang))
                     _emit_val(0, 0)
                     r = requests.get(pack_source, headers=ModrinthAPI.HEADERS, timeout=30)
                     r.raise_for_status()
@@ -730,7 +729,7 @@ class ContentCatalog:
                         rolled_back=rollback_mgr.rolled_back,
                     )
 
-                _emit_status("Extracting archive..." if en else "Arşiv açılıyor...")
+                _emit_status(tx("Extracting archive...", "Arşiv açılıyor...", lang))
                 _emit_val(0, 0)
                 try:
                     ContentCatalog.extract_zip_safely(mrpack_path, tmpdirname)
@@ -738,7 +737,7 @@ class ContentCatalog:
                     rollback_mgr.rollback()
                     return InstallResult(
                         ok=False,
-                        message=f"Archive extraction failed: {e}" if en else f"Arşiv açma başarısız: {e}",
+                        message=tx(f"Archive extraction failed: {e}", f"Arşiv açma başarısız: {e}", lang),
                         rolled_back=rollback_mgr.rolled_back,
                     )
 
@@ -764,9 +763,7 @@ class ContentCatalog:
                     tmpdirname = os.path.dirname(mr_index_path)
                 else:
                     raise Exception(
-                        "No valid Modpack format found! (modrinth.index.json or manifest.json missing)"
-                        if en else
-                        "Geçerli bir Modpack formatı bulunamadı! (modrinth.index.json veya manifest.json eksik)"
+                        tx("No valid Modpack format found! (modrinth.index.json or manifest.json missing)", "Geçerli bir Modpack formatı bulunamadı! (modrinth.index.json veya manifest.json eksik)", lang)
                     )
 
                 new_version_id = ""
@@ -805,15 +802,13 @@ class ContentCatalog:
                         new_version_id = mc_version
 
                     _emit_status(
-                        f"Reading requirements: MC {mc_version}, Loader: {new_version_id}"
-                        if en else
-                        f"Gereksinimler okunuyor: MC {mc_version}, Yükleyici: {new_version_id}"
+                        tx(f"Reading requirements: MC {mc_version}, Loader: {new_version_id}", f"Gereksinimler okunuyor: MC {mc_version}, Yükleyici: {new_version_id}", lang)
                     )
 
                     files = index.get("files", [])
                     failed_mods.extend(
                         self._download_archive_entries(
-                            files, False, base_prof, _emit_status, _emit_val, _cancelled, cancel_item_msg, en
+                            files, False, base_prof, _emit_status, _emit_val, _cancelled, cancel_item_msg, lang
                         )
                     )
                 else:
@@ -852,15 +847,13 @@ class ContentCatalog:
                             new_version_id = loader_id
 
                     _emit_status(
-                        f"Reading requirements: Loader: {new_version_id}"
-                        if en else
-                        f"Gereksinimler okunuyor: Yükleyici: {new_version_id}"
+                        tx(f"Reading requirements: Loader: {new_version_id}", f"Gereksinimler okunuyor: Yükleyici: {new_version_id}", lang)
                     )
 
                     files = index.get("files", [])
                     failed_mods.extend(
                         self._download_archive_entries(
-                            files, True, base_prof, _emit_status, _emit_val, _cancelled, cancel_item_msg, en
+                            files, True, base_prof, _emit_status, _emit_val, _cancelled, cancel_item_msg, lang
                         )
                     )
 
@@ -873,9 +866,7 @@ class ContentCatalog:
                     )
 
                 _emit_status(
-                    "Copying settings, worlds, and config files..."
-                    if en else
-                    "Ayarlar, Haritalar ve Config dosyaları kopyalanıyor..."
+                    tx("Copying settings, worlds, and config files...", "Ayarlar, Haritalar ve Config dosyaları kopyalanıyor...", lang)
                 )
                 _emit_val(0, 0)
                 for override_folder in ["overrides", "client-overrides"]:
@@ -918,7 +909,7 @@ class ContentCatalog:
                 return InstallResult(ok=True, message=msg, version_id=new_version_id)
             return InstallResult(
                 ok=True,
-                message="Modpack installed successfully!" if en else "Modpack başarıyla kuruldu!",
+                message=tx("Modpack installed successfully!", "Modpack başarıyla kuruldu!", lang),
                 version_id=new_version_id
             )
 
@@ -926,7 +917,7 @@ class ContentCatalog:
             rollback_mgr.rollback()
             return InstallResult(
                 ok=False,
-                message=f"Modpack installation error: {str(e)}" if en else f"Modpack kurulum hatası: {str(e)}",
+                message=tx(f"Modpack installation error: {str(e)}", f"Modpack kurulum hatası: {str(e)}", lang),
                 rolled_back=rollback_mgr.rolled_back,
             )
 
@@ -1142,7 +1133,6 @@ class DownloadModThread(QThread):
         self.last_result: Optional[InstallResult] = None
 
     def run(self):
-        en = self.lang == "en"
         if self.project_id and self.target_root and self.policy:
             res = self.catalog.install_artifact(
                 self.target_root,
@@ -1157,9 +1147,9 @@ class DownloadModThread(QThread):
 
         success = self.catalog.transport.download_file(self.url, self.path)
         if success:
-            self.task_finished.emit(True, "Download successful." if en else "İndirme başarılı.")
+            self.task_finished.emit(True, tx("Download successful.", "İndirme başarılı.", self.lang))
         else:
-            self.task_finished.emit(False, "Download failed." if en else "İndirme başarısız.")
+            self.task_finished.emit(False, tx("Download failed.", "İndirme başarısız.", self.lang))
 
 
 class ModrinthDownloadThread(QThread):
@@ -1186,7 +1176,6 @@ class ModrinthDownloadThread(QThread):
         self.lang = lang
 
     def run(self):
-        en = self.lang == "en"
         try:
             if self.project_type == "mod":
                 policy = CompatibilityPolicy(
@@ -1214,7 +1203,7 @@ class ModrinthDownloadThread(QThread):
                 if not latest_file or not latest_file.get("url") or not latest_file.get("filename"):
                     self.download_finished.emit(
                         False,
-                        "No compatible plugin found for this server!" if en else "Bu sunucu için uyumlu eklenti bulunamadı!"
+                        tx("No compatible plugin found for this server!", "Bu sunucu için uyumlu eklenti bulunamadı!", self.lang)
                     )
                     return
                 policy = CompatibilityPolicy(content_type="plugin")
@@ -1228,7 +1217,7 @@ class ModrinthDownloadThread(QThread):
                 )
                 self.download_finished.emit(res.ok, res.message)
         except Exception as e:
-            self.download_finished.emit(False, f"Error: {str(e)}" if en else f"Hata: {str(e)}")
+            self.download_finished.emit(False, tx(f"Error: {str(e)}", f"Hata: {str(e)}", self.lang))
 
 
 class DownloadModpackThread(QThread):
@@ -1266,10 +1255,9 @@ class DownloadModpackThread(QThread):
         self._cancelled = True
 
     def run(self):
-        en = self.lang == "en"
         source = self.pack_url
         if not self.is_local and self.project_id and self.policy:
-            self.progress_update.emit("Verifying compatible modpack version..." if en else "Uyumlu modpack sürümü doğrulanıyor...")
+            self.progress_update.emit(tx("Verifying compatible modpack version...", "Uyumlu modpack sürümü doğrulanıyor...", self.lang))
             self.progress_val.emit(0, 0)
             art = self.catalog.resolve_artifact(
                 self.project_id,
@@ -1277,15 +1265,13 @@ class DownloadModpackThread(QThread):
                 selected_version_obj=self.selected_version_obj,
             )
             if not art:
-                all_lbl = "All" if en else "Tümü"
+                all_lbl = tx("All", "Tümü", self.lang)
                 ldr = ", ".join(self.policy.effective_loaders) if self.policy.effective_loaders else all_lbl
                 ver = self.policy.game_version or all_lbl
                 self.task_finished.emit(
                     False,
                     (
-                        f"No compatible version found for this modpack.\n(Filters: {ver} / {ldr})"
-                        if en else
-                        f"Bu modpack için uyumlu bir sürüm bulunamadı.\n(Filtreler: {ver} / {ldr})"
+                        tx(f"No compatible version found for this modpack.\n(Filters: {ver} / {ldr})", f"Bu modpack için uyumlu bir sürüm bulunamadı.\n(Filtreler: {ver} / {ldr})", self.lang)
                     ),
                     "",
                 )
@@ -1296,7 +1282,7 @@ class DownloadModpackThread(QThread):
         if not source:
             self.task_finished.emit(
                 False,
-                "Modpack download link not found." if en else "Modpack indirme bağlantısı bulunamadı.",
+                tx("Modpack download link not found.", "Modpack indirme bağlantısı bulunamadı.", self.lang),
                 ""
             )
             return

@@ -16,6 +16,7 @@ from typing import Callable, Optional
 from PySide6.QtCore import QThread, Signal
 
 from java_provisioner import DEFAULT_WINDOWS_JAVA_GLOBS, get_java_major_version
+from i18n import tx
 
 
 def get_required_jvm_info(mc_version: Optional[str], mc_dir: Optional[str] = None) -> tuple[str, int]:
@@ -671,7 +672,6 @@ class RuntimeProvisioner:
 
         target_mc_dir = mc_dir or self.mc_dir
         component, req_major = get_required_jvm_info(mc_version, target_mc_dir)
-        en = lang == "en"
 
         # 0. Check if portable Temurin runtime is already installed
         try:
@@ -707,9 +707,7 @@ class RuntimeProvisioner:
 
         # 3. Clean machine / sandbox: Automatically provision Mojang runtime
         status_msg = (
-            f"Downloading Mojang Java {req_major} runtime..."
-            if en else
-            f"Mojang Java {req_major} çalışma ortamı indiriliyor..."
+            tx(f"Downloading Mojang Java {req_major} runtime...", f"Mojang Java {req_major} çalışma ortamı indiriliyor...", lang)
         )
         if on_progress:
             on_progress(0, 100, status_msg)
@@ -720,9 +718,7 @@ class RuntimeProvisioner:
             rt.install_jvm_runtime(component, target_mc_dir, callback=callback)
         except Exception as dl_err:
             raise RuntimeError(
-                f"Java {req_major} runtime could not be installed: {dl_err}\nPlease check your internet connection."
-                if en else
-                f"Java {req_major} çalışma ortamı indirilemedi: {dl_err}\nLütfen internet bağlantınızı kontrol edin."
+                tx(f"Java {req_major} runtime could not be installed: {dl_err}\nPlease check your internet connection.", f"Java {req_major} çalışma ortamı indirilemedi: {dl_err}\nLütfen internet bağlantınızı kontrol edin.", lang)
             ) from dl_err
 
         mojang_exe = rt.get_executable_path(component, target_mc_dir)
@@ -730,9 +726,7 @@ class RuntimeProvisioner:
             return mojang_exe
 
         raise RuntimeError(
-            f"Could not locate java executable for component {component}."
-            if en else
-            f"Java çalışma ortamı doğrulanamadı ({component})."
+            tx(f"Could not locate java executable for component {component}.", f"Java çalışma ortamı doğrulanamadı ({component}).", lang)
         )
 
     def install_client_runtime(
@@ -746,8 +740,7 @@ class RuntimeProvisioner:
         target_mc_dir = mc_dir or self.mc_dir
         loader = spec.normalized_loader
         mc_ver = spec.mc_version
-        en = lang == "en"
-        cancel_msg = "Download cancelled by user." if en else "İndirme kullanıcı tarafından iptal edildi."
+        cancel_msg = tx("Download cancelled by user.", "İndirme kullanıcı tarafından iptal edildi.", lang)
 
         def _cancelled() -> bool:
             return bool(is_cancelled and is_cancelled())
@@ -782,13 +775,13 @@ class RuntimeProvisioner:
 
         if loader == "vanilla":
             if on_progress:
-                on_progress(0, 100, f"Downloading Vanilla {mc_ver}..." if en else f"Vanilla {mc_ver} indiriliyor...")
+                on_progress(0, 100, tx(f"Downloading Vanilla {mc_ver}...", f"Vanilla {mc_ver} indiriliyor...", lang))
             self.backend.install_vanilla(mc_ver, target_mc_dir, callback=cb)
             return mc_ver
 
         if loader == "fabric":
             if on_progress:
-                on_progress(0, 100, f"Installing Fabric {mc_ver}..." if en else f"Fabric {mc_ver} kuruluyor...")
+                on_progress(0, 100, tx(f"Installing Fabric {mc_ver}...", f"Fabric {mc_ver} kuruluyor...", lang))
             java_path = self.ensure_java_runtime(mc_ver, target_mc_dir, callback=cb, on_progress=on_progress, lang=lang)
             try:
                 return self.backend.install_fabric(mc_ver, target_mc_dir, loader_version=spec.loader_version, callback=cb, java=java_path)
@@ -797,7 +790,7 @@ class RuntimeProvisioner:
 
         if loader == "quilt":
             if on_progress:
-                on_progress(0, 100, f"Installing Quilt {mc_ver}..." if en else f"Quilt {mc_ver} kuruluyor...")
+                on_progress(0, 100, tx(f"Installing Quilt {mc_ver}...", f"Quilt {mc_ver} kuruluyor...", lang))
             java_path = self.ensure_java_runtime(mc_ver, target_mc_dir, callback=cb, on_progress=on_progress, lang=lang)
             try:
                 return self.backend.install_quilt(mc_ver, target_mc_dir, loader_version=spec.loader_version, callback=cb, java=java_path)
@@ -806,7 +799,7 @@ class RuntimeProvisioner:
 
         if loader == "forge":
             if on_progress:
-                on_progress(0, 100, f"Installing Forge {mc_ver}..." if en else f"Forge {mc_ver} kuruluyor...")
+                on_progress(0, 100, tx(f"Installing Forge {mc_ver}...", f"Forge {mc_ver} kuruluyor...", lang))
             java_path = self.ensure_java_runtime(mc_ver, target_mc_dir, callback=cb, on_progress=on_progress, lang=lang)
             try:
                 return self.backend.install_forge(mc_ver, target_mc_dir, forge_version=spec.loader_version, callback=cb, java=java_path)
@@ -815,7 +808,7 @@ class RuntimeProvisioner:
 
         if loader == "neoforge":
             if on_progress:
-                on_progress(0, 100, f"Installing NeoForge {mc_ver}..." if en else f"NeoForge {mc_ver} kuruluyor...")
+                on_progress(0, 100, tx(f"Installing NeoForge {mc_ver}...", f"NeoForge {mc_ver} kuruluyor...", lang))
             java_path = self.ensure_java_runtime(mc_ver, target_mc_dir, callback=cb, on_progress=on_progress, lang=lang)
             try:
                 return self.backend.install_neoforge(mc_ver, target_mc_dir, loader_version=spec.loader_version, callback=cb, java=java_path)
@@ -836,7 +829,6 @@ class RuntimeProvisioner:
         is_cancelled: Optional[Callable[[], bool]] = None,
         lang: str = "tr",
     ) -> Path:
-        en = lang == "en"
         def _log(msg: str):
             if on_log:
                 on_log(msg)
@@ -856,7 +848,7 @@ class RuntimeProvisioner:
         if "purpur" in software.lower():
             url = f"https://api.purpurmc.org/v2/purpur/{version}/latest/download"
         elif "fabric" in software.lower():
-            _log("Fetching Fabric metadata..." if en else "Fabric meta verileri alınıyor...")
+            _log(tx("Fetching Fabric metadata...", "Fabric meta verileri alınıyor...", lang))
             req_meta = urllib.request.Request("https://meta.fabricmc.net/v2/versions/loader", headers=ModrinthAPI.HEADERS)
             with urllib.request.urlopen(req_meta, timeout=15) as meta_resp:
                 meta_json = json.loads(meta_resp.read().decode("utf-8"))
@@ -867,37 +859,37 @@ class RuntimeProvisioner:
                     latest_loader = "0.15.11"
             url = f"https://meta.fabricmc.net/v2/versions/loader/{version}/{latest_loader}/1.0.1/server/jar"
         elif "forge" in software.lower() and "neoforge" not in software.lower():
-            _log("Fetching Forge version data..." if en else "Forge sürüm verileri alınıyor...")
+            _log(tx("Fetching Forge version data...", "Forge sürüm verileri alınıyor...", lang))
             req_forge = urllib.request.Request("https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json", headers=ModrinthAPI.HEADERS)
             with urllib.request.urlopen(req_forge, timeout=15) as forge_resp:
                 forge_data = json.loads(forge_resp.read().decode("utf-8"))
                 promos = forge_data.get("promos", {})
                 forge_version = promos.get(f"{version}-recommended") or promos.get(f"{version}-latest")
                 if not forge_version:
-                    raise Exception(f"Forge version not found for {version}." if en else f"{version} için Forge sürümü bulunamadı.")
+                    raise Exception(tx(f"Forge version not found for {version}.", f"{version} için Forge sürümü bulunamadı.", lang))
                 url = f"https://maven.minecraftforge.net/net/minecraftforge/forge/{version}-{forge_version}/forge-{version}-{forge_version}-installer.jar"
             is_installer = True
         elif "neoforge" in software.lower():
-            _log("Fetching NeoForge version data..." if en else "NeoForge sürüm verileri alınıyor...")
+            _log(tx("Fetching NeoForge version data...", "NeoForge sürüm verileri alınıyor...", lang))
             req_neo = urllib.request.Request("https://maven.neoforged.net/api/maven/versions/releases/net/neoforged/neoforge", headers=ModrinthAPI.HEADERS)
             with urllib.request.urlopen(req_neo, timeout=15) as neo_resp:
                 neo_data = json.loads(neo_resp.read().decode("utf-8"))
                 versions = neo_data.get("versions", [])
                 m = re.match(r"^1\.(\d+)(?:\.(\d+))?$", version)
                 if not m or int(m.group(1)) < 20 or (int(m.group(1)) == 20 and int(m.group(2) or 0) < 2):
-                    raise Exception(f"NeoForge version is not supported for {version}." if en else f"{version} için NeoForge sürümü desteklenmiyor.")
+                    raise Exception(tx(f"NeoForge version is not supported for {version}.", f"{version} için NeoForge sürümü desteklenmiyor.", lang))
                 prefix = f"{m.group(1)}.{m.group(2) or '0'}."
                 valid_versions = [v for v in versions if v.startswith(prefix)]
                 if not valid_versions:
-                    raise Exception(f"NeoForge version not found for {version}." if en else f"{version} için NeoForge sürümü bulunamadı.")
+                    raise Exception(tx(f"NeoForge version not found for {version}.", f"{version} için NeoForge sürümü bulunamadı.", lang))
                 valid_versions.sort(key=lambda x: [int(p) for p in x.split(".") if p.isdigit()])
                 latest = valid_versions[-1]
                 url = f"https://maven.neoforged.net/releases/net/neoforged/neoforge/{latest}/neoforge-{latest}-installer.jar"
             is_installer = True
         else:
-            raise Exception("Unsupported software." if en else "Desteklenmeyen yazılım.")
+            raise Exception(tx("Unsupported software.", "Desteklenmeyen yazılım.", lang))
 
-        _log(f"[INFO] Downloading: {software} {version}" if en else f"[BİLGİ] İndiriliyor: {software} {version}")
+        _log(tx(f"[INFO] Downloading: {software} {version}", f"[BİLGİ] İndiriliyor: {software} {version}", lang))
         server_dir = os.path.dirname(target_path)
         os.makedirs(server_dir, exist_ok=True)
         download_path = os.path.join(server_dir, "installer.jar") if is_installer else target_path
@@ -910,7 +902,7 @@ class RuntimeProvisioner:
             with open(download_path, "wb") as f:
                 while True:
                     if _cancelled():
-                        raise Exception("Server download cancelled." if en else "Sunucu indirme işlemi iptal edildi.")
+                        raise Exception(tx("Server download cancelled.", "Sunucu indirme işlemi iptal edildi.", lang))
                     chunk = response.read(chunk_size)
                     if not chunk:
                         break
@@ -920,7 +912,7 @@ class RuntimeProvisioner:
                         _prog(int(downloaded * 100 / total_size))
 
         if is_installer:
-            _log(f"[INFO] Installing {software}, please wait..." if en else f"[BİLGİ] {software} kuruluyor, lütfen bekleyin...")
+            _log(tx(f"[INFO] Installing {software}, please wait...", f"[BİLGİ] {software} kuruluyor, lütfen bekleyin...", lang))
             installer_path = download_path
             try:
                 try:
@@ -948,9 +940,9 @@ class RuntimeProvisioner:
                                 process.kill()
                             except Exception:
                                 pass
-                        raise Exception("Server download cancelled." if en else "Sunucu indirme işlemi iptal edildi.")
+                        raise Exception(tx("Server download cancelled.", "Sunucu indirme işlemi iptal edildi.", lang))
                     if line:
-                        _log(f"Installing: {line.strip()[:80]}" if en else f"Kurulum: {line.strip()[:80]}")
+                        _log(tx(f"Installing: {line.strip()[:80]}", f"Kurulum: {line.strip()[:80]}", lang))
                 try:
                     process.wait(timeout=10)
                 except subprocess.TimeoutExpired:
@@ -959,7 +951,7 @@ class RuntimeProvisioner:
                             process.kill()
                         except Exception:
                             pass
-                        raise Exception("Server download cancelled." if en else "Sunucu indirme işlemi iptal edildi.")
+                        raise Exception(tx("Server download cancelled.", "Sunucu indirme işlemi iptal edildi.", lang))
                     process.wait()
 
                 if _cancelled():
@@ -967,10 +959,10 @@ class RuntimeProvisioner:
                         process.kill()
                     except Exception:
                         pass
-                    raise Exception("Server download cancelled." if en else "Sunucu indirme işlemi iptal edildi.")
+                    raise Exception(tx("Server download cancelled.", "Sunucu indirme işlemi iptal edildi.", lang))
 
                 if process.returncode == 0:
-                    _log(f"[INFO] {software} installation completed." if en else f"[BİLGİ] {software} kurulumu tamamlandı.")
+                    _log(tx(f"[INFO] {software} installation completed.", f"[BİLGİ] {software} kurulumu tamamlandı.", lang))
                     for f in os.listdir(server_dir):
                         f_low = f.lower()
                         if (f.startswith("forge-") or f.startswith("neoforge-") or f_low.startswith("forge-") or f_low.startswith("neoforge-")) and f_low.endswith(".jar") and f_low != "installer.jar":
@@ -981,9 +973,7 @@ class RuntimeProvisioner:
                                 pass
                 else:
                     raise Exception(
-                        f"{software} installation failed (Code: {process.returncode})."
-                        if en else
-                        f"{software} kurulumu başarısız oldu (Kod: {process.returncode})."
+                        tx(f"{software} installation failed (Code: {process.returncode}).", f"{software} kurulumu başarısız oldu (Kod: {process.returncode}).", lang)
                     )
             finally:
                 if os.path.exists(installer_path):
@@ -993,7 +983,7 @@ class RuntimeProvisioner:
                         pass
 
         # Otomatik Playit.gg İndirme
-        _log("Downloading Playit.gg plugin/mod..." if en else "Playit.gg altyapısı indiriliyor...")
+        _log(tx("Downloading Playit.gg plugin/mod...", "Playit.gg altyapısı indiriliyor...", lang))
         try:
             playit_url = ""
             dest_folder = ""
@@ -1024,12 +1014,12 @@ class RuntimeProvisioner:
                 with urllib.request.urlopen(req_dl, timeout=15) as p_resp:
                     with open(playit_target, "wb") as pf:
                         pf.write(p_resp.read())
-                _log("[INFO] Playit.gg installed successfully." if en else "[BİLGİ] Playit.gg başarıyla kuruldu.")
+                _log(tx("[INFO] Playit.gg installed successfully.", "[BİLGİ] Playit.gg başarıyla kuruldu.", lang))
         except Exception as pe:
-            _log(f"[WARNING] Could not auto-download Playit.gg: {pe}" if en else f"[UYARI] Playit.gg otomatik indirilemedi: {pe}")
+            _log(tx(f"[WARNING] Could not auto-download Playit.gg: {pe}", f"[UYARI] Playit.gg otomatik indirilemedi: {pe}", lang))
 
         _prog(100)
-        _log("[INFO] Software downloaded and installed successfully!" if en else "[BİLGİ] Yazılım başarıyla indirildi ve kuruldu!")
+        _log(tx("[INFO] Software downloaded and installed successfully!", "[BİLGİ] Yazılım başarıyla indirildi ve kuruldu!", lang))
         return Path(target_path)
 
 
