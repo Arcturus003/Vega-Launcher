@@ -1,4 +1,6 @@
 from version_info import __app_name__, __author__, __version__, __copyright__
+import i18n
+from i18n import tx, is_en
 
 import sys
 import os
@@ -126,6 +128,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
 
         self.ensure_directories()
         self.load_config()
+        i18n.set_language(self.settings.get("language", "tr"))
 
         if hasattr(self, "sound_mgr"):
             self.sound_mgr.set_enabled(self.settings.get("sound_enabled", True))
@@ -722,50 +725,47 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
                 QTimer.singleShot(150, self.sound_mgr.play_door_open)
 
     def apply_language(self, lang="tr"):
+        i18n.set_language(lang)
         self.lang = lang
-        en = lang == "en"
+        en = is_en()
         if hasattr(self, "nav_bar"):
             self.nav_bar.set_language(lang)
         if hasattr(self, "action_bar"):
             self.action_bar.set_language(lang)
         if hasattr(self, "hero_icon_box"):
-            self.hero_icon_box.setToolTip("Edit Profile / Change Icon" if en else "Profili Düzenle / Simgeyi Değiştir")
+            self.hero_icon_box.setToolTip(tx("Edit Profile / Change Icon", "Profili Düzenle / Simgeyi Değiştir"))
         if hasattr(self, "hero_eyebrow"):
-            self.hero_eyebrow.setText("SELECTED PROFILE" if en else "SEÇİLİ PROFİL")
-            self.hero_edit_btn.setText("Edit Profile" if en else "Profili Düzenle")
-            self.hero_shortcut_btn.setText("Desktop Shortcut" if en else "Masaüstü Kısayolu")
-            self.hero_open_folder.setText("Open Folder" if en else "Klasörü Aç")
-            self.add_profile_btn.setText("+ New Profile" if en else "+ Yeni Profil")
-            self.install_file_btn.setText("Install Zip" if en else "Zip'ten Kur")
-            self.profile_search.setPlaceholderText("Search profiles..." if en else "Profillerde ara...")
+            self.hero_eyebrow.setText(tx("SELECTED PROFILE", "SEÇİLİ PROFİL"))
+            self.hero_edit_btn.setText(tx("Edit Profile", "Profili Düzenle"))
+            self.hero_shortcut_btn.setText(tx("Desktop Shortcut", "Masaüstü Kısayolu"))
+            self.hero_open_folder.setText(tx("Open Folder", "Klasörü Aç"))
+            self.add_profile_btn.setText(tx("+ New Profile", "+ Yeni Profil"))
+            self.install_file_btn.setText(tx("Install Zip", "Zip'ten Kur"))
+            self.profile_search.setPlaceholderText(tx("Search profiles...", "Profillerde ara..."))
         if hasattr(self, "bed_desc"):
             self.bed_desc.setText(
-                "Optimized for Windows 10/11 with cross-platform support."
-                if en else
-                "Windows 10/11 için optimize edilmiş, çapraz platform destekli sürüm."
+                tx("Optimized for Windows 10/11 with cross-platform support.", "Windows 10/11 için optimize edilmiş, çapraz platform destekli sürüm.")
             )
-            self.bed_btn.setText("PLAY BEDROCK" if en else "BEDROCK OYNA")
+            self.bed_btn.setText(tx("PLAY BEDROCK", "BEDROCK OYNA"))
         if hasattr(self, "dun_desc"):
             self.dun_desc.setText(
-                "Explore dungeons, equip legendary weapons, and defeat the Arch-Illager!"
-                if en else
-                "Zindanları keşfet, efsanevi silahlar kuşan ve Arch-Illager'ı yen!"
+                tx("Explore dungeons, equip legendary weapons, and defeat the Arch-Illager!", "Zindanları keşfet, efsanevi silahlar kuşan ve Arch-Illager'ı yen!")
             )
-            self.dun_btn.setText("ENTER DUNGEON" if en else "ZİNDANA GİR")
-            self.dun_mods_btn.setText("Installed Mods" if en else "Kurulu Modlar")
+            self.dun_btn.setText(tx("ENTER DUNGEON", "ZİNDANA GİR"))
+            self.dun_mods_btn.setText(tx("Installed Mods", "Kurulu Modlar"))
         if hasattr(self, "lbl_settings_title"):
-            self.lbl_settings_title.setText("Application Settings" if en else "Uygulama Ayarları")
-            self.lbl_card_gen_hdr.setText("General, Language & Window" if en else "Genel, Dil & Pencere")
-            self.lbl_card_perf_hdr.setText("Game & Performance (Java / RAM)" if en else "Oyun & Performans (Java / RAM)")
-            self.lbl_card_acc_hdr.setText("Microsoft Account & Appearance" if en else "Microsoft Hesabı & Görünüm")
-            self.lbl_card_sys_hdr.setText("Storage & Updates" if en else "Depolama & Güncelleme")
-            self.lbl_lang_field.setText("Interface Language:" if en else "Arayüz Dili / Language:")
-            self.lbl_winsize_field.setText("Startup & Window Size:" if en else "Açılış & Pencere Boyutu:")
-            self.lbl_onlaunch_field.setText("When Game Launches:" if en else "Oyun Başladığında Başlatıcı:")
-            self.lbl_defram_field.setText("Default RAM (MB):" if en else "Varsayılan RAM Miktarı (MB):")
-            self.lbl_java_field.setText("Custom Java Path (Empty = Auto):" if en else "Özel Java Yolu (Boş = Otomatik):")
-            self.lbl_jvm_field.setText("Extra JVM Arguments:" if en else "Ek JVM Argümanları:")
-            self.lbl_bg_field.setText("Custom Background Image:" if en else "Özel Arka Plan Görseli:")
+            self.lbl_settings_title.setText(tx("Application Settings", "Uygulama Ayarları"))
+            self.lbl_card_gen_hdr.setText(tx("General, Language & Window", "Genel, Dil & Pencere"))
+            self.lbl_card_perf_hdr.setText(tx("Game & Performance (Java / RAM)", "Oyun & Performans (Java / RAM)"))
+            self.lbl_card_acc_hdr.setText(tx("Microsoft Account & Appearance", "Microsoft Hesabı & Görünüm"))
+            self.lbl_card_sys_hdr.setText(tx("Storage & Updates", "Depolama & Güncelleme"))
+            self.lbl_lang_field.setText(tx("Interface Language:", "Arayüz Dili / Language:"))
+            self.lbl_winsize_field.setText(tx("Startup & Window Size:", "Açılış & Pencere Boyutu:"))
+            self.lbl_onlaunch_field.setText(tx("When Game Launches:", "Oyun Başladığında Başlatıcı:"))
+            self.lbl_defram_field.setText(tx("Default RAM (MB):", "Varsayılan RAM Miktarı (MB):"))
+            self.lbl_java_field.setText(tx("Custom Java Path (Empty = Auto):", "Özel Java Yolu (Boş = Otomatik):"))
+            self.lbl_jvm_field.setText(tx("Extra JVM Arguments:", "Ek JVM Argümanları:"))
+            self.lbl_bg_field.setText(tx("Custom Background Image:", "Özel Arka Plan Görseli:"))
 
             self.combo_winsize.blockSignals(True)
             ws_items = (
@@ -787,48 +787,46 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
                 self.combo_onlaunch.setItemText(i, txt)
             self.combo_onlaunch.blockSignals(False)
 
-            self.line_java_path.setPlaceholderText("Auto (Default Java)" if en else "Otomatik (Varsayılan Java)")
-            self.btn_browse_java.setText("Browse..." if en else "Gözat...")
-            self.btn_reset_java.setText("Reset" if en else "Sıfırla")
+            self.line_java_path.setPlaceholderText(tx("Auto (Default Java)", "Otomatik (Varsayılan Java)"))
+            self.btn_browse_java.setText(tx("Browse...", "Gözat..."))
+            self.btn_reset_java.setText(tx("Reset", "Sıfırla"))
             if hasattr(self, "lbl_temurin_field"):
-                self.lbl_temurin_field.setText("Adoptium Temurin Java Runtimes:" if en else "Dahili Java Runtimes (Adoptium Temurin):")
+                self.lbl_temurin_field.setText(tx("Adoptium Temurin Java Runtimes:", "Dahili Java Runtimes (Adoptium Temurin):"))
                 self._refresh_temurin_ui()
             self.line_jvm_args.setPlaceholderText(
-                "E.g.: -XX:+UseG1GC -Dsun.rmi.dgc.server.gcInterval=2147483646"
-                if en else
-                "Örn: -XX:+UseG1GC -Dsun.rmi.dgc.server.gcInterval=2147483646"
+                tx("E.g.: -XX:+UseG1GC -Dsun.rmi.dgc.server.gcInterval=2147483646", "Örn: -XX:+UseG1GC -Dsun.rmi.dgc.server.gcInterval=2147483646")
             )
 
-            self.btn_apply_ram_all.setText("Apply to All Profiles" if en else "Tüm Profillere Uygula")
-            self.btn_acc_login.setText("Sign In / Switch Account" if en else "Giriş Yap / Hesap Değiştir")
-            self.btn_acc_logout.setText("Sign Out" if en else "Oturumu Kapat")
-            self.btn_choose_bg.setText("Choose Image..." if en else "Arka Plan Seç...")
-            self.btn_reset_bg.setText("Default Background" if en else "Varsayılan Arka Plan")
-            self.btn_f_mc.setText(".minecraft Folder" if en else ".minecraft Klasörü")
-            self.btn_f_prof.setText("Profiles Folder" if en else "Profiller Klasörü")
-            self.btn_f_srv.setText("Servers Folder" if en else "Sunucular Klasörü")
-            self.btn_clear_cache.setText("Clear Logs & Cache" if en else "Log & Önbellek Temizle")
-            self.btn_check_updates.setText("Check for Updates" if en else "Güncellemeleri Kontrol Et")
+            self.btn_apply_ram_all.setText(tx("Apply to All Profiles", "Tüm Profillere Uygula"))
+            self.btn_acc_login.setText(tx("Sign In / Switch Account", "Giriş Yap / Hesap Değiştir"))
+            self.btn_acc_logout.setText(tx("Sign Out", "Oturumu Kapat"))
+            self.btn_choose_bg.setText(tx("Choose Image...", "Arka Plan Seç..."))
+            self.btn_reset_bg.setText(tx("Default Background", "Varsayılan Arka Plan"))
+            self.btn_f_mc.setText(tx(".minecraft Folder", ".minecraft Klasörü"))
+            self.btn_f_prof.setText(tx("Profiles Folder", "Profiller Klasörü"))
+            self.btn_f_srv.setText(tx("Servers Folder", "Sunucular Klasörü"))
+            self.btn_clear_cache.setText(tx("Clear Logs & Cache", "Log & Önbellek Temizle"))
+            self.btn_check_updates.setText(tx("Check for Updates", "Güncellemeleri Kontrol Et"))
 
             if hasattr(self, "lbl_theme_field"):
-                self.lbl_card_acc_hdr.setText("Account, Appearance & Sounds" if en else "Hesap, Görünüm & Sesler")
-                self.lbl_theme_field.setText("Interface Theme / Accent:" if en else "Arayüz Teması / Vurgu:")
+                self.lbl_card_acc_hdr.setText(tx("Account, Appearance & Sounds", "Hesap, Görünüm & Sesler"))
+                self.lbl_theme_field.setText(tx("Interface Theme / Accent:", "Arayüz Teması / Vurgu:"))
                 if hasattr(self, "check_particles"):
                     self.check_particles.blockSignals(True)
-                    self.check_particles.setText("Ambient Particles (Smart Performance Mode)" if en else "Ortam Parçacıkları (Akıllı Performans Modu)")
+                    self.check_particles.setText(tx("Ambient Particles (Smart Performance Mode)", "Ortam Parçacıkları (Akıllı Performans Modu)"))
                     self.check_particles.blockSignals(False)
                 if hasattr(self, "lbl_particle_preset"):
-                    self.lbl_particle_preset.setText("Particle Style:" if en else "Parçacık Efekti:")
+                    self.lbl_particle_preset.setText(tx("Particle Style:", "Parçacık Efekti:"))
                 if hasattr(self, "combo_particle_preset"):
                     self.combo_particle_preset.blockSignals(True)
                     cur_p = self.settings.get("particle_preset", "portal")
                     presets_map = [
-                        ("portal", "Nether & Ender Portal (Default)" if en else "Nether & Ender Portal (Varsayılan)"),
-                        ("runes", "Enchanting Runes (SGA)" if en else "Büyü Masası Rünleri (SGA)"),
-                        ("stars", "End Rod Stars" if en else "End Çubuğu Yıldızları"),
-                        ("souls", "Souls & Sculk" if en else "Ruhlar & Sculk"),
-                        ("sparkles", "Sparkles & Flames" if en else "Kıvılcımlar & Alevler"),
-                        ("all", "Mixed (All)" if en else "Karışık (Tümü)"),
+                        ("portal", tx("Nether & Ender Portal (Default)", "Nether & Ender Portal (Varsayılan)")),
+                        ("runes", tx("Enchanting Runes (SGA)", "Büyü Masası Rünleri (SGA)")),
+                        ("stars", tx("End Rod Stars", "End Çubuğu Yıldızları")),
+                        ("souls", tx("Souls & Sculk", "Ruhlar & Sculk")),
+                        ("sparkles", tx("Sparkles & Flames", "Kıvılcımlar & Alevler")),
+                        ("all", tx("Mixed (All)", "Karışık (Tümü)")),
                     ]
                     self.combo_particle_preset.clear()
                     for k, label in presets_map:
@@ -838,12 +836,12 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
                         self.combo_particle_preset.setCurrentIndex(idx)
                     self.combo_particle_preset.blockSignals(False)
                 if hasattr(self, "lbl_particle_opacity"):
-                    self.lbl_particle_opacity.setText("Opacity Level:" if en else "Saydamlık Düzeyi:")
+                    self.lbl_particle_opacity.setText(tx("Opacity Level:", "Saydamlık Düzeyi:"))
                 if hasattr(self, "check_sounds"):
                     self.check_sounds.blockSignals(True)
-                    self.check_sounds.setText("UI & Alert Sound Effects" if en else "UI & Bildirim Ses Efektleri")
+                    self.check_sounds.setText(tx("UI & Alert Sound Effects", "UI & Bildirim Ses Efektleri"))
                     self.check_sounds.blockSignals(False)
-                self.lbl_volume_field.setText("Volume:" if en else "Ses Düzeyi:")
+                self.lbl_volume_field.setText(tx("Volume:", "Ses Düzeyi:"))
                 self.btn_test_sound.setText("Test")
 
                 # Update theme combo names
@@ -898,17 +896,15 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
 
     def create_profile_shortcut(self):
         pid, pdata = self.get_selected_profile()
-        lang = (getattr(self, "settings", {}) or {}).get("language", "tr")
-        en = lang == "en"
         if not pid or not pdata:
             QMessageBox.warning(
                 self,
-                "Warning" if en else "Uyarı",
-                "Please select a profile first." if en else "Lütfen önce bir profil seçin."
+                tx("Warning", "Uyarı"),
+                tx("Please select a profile first.", "Lütfen önce bir profil seçin.")
             )
             return
 
-        pname = pdata.get("name", "Profile" if en else "Profil").strip()
+        pname = pdata.get("name", tx("Profile", "Profil")).strip()
         desktop_dir = os.path.join(os.environ.get("USERPROFILE", os.path.expanduser("~")), "Desktop")
         if not os.path.exists(desktop_dir):
             try:
@@ -1041,20 +1037,18 @@ oLink.Save
                 pass
 
             msg = (
-                f"Desktop shortcut created for '{pname}'!\n\nLocation: {shortcut_path}"
-                if en else
-                f"'{pname}' için masaüstü kısayolu oluşturuldu!\n\nKonum: {shortcut_path}"
+                tx(f"Desktop shortcut created for '{pname}'!\n\nLocation: {shortcut_path}", f"'{pname}' için masaüstü kısayolu oluşturuldu!\n\nKonum: {shortcut_path}")
             )
             self.statusBar().showMessage(
-                f"Shortcut created for {pname}." if en else f"{pname} kısayolu oluşturuldu.",
+                tx(f"Shortcut created for {pname}.", f"{pname} kısayolu oluşturuldu."),
                 4000
             )
-            QMessageBox.information(self, "Success" if en else "Başarılı", msg)
+            QMessageBox.information(self, tx("Success", "Başarılı"), msg)
         except Exception as e:
             QMessageBox.critical(
                 self,
-                "Error" if en else "Hata",
-                f"Shortcut could not be created: {e}" if en else f"Kısayol oluşturulamadı: {e}"
+                tx("Error", "Hata"),
+                tx(f"Shortcut could not be created: {e}", f"Kısayol oluşturulamadı: {e}")
             )
 
     def switch_tab(self, key):
@@ -1185,8 +1179,7 @@ oLink.Save
 
     def refresh_profile_list(self):
         lang = (getattr(self, "settings", {}) or {}).get("language", "tr")
-        en = lang == "en"
-        unknown_txt = "Unknown" if en else "Bilinmiyor"
+        unknown_txt = tx("Unknown", "Bilinmiyor")
         self._active_selected_profile_id = None
         self._last_selected_profile_row = -1
         self.profile_list.clear()
@@ -1293,8 +1286,6 @@ oLink.Save
         self.on_profile_selected()
 
     def on_profile_selected(self, force=False):
-        lang = (getattr(self, "settings", {}) or {}).get("language", "tr")
-        en = lang == "en"
         pid, pdata = self.get_selected_profile()
         if not force and pid is not None and pid == getattr(self, "_active_selected_profile_id", None) and pdata:
             return
@@ -1312,7 +1303,7 @@ oLink.Save
             hours = playtime // 3600
             mins = (playtime % 3600) // 60
             if playtime > 0:
-                pt_str = f" • Playtime: {hours}h {mins}m" if en else f" • Oynama: {hours}s {mins}dk"
+                pt_str = tx(f" • Playtime: {hours}h {mins}m", f" • Oynama: {hours}s {mins}dk")
             else:
                 pt_str = ""
             self.action_bar.pack_size.setText(f"{pdata['version']} | {pdata['ram']} MB{pt_str}")
@@ -1330,9 +1321,9 @@ oLink.Save
                 self.hero_badge_loader.setText(self.active_profile_loader.capitalize() if self.active_profile_loader else "Vanilla")
                 self.hero_badge_ram.setText(f"{pdata.get('ram', 4096)} MB")
                 if playtime > 0:
-                    self.hero_badge_play.setText(f"{hours}h {mins}m" if en else f"{hours}s {mins}dk")
+                    self.hero_badge_play.setText(tx(f"{hours}h {mins}m", f"{hours}s {mins}dk"))
                 else:
-                    self.hero_badge_play.setText("0h" if en else "0s")
+                    self.hero_badge_play.setText(tx("0h", "0s"))
 
             self._update_hero_card_banner(pdata)
 
@@ -1342,9 +1333,7 @@ oLink.Save
                 self.hero_open_folder.setEnabled(True)
 
             self.statusBar().showMessage(
-                f"Active Profile: {pdata['name']} ({pdata['version']})"
-                if en else
-                f"Aktif Profil: {pdata['name']} ({pdata['version']})"
+                tx(f"Active Profile: {pdata['name']} ({pdata['version']})", f"Aktif Profil: {pdata['name']} ({pdata['version']})")
             )
 
             # Mod yöneticisini yükle ve göster
@@ -1367,7 +1356,7 @@ oLink.Save
                             new_w.set_selected(True)
                     self._last_selected_profile_row = curr_row
         else:
-            no_prof_txt = "No Profile Selected" if en else "Profil Seçilmedi"
+            no_prof_txt = tx("No Profile Selected", "Profil Seçilmedi")
             self.active_profile_version = None
             self.active_profile_loader = None
             self.action_bar.pack_name.setText(no_prof_txt)
@@ -1381,7 +1370,7 @@ oLink.Save
                 self.hero_badge_ver.setText("v --")
                 self.hero_badge_loader.setText("Vanilla")
                 self.hero_badge_ram.setText("-- MB")
-                self.hero_badge_play.setText("0h" if en else "0s")
+                self.hero_badge_play.setText(tx("0h", "0s"))
 
             self._update_hero_card_banner(None)
 
@@ -1389,7 +1378,7 @@ oLink.Save
                 self.hero_edit_btn.setEnabled(False)
                 self.hero_shortcut_btn.setEnabled(False)
                 self.hero_open_folder.setEnabled(False)
-            self.statusBar().showMessage("No profile selected" if en else "Profil seçilmedi")
+            self.statusBar().showMessage(tx("No profile selected", "Profil seçilmedi"))
             self.right_stack.hide()
 
     @staticmethod
@@ -1418,17 +1407,14 @@ oLink.Save
         dun_mods_dir = self.resolve_dungeons_mods_dir(getattr(self, "settings", {}).get("dungeons_mods_dir"))
         paks_dir = os.path.dirname(dun_mods_dir) if dun_mods_dir else ""
         if not os.path.exists(paks_dir) and not os.path.exists(dun_mods_dir):
-            lang = (getattr(self, "settings", {}) or {}).get("language", "tr")
-            en = (lang == "en")
             try:
                 SoundManager.get_instance().play_error()
             except Exception:
                 pass
             QMessageBox.warning(
                 self,
-                "Error" if en else "Hata",
-                "Minecraft Dungeons installation was not found on your system." if en
-                else "Minecraft Dungeons kurulumu sisteminizde bulunamadı."
+                tx("Error", "Hata"),
+                tx("Minecraft Dungeons installation was not found on your system.", "Minecraft Dungeons kurulumu sisteminizde bulunamadı.")
             )
             return
 
@@ -1444,8 +1430,6 @@ oLink.Save
             self.profile_list.setCurrentItem(item)
             self.on_profile_selected()
 
-        lang = (getattr(self, "settings", {}) or {}).get("language", "tr")
-        en = lang == "en"
 
         menu = QMenu(self)
         menu.setStyleSheet("""
@@ -1494,14 +1478,14 @@ oLink.Save
 
         """)
 
-        play_action = menu.addAction("Play" if en else "Oyna")
+        play_action = menu.addAction(tx("Play", "Oyna"))
         if getattr(self, "_is_game_running", False) or getattr(self, "_is_launching", False):
             play_action.setEnabled(False)
-        folder_action = menu.addAction("Open Profile Folder" if en else "Profil Klasörünü Aç")
-        shortcut_action = menu.addAction("Create Desktop Shortcut" if en else "Masaüstü Kısayolu Oluştur")
+        folder_action = menu.addAction(tx("Open Profile Folder", "Profil Klasörünü Aç"))
+        shortcut_action = menu.addAction(tx("Create Desktop Shortcut", "Masaüstü Kısayolu Oluştur"))
         menu.addSeparator()
-        edit_action = menu.addAction("Edit Profile" if en else "Profili Düzenle")
-        del_action = menu.addAction("Delete Profile" if en else "Sil")
+        edit_action = menu.addAction(tx("Edit Profile", "Profili Düzenle"))
+        del_action = menu.addAction(tx("Delete Profile", "Sil"))
 
         action = menu.exec(self.profile_list.mapToGlobal(pos))
 
@@ -1528,17 +1512,14 @@ oLink.Save
 
     def install_engine_for_profile(self, profile_id, mc_version, loader="fabric"):
         lang = (getattr(self, "settings", {}) or {}).get("language", "tr")
-        en = (lang == "en")
         loader = (loader or "fabric").lower().strip()
         mc_version = RuntimeProvisioner.extract_base_version(mc_version, default=mc_version)
         if not RuntimeProvisioner.is_loader_supported_for_version(loader, mc_version):
             loader_disp = "NeoForge" if loader == "neoforge" else loader.capitalize()
             QMessageBox.warning(
                 self,
-                "Incompatible Engine" if en else "Uyumsuz Motor",
-                f"{loader_disp} does not support Minecraft {mc_version}."
-                if en else
-                f"{loader_disp} motoru Minecraft {mc_version} sürümünü desteklemez. Lütfen uyumlu bir motor seçin."
+                tx("Incompatible Engine", "Uyumsuz Motor"),
+                tx(f"{loader_disp} does not support Minecraft {mc_version}.", f"{loader_disp} motoru Minecraft {mc_version} sürümünü desteklemez. Lütfen uyumlu bir motor seçin.")
             )
             return
 
@@ -1556,7 +1537,7 @@ oLink.Save
             if hasattr(self, "sound_mgr") and self.sound_mgr:
                 self.sound_mgr.play_levelup()
             self.statusBar().showMessage(
-                f"{loader.capitalize()} engine ready ({existing})" if en else f"{loader.capitalize()} motoru hazır ({existing})",
+                tx(f"{loader.capitalize()} engine ready ({existing})", f"{loader.capitalize()} motoru hazır ({existing})"),
                 4000
             )
             return
@@ -1564,14 +1545,13 @@ oLink.Save
         loader_title = loader.capitalize() if loader != "neoforge" else "NeoForge"
 
         progress_dlg = QProgressDialog(
-            f"Downloading and installing {loader_title} {mc_version} engine..." if en
-            else f"{loader_title} {mc_version} oyun motoru indiriliyor ve kuruluyor...",
-            "Cancel" if en else "İptal",
+            tx(f"Downloading and installing {loader_title} {mc_version} engine...", f"{loader_title} {mc_version} oyun motoru indiriliyor ve kuruluyor..."),
+            tx("Cancel", "İptal"),
             0,
             100,
             self
         )
-        progress_dlg.setWindowTitle("Game Engine Installer" if en else "Oyun Motoru Kurulumu")
+        progress_dlg.setWindowTitle(tx("Game Engine Installer", "Oyun Motoru Kurulumu"))
         progress_dlg.setWindowModality(Qt.WindowModal)
         progress_dlg.setMinimumDuration(0)
         progress_dlg.setValue(0)
@@ -1589,7 +1569,7 @@ oLink.Save
         def _on_install_done(success, result):
             progress_dlg.close()
             if getattr(thread, "_is_cancelled", False):
-                self.statusBar().showMessage("Cancelled" if en else "Motor indirme işlemi iptal edildi.", 3000)
+                self.statusBar().showMessage(tx("Cancelled", "Motor indirme işlemi iptal edildi."), 3000)
                 return
             if success:
                 if hasattr(self, "sound_mgr") and self.sound_mgr:
@@ -1604,24 +1584,24 @@ oLink.Save
                         self.profile_list.setCurrentItem(item)
                         self.on_profile_selected()
                 self.statusBar().showMessage(
-                    f"{loader_title} {result} ready!" if en else f"{loader_title} {result} hazır!",
+                    tx(f"{loader_title} {result} ready!", f"{loader_title} {result} hazır!"),
                     5000
                 )
                 QMessageBox.information(
                     self,
-                    "Success" if en else "Başarılı",
-                    f"{'Game engine successfully installed and bound to profile!' if en else 'Oyun motoru başarıyla kuruldu ve profile bağlandı!'}\n\n"
-                    f"{'Version:' if en else 'Sürüm:'} {result}"
+                    tx("Success", "Başarılı"),
+                    f"{tx('Game engine successfully installed and bound to profile!', 'Oyun motoru başarıyla kuruldu ve profile bağlandı!')}\n\n"
+                    f"{tx('Version:', 'Sürüm:')} {result}"
                 )
             else:
                 if hasattr(self, "sound_mgr") and self.sound_mgr:
                     self.sound_mgr.play_error()
-                self.statusBar().showMessage("Error" if en else "Motor kurulum hatası", 4000)
+                self.statusBar().showMessage(tx("Error", "Motor kurulum hatası"), 4000)
                 QMessageBox.warning(
                     self,
-                    "Installation Warning" if en else "Motor Kurulum Uyarısı",
-                    f"{'Failed to install game engine:' if en else 'Oyun motoru kurulurken bir sorun oluştu:'}\n{result}\n\n"
-                    f"{'Profile has been created. You can retry installing the engine anytime via the \"Install Engine\" button.' if en else 'Profil oluşturuldu. İnternet bağlantınızı kontrol edip sağ paneldeki \"Motor Kur\" butonundan tekrar deneyebilirsiniz.'}"
+                    tx("Installation Warning", "Motor Kurulum Uyarısı"),
+                    f"{tx('Failed to install game engine:', 'Oyun motoru kurulurken bir sorun oluştu:')}\n{result}\n\n"
+                    f"{tx('Profile has been created. You can retry installing the engine anytime via the \"Install Engine\" button.', 'Profil oluşturuldu. İnternet bağlantınızı kontrol edip sağ paneldeki \"Motor Kur\" butonundan tekrar deneyebilirsiniz.')}"
                 )
 
         thread.task_finished.connect(_on_install_done)
@@ -1629,7 +1609,6 @@ oLink.Save
         progress_dlg.exec()
 
     def add_profile(self):
-        en = (getattr(self, "settings", {}) or {}).get("language", "tr") == "en"
         dialog = AddProfileDialog(self)
         if dialog.exec() == QDialog.Accepted:
             data = dialog.get_data()
@@ -1638,8 +1617,8 @@ oLink.Save
                     self.sound_mgr.play_error()
                 QMessageBox.warning(
                     self,
-                    "Error" if en else "Hata",
-                    "Please fill in all fields." if en else "Lütfen tüm alanları doldurun."
+                    tx("Error", "Hata"),
+                    tx("Please fill in all fields.", "Lütfen tüm alanları doldurun.")
                 )
                 return
 
@@ -1687,15 +1666,11 @@ oLink.Save
     def delete_profile(self, confirmed=False):
         pid, pdata = self.get_selected_profile()
         if not pid or not pdata: return
-        lang = (getattr(self, "settings", {}) or {}).get("language", "tr")
-        en = lang == "en"
         if not confirmed:
             reply = QMessageBox.question(
                 self,
-                'Confirm Delete' if en else 'Emin misiniz?', 
-                f"'{pdata.get('name', 'Profil')}' profilini tamamen silmek (tüm modlar ve ayarlar dahil) istediğinize emin misiniz?"
-                if not en else
-                f"Are you sure you want to permanently delete profile '{pdata.get('name', 'Profile')}' (including all mods and settings)?",
+                tx('Confirm Delete', 'Emin misiniz?'), 
+                tx(f"Are you sure you want to permanently delete profile '{pdata.get('name', 'Profile')}' (including all mods and settings)?", f"'{pdata.get('name', 'Profil')}' profilini tamamen silmek (tüm modlar ve ayarlar dahil) istediğinize emin misiniz?"),
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No
             )
             if reply != QMessageBox.Yes:
@@ -1706,18 +1681,14 @@ oLink.Save
             ok, reason = self._get_profile_store().delete_profile_directory(profile_path)
             if not ok:
                 if reason == "outside_containment":
-                    QMessageBox.warning(self, "Güvenlik Uyarısı" if not en else "Security Warning", 
-                        f"Profil klasörü izin verilen profiller dizini dışında olduğu için silinemedi:\n{profile_path}"
-                        if not en else
-                        f"Profile folder could not be deleted because it is outside the profiles directory:\n{profile_path}")
+                    QMessageBox.warning(self, tx("Security Warning", "Güvenlik Uyarısı"), 
+                        tx(f"Profile folder could not be deleted because it is outside the profiles directory:\n{profile_path}", f"Profil klasörü izin verilen profiller dizini dışında olduğu için silinemedi:\n{profile_path}"))
                 else:
                     real_target = os.path.realpath(profile_path)
-                    QMessageBox.warning(self, "Silinemedi" if not en else "Failed to Delete", 
-                        f"Profil klasörü silinemedi (başka bir program tarafından kullanılıyor olabilir):\n{real_target}\n\n"
-                        "Lütfen klasörü manuel olarak silin, ardından tekrar deneyin."
-                        if not en else
-                        f"Profile folder could not be deleted (it may be in use by another program):\n{real_target}\n\n"
-                        "Please delete the folder manually and try again.")
+                    QMessageBox.warning(self, tx("Failed to Delete", "Silinemedi"), 
+                        tx(f"Profile folder could not be deleted (it may be in use by another program):\n{real_target}\n\n"
+                        "Please delete the folder manually and try again.", f"Profil klasörü silinemedi (başka bir program tarafından kullanılıyor olabilir):\n{real_target}\n\n"
+                        "Lütfen klasörü manuel olarak silin, ardından tekrar deneyin."))
                 return
 
         # Klasör başarıyla silindi (veya zaten yoktu) -> config'den de kaldır
@@ -1740,20 +1711,19 @@ oLink.Save
             self.on_profile_selected()
 
     def edit_profile(self):
-        en = (getattr(self, "settings", {}) or {}).get("language", "tr") == "en"
         pid, pdata = self.get_selected_profile()
         if not pid or not pdata:
             if hasattr(self, 'sound_mgr') and self.sound_mgr:
                 self.sound_mgr.play_error()
             QMessageBox.warning(
                 self,
-                "Warning" if en else "Uyarı",
-                "Please select a profile to edit." if en else "Lütfen düzenlemek için bir profil seçin."
+                tx("Warning", "Uyarı"),
+                tx("Please select a profile to edit.", "Lütfen düzenlemek için bir profil seçin.")
             )
             return
 
         dialog = EditProfileDialog(
-            pdata.get("name", "Profile" if en else "Profil"),
+            pdata.get("name", tx("Profile", "Profil")),
             pdata.get("ram", 4096),
             pdata.get("icon", ""),
             pdata.get("banner", ""),
@@ -1771,8 +1741,8 @@ oLink.Save
                     self.sound_mgr.play_error()
                 QMessageBox.warning(
                     self,
-                    "Error" if en else "Hata",
-                    "Profile name cannot be empty." if en else "Profil adı boş olamaz."
+                    tx("Error", "Hata"),
+                    tx("Profile name cannot be empty.", "Profil adı boş olamaz.")
                 )
                 return
 
@@ -1781,8 +1751,8 @@ oLink.Save
                     self.sound_mgr.play_error()
                 QMessageBox.warning(
                     self,
-                    "Error" if en else "Hata",
-                    "Another profile with this name already exists." if en else "Bu isimde başka bir profil zaten var."
+                    tx("Error", "Hata"),
+                    tx("Another profile with this name already exists.", "Bu isimde başka bir profil zaten var.")
                 )
                 return
 
@@ -1810,14 +1780,13 @@ oLink.Save
 
     def install_from_file(self):
         lang = (getattr(self, "settings", {}) or {}).get("language", "tr")
-        en = lang == "en"
         try:
             from PySide6.QtWidgets import QFileDialog
             file_path, _ = QFileDialog.getOpenFileName(
                 self,
-                "Select Modpack Archive" if en else "Modpack Arşivi Seç",
+                tx("Select Modpack Archive", "Modpack Arşivi Seç"),
                 "",
-                "Modpack Files (*.mrpack *.zip)" if en else "Modpack Dosyaları (*.mrpack *.zip)"
+                tx("Modpack Files (*.mrpack *.zip)", "Modpack Dosyaları (*.mrpack *.zip)")
             )
             if not file_path: return
 
@@ -1841,10 +1810,8 @@ oLink.Save
         except Exception as e:
             QMessageBox.critical(
                 self,
-                "Error" if en else "Hata",
-                f"install_from_file crashed:\n{str(e)}\n\n{traceback.format_exc()}"
-                if en else
-                f"install_from_file çöktü:\n{str(e)}\n\n{traceback.format_exc()}"
+                tx("Error", "Hata"),
+                tx(f"install_from_file crashed:\n{str(e)}\n\n{traceback.format_exc()}", f"install_from_file çöktü:\n{str(e)}\n\n{traceback.format_exc()}")
             )
 
     def update_progress(self, current, total):
@@ -1860,7 +1827,6 @@ oLink.Save
 
     def download_project(self, project):
         lang = (getattr(self, "settings", {}) or {}).get("language", "tr")
-        en = lang == "en"
         if hasattr(self, 'sound_mgr') and self.sound_mgr:
             self.sound_mgr.play_click()
         ptype = project.get("project_type", "mod")
@@ -1873,7 +1839,7 @@ oLink.Save
             loader = self.pack_browser.get_active_loader()
             policy = CompatibilityPolicy(content_type="modpack", game_version=version, loader=loader)
 
-            self.detail_panel.download_btn.setText("Preparing modpack..." if en else "Modpack hazırlanıyor...")
+            self.detail_panel.download_btn.setText(tx("Preparing modpack...", "Modpack hazırlanıyor..."))
             self.detail_panel.download_btn.setEnabled(False)
 
             safe_name = re.sub(r'[^a-zA-Z0-9_\- ]', '', project.get("title", "Modpack")).strip()
@@ -1915,8 +1881,8 @@ oLink.Save
                 self.sound_mgr.play_error()
             QMessageBox.warning(
                 self,
-                "Warning" if en else "Uyarı",
-                "Please select a profile from the Profiles tab." if en else "Lütfen Profiller sekmesinden bir profil seçin."
+                tx("Warning", "Uyarı"),
+                tx("Please select a profile from the Profiles tab.", "Lütfen Profiller sekmesinden bir profil seçin.")
             )
             return
 
@@ -1939,10 +1905,8 @@ oLink.Save
             src_name = "CurseForge" if source == "curseforge" else "Modrinth"
             reply = QMessageBox.question(
                 self,
-                "Conflict Detected" if en else "Çakışma Tespit Edildi",
-                f"'{old_file}' is already installed.\n\nWould you like to replace it with the {src_name} version?"
-                if en else
-                f"'{old_file}' zaten kurulu.\n\n{src_name} sürümüyle değiştirilip güncellensin mi?",
+                tx("Conflict Detected", "Çakışma Tespit Edildi"),
+                tx(f"'{old_file}' is already installed.\n\nWould you like to replace it with the {src_name} version?", f"'{old_file}' zaten kurulu.\n\n{src_name} sürümüyle değiştirilip güncellensin mi?"),
                 QMessageBox.Yes | QMessageBox.No,
                 QMessageBox.Yes
             )
@@ -1954,10 +1918,10 @@ oLink.Save
             except Exception:
                 pass
 
-        self.detail_panel.download_btn.setText("Downloading..." if en else "İndiriliyor...")
+        self.detail_panel.download_btn.setText(tx("Downloading...", "İndiriliyor..."))
         self.detail_panel.download_btn.setEnabled(False)
         self.statusBar().showMessage(
-            f"Downloading: {project.get('title', '')}..." if en else f"İndiriliyor: {project.get('title', '')}..."
+            tx(f"Downloading: {project.get('title', '')}...", f"İndiriliyor: {project.get('title', '')}...")
         )
 
         self.dl_thread = DownloadModThread(
@@ -1974,12 +1938,11 @@ oLink.Save
         self.dl_thread.start()
 
     def on_download_finished(self, success, msg):
-        en = (getattr(self, "settings", {}) or {}).get("language", "tr") == "en"
-        self.detail_panel.download_btn.setText("Download to Active Profile" if en else "Aktif Profile İndir")
+        self.detail_panel.download_btn.setText(tx("Download to Active Profile", "Aktif Profile İndir"))
         self.detail_panel.download_btn.setEnabled(True)
         last_res = getattr(getattr(self, "dl_thread", None), "last_result", None)
         if last_res and getattr(last_res, "already_exists", False):
-            QMessageBox.information(self, "Already Installed" if en else "Zaten Mevcut", msg)
+            QMessageBox.information(self, tx("Already Installed", "Zaten Mevcut"), msg)
             return
         if success:
             self._active_selected_profile_id = None
@@ -1990,11 +1953,11 @@ oLink.Save
                 self.installed_mods_panel.load_mods(mods_dir, pdata, pid, self)
             if hasattr(self, 'sound_mgr') and self.sound_mgr:
                 self.sound_mgr.play_levelup()
-            self.statusBar().showMessage("Download complete!" if en else "İndirme işlemi tamamlandı!")
+            self.statusBar().showMessage(tx("Download complete!", "İndirme işlemi tamamlandı!"))
             QMessageBox.information(
                 self,
-                "Success" if en else "Başarılı",
-                "Download complete!" if en else "İndirme işlemi tamamlandı!"
+                tx("Success", "Başarılı"),
+                tx("Download complete!", "İndirme işlemi tamamlandı!")
             )
         else:
             cur_proj = getattr(self.detail_panel, "current_project", {}) or {}
@@ -2002,13 +1965,11 @@ oLink.Save
             if web_url and cur_proj.get("source") == "curseforge":
                 reply = QMessageBox.question(
                     self,
-                    "Manual Download Required" if en else "Manuel İndirme Gerekli",
+                    tx("Manual Download Required", "Manuel İndirme Gerekli"),
                     (
-                        f"{msg}\n\nThis mod author has disabled third-party downloads.\n"
-                        "Would you like to open CurseForge in your browser to download it?"
-                        if en else
-                        f"{msg}\n\nBu modun yazarı üçüncü parti indirmeleri devre dışı bırakmış.\n"
-                        "Modu tarayıcıda açıp manuel indirmek ister misiniz?"
+                        tx(f"{msg}\n\nThis mod author has disabled third-party downloads.\n"
+                        "Would you like to open CurseForge in your browser to download it?", f"{msg}\n\nBu modun yazarı üçüncü parti indirmeleri devre dışı bırakmış.\n"
+                        "Modu tarayıcıda açıp manuel indirmek ister misiniz?")
                     ),
                     QMessageBox.Yes | QMessageBox.No,
                     QMessageBox.Yes
@@ -2020,18 +1981,17 @@ oLink.Save
 
             if hasattr(self, 'sound_mgr') and self.sound_mgr:
                 self.sound_mgr.play_error()
-            self.statusBar().showMessage(f"Download error: {msg}" if en else f"İndirme hatası: {msg}")
-            QMessageBox.critical(self, "Error" if en else "Hata", msg)
+            self.statusBar().showMessage(tx(f"Download error: {msg}", f"İndirme hatası: {msg}"))
+            QMessageBox.critical(self, tx("Error", "Hata"), msg)
 
     def on_modpack_finished(self, success, msg, new_version_id):
-        en = (getattr(self, "settings", {}) or {}).get("language", "tr") == "en"
         try:
             if hasattr(self, "install_modal") and self.install_modal:
                 self.install_modal.close()
             if hasattr(self, "progress_dialog") and self.progress_dialog:
                 self.progress_dialog.close()
 
-            self.detail_panel.download_btn.setText("Install Modpack as New Profile" if en else "Modpack'i Kur ve Profil Oluştur")
+            self.detail_panel.download_btn.setText(tx("Install Modpack as New Profile", "Modpack'i Kur ve Profil Oluştur"))
             self.detail_panel.download_btn.setEnabled(True)
             pending = getattr(self, "pending_modpack", ("Modpack", ""))
             existing_pid = None
@@ -2107,7 +2067,7 @@ oLink.Save
                 else:
                     self.switch_tab("home")
 
-                QMessageBox.information(self, "Success" if en else "Başarılı", msg)
+                QMessageBox.information(self, tx("Success", "Başarılı"), msg)
             else:
                 if hasattr(self, 'sound_mgr') and self.sound_mgr:
                     self.sound_mgr.play_error()
@@ -2116,21 +2076,18 @@ oLink.Save
                 if "iptal" in msg.lower() or "cancel" in msg.lower():
                     self.statusBar().showMessage(msg, 5000)
                 else:
-                    QMessageBox.critical(self, "Installation Error" if en else "Kurulum Hatası", msg)
+                    QMessageBox.critical(self, tx("Installation Error", "Kurulum Hatası"), msg)
         except Exception as e:
             if hasattr(self, 'sound_mgr') and self.sound_mgr:
                 self.sound_mgr.play_error()
             QMessageBox.critical(
                 self,
-                "Critical Error" if en else "Kritik Hata",
-                f"on_modpack_finished crashed:\n{str(e)}\n\n{traceback.format_exc()}"
-                if en else
-                f"on_modpack_finished çöktü:\n{str(e)}\n\n{traceback.format_exc()}"
+                tx("Critical Error", "Kritik Hata"),
+                tx(f"on_modpack_finished crashed:\n{str(e)}\n\n{traceback.format_exc()}", f"on_modpack_finished çöktü:\n{str(e)}\n\n{traceback.format_exc()}")
             )
 
     def update_modpack(self, profile_id, project_id, new_version_id, new_url):
         lang = (getattr(self, "settings", {}) or {}).get("language", "tr")
-        en = lang == "en"
         pdata = self.profiles.get(profile_id)
         if not pdata:
             return
@@ -2140,17 +2097,15 @@ oLink.Save
                 self.sound_mgr.play_error()
             QMessageBox.warning(
                 self,
-                "Update Warning" if en else "Güncelleme Uyarısı",
-                "Could not detect mod loader engine for this profile." if en else "Bu profilin mod yükleyici motoru tespit edilemedi."
+                tx("Update Warning", "Güncelleme Uyarısı"),
+                tx("Could not detect mod loader engine for this profile.", "Bu profilin mod yükleyici motoru tespit edilemedi.")
             )
             return
 
         reply = QMessageBox.question(
             self,
-            'Update' if en else 'Güncelleme',
-            "The modpack will be updated. Old mods and config folders will be replaced. Do you want to proceed?"
-            if en else
-            "Modpaketi güncellenecek. Eski mods ve config klasörleri silinecek. Onaylıyor musunuz?",
+            tx('Update', 'Güncelleme'),
+            tx("The modpack will be updated. Old mods and config folders will be replaced. Do you want to proceed?", "Modpaketi güncellenecek. Eski mods ve config klasörleri silinecek. Onaylıyor musunuz?"),
             QMessageBox.Yes | QMessageBox.No
         )
         if reply != QMessageBox.Yes:
@@ -2162,7 +2117,7 @@ oLink.Save
         self.pending_modpack = (pdata["name"], pdata["path"], project_id, new_version_id, profile_id)
 
         self.install_modal = VegaInstallModal(
-            f"{pdata['name']} ({'Update' if en else 'Güncelleme'})",
+            f"{pdata['name']} ({tx('Update', 'Güncelleme')})",
             self
         )
         self.install_modal.show()
@@ -2245,8 +2200,6 @@ oLink.Save
                 DownloadCancelled = 3
                 DownloadInterrupted = 4
 
-        lang = (getattr(self, "settings", {}) or {}).get("language", "tr")
-        en = (lang == "en")
 
         raw_name = (download.suggestedFileName() or "").strip()
         filename = os.path.basename(raw_name)
@@ -2258,8 +2211,8 @@ oLink.Save
                 pass
             QMessageBox.warning(
                 self,
-                "Invalid File" if en else "Geçersiz Dosya",
-                "This file is not a Dungeons mod (.pak or .zip)!" if en else "Bu dosya bir Dungeons modu (.pak veya .zip) değil!"
+                tx("Invalid File", "Geçersiz Dosya"),
+                tx("This file is not a Dungeons mod (.pak or .zip)!", "Bu dosya bir Dungeons modu (.pak veya .zip) değil!")
             )
             download.cancel()
             return
@@ -2278,8 +2231,8 @@ oLink.Save
                 pass
             QMessageBox.warning(
                 self,
-                "Error" if en else "Hata",
-                "Minecraft Dungeons installation was not found on your system." if en else "Minecraft Dungeons kurulumu sisteminizde bulunamadı."
+                tx("Error", "Hata"),
+                tx("Minecraft Dungeons installation was not found on your system.", "Minecraft Dungeons kurulumu sisteminizde bulunamadı.")
             )
             download.cancel()
             return
@@ -2302,15 +2255,15 @@ oLink.Save
         def update_dl(received, total):
             if total > 0:
                 pct = int((received/total)*100)
-                msg = f"Downloading {filename}... %{pct}" if en else f"{filename} indiriliyor... %{pct}"
+                msg = tx(f"Downloading {filename}... %{pct}", f"{filename} indiriliyor... %{pct}")
                 self.dun_overlay.update_progress(pct, msg)
 
         download.downloadProgress.connect(update_dl)
 
         def on_finished():
             if download.isFinished():
-                self.dun_overlay.title_lbl.setText("Processing..." if en else "İşleniyor...")
-                self.dun_overlay.update_progress(100, "Extracting and installing..." if en else "Ayıklanıyor ve kuruluyor...")
+                self.dun_overlay.title_lbl.setText(tx("Processing...", "İşleniyor..."))
+                self.dun_overlay.update_progress(100, tx("Extracting and installing...", "Ayıklanıyor ve kuruluyor..."))
                 QApplication.processEvents()
 
                 if filename.lower().endswith(".zip"):
@@ -2332,9 +2285,8 @@ oLink.Save
                             pak_names = "\n".join(extracted_paks)
                             QMessageBox.information(
                                 self,
-                                "Installation Successful!" if en else "Kurulum Başarılı!",
-                                f"PAK files extracted from ZIP and installed to game!\n\nInstalled Mods:\n{pak_names}" if en
-                                else f"ZIP içinden PAK dosyaları başarıyla çıkarıldı ve oyuna kuruldu!\n\nKurulan Modlar:\n{pak_names}"
+                                tx("Installation Successful!", "Kurulum Başarılı!"),
+                                tx(f"PAK files extracted from ZIP and installed to game!\n\nInstalled Mods:\n{pak_names}", f"ZIP içinden PAK dosyaları başarıyla çıkarıldı ve oyuna kuruldu!\n\nKurulan Modlar:\n{pak_names}")
                             )
                         else:
                             try:
@@ -2343,9 +2295,8 @@ oLink.Save
                                 pass
                             QMessageBox.warning(
                                 self,
-                                "Warning" if en else "Uyarı",
-                                f"No '.pak' mods found inside downloaded ZIP {filename}!" if en
-                                else f"İndirilen {filename} ZIP dosyasının içinden hiçbir '.pak' uzantılı mod çıkmadı! Bu dosya Dungeons modu olmayabilir."
+                                tx("Warning", "Uyarı"),
+                                tx(f"No '.pak' mods found inside downloaded ZIP {filename}!", f"İndirilen {filename} ZIP dosyasının içinden hiçbir '.pak' uzantılı mod çıkmadı! Bu dosya Dungeons modu olmayabilir.")
                             )
                     except Exception as e:
                         self.dun_overlay.close()
@@ -2355,9 +2306,8 @@ oLink.Save
                             pass
                         QMessageBox.critical(
                             self,
-                            "Extraction Error" if en else "Çıkarma Hatası",
-                            f"Error extracting ZIP archive:\n{e}" if en
-                            else f"ZIP dosyası çıkartılırken hata oluştu:\n{e}"
+                            tx("Extraction Error", "Çıkarma Hatası"),
+                            tx(f"Error extracting ZIP archive:\n{e}", f"ZIP dosyası çıkartılırken hata oluştu:\n{e}")
                         )
                 else:
                     self.dun_overlay.close()
@@ -2367,9 +2317,8 @@ oLink.Save
                         pass
                     QMessageBox.information(
                         self,
-                        "Installation Successful!" if en else "Kurulum Başarılı!",
-                        f"Mod successfully installed!\n\nFile: {filename}" if en
-                        else f"Mod başarıyla kuruldu ve aktif edildi!\n\nDosya: {filename}"
+                        tx("Installation Successful!", "Kurulum Başarılı!"),
+                        tx(f"Mod successfully installed!\n\nFile: {filename}", f"Mod başarıyla kuruldu ve aktif edildi!\n\nDosya: {filename}")
                     )
             else:
                 self.dun_overlay.close()
@@ -2387,8 +2336,8 @@ oLink.Save
                         pass
                     QMessageBox.warning(
                         self,
-                        "Download Interrupted" if en else "İndirme Kesintiye Uğradı",
-                        f"Download of {filename} failed or was interrupted." if en else f"{filename} indirmesi kesintiye uğradı veya başarısız oldu."
+                        tx("Download Interrupted", "İndirme Kesintiye Uğradı"),
+                        tx(f"Download of {filename} failed or was interrupted.", f"{filename} indirmesi kesintiye uğradı veya başarısız oldu.")
                     )
 
         download.stateChanged.connect(_on_download_state)
@@ -2397,18 +2346,12 @@ oLink.Save
     def closeEvent(self, event):
         proc = getattr(getattr(self, 'tracker_thread', None), 'process', None)
         if getattr(self, "_is_game_running", False) and proc and hasattr(proc, 'poll') and proc.poll() is None:
-            lang = (getattr(self, "settings", {}) or {}).get("language", "tr")
-            en = (lang == "en")
             ans = QMessageBox.question(
                 self,
-                "Game Running" if en else "Oyun Çalışıyor",
-                (
-                    "Minecraft is currently running. Closing the launcher will forcefully terminate the game and unsaved progress will be lost.\n\n"
-                    "Are you sure you want to exit?"
-                ) if en else (
-                    "Minecraft şu anda çalışıyor. Başlatıcıyı kapatmak oyunu aniden sonlandıracak ve kaydedilmemiş ilerleme kaybolacaktır.\n\n"
-                    "Yine de çıkmak istiyor musunuz?"
-                ),
+                tx("Game Running", "Oyun Çalışıyor"),
+                tx("Minecraft is currently running. Closing the launcher will forcefully terminate the game and unsaved progress will be lost.\n\n"
+                    "Are you sure you want to exit?", "Minecraft şu anda çalışıyor. Başlatıcıyı kapatmak oyunu aniden sonlandıracak ve kaydedilmemiş ilerleme kaybolacaktır.\n\n"
+                    "Yine de çıkmak istiyor musunuz?"),
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No
             )
             if ans != QMessageBox.Yes:
@@ -2419,18 +2362,12 @@ oLink.Save
         server_w = getattr(self, 'server_widget', None) or getattr(self, 'server_page', None)
         server_running = bool(server_w and hasattr(server_w, 'is_running') and server_w.is_running())
         if server_running:
-            lang = (getattr(self, "settings", {}) or {}).get("language", "tr")
-            en = (lang == "en")
             ans = QMessageBox.question(
                 self,
-                "Server Running" if en else "Sunucu Çalışıyor",
-                (
-                    "A Minecraft server is currently running. Closing the launcher will stop the server.\n\n"
-                    "Are you sure you want to save and exit?"
-                ) if en else (
-                    "Şu anda bir Minecraft sunucusu çalışıyor. Başlatıcıyı kapatmak sunucuyu durduracaktır.\n\n"
-                    "Kaydedip çıkmak istediğinize emin misiniz?"
-                ),
+                tx("Server Running", "Sunucu Çalışıyor"),
+                tx("A Minecraft server is currently running. Closing the launcher will stop the server.\n\n"
+                    "Are you sure you want to save and exit?", "Şu anda bir Minecraft sunucusu çalışıyor. Başlatıcıyı kapatmak sunucuyu durduracaktır.\n\n"
+                    "Kaydedip çıkmak istediğinize emin misiniz?"),
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No
             )
             if ans != QMessageBox.Yes:
