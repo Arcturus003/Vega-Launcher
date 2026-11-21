@@ -10,13 +10,12 @@ from vanilla_thread import DownloadVanillaThread
 from runtime_provisioner import RuntimeProvisioner
 from playtime_tracker import PlaytimeTrackerThread
 from profile_dialogs import TokenValidationThread
+from i18n import tx
 from version_info import __version__
 
 
 class LaunchFlowMixin:
     def on_launch_error(self, msg: str = ""):
-        lang = (getattr(self, "settings", {}) or {}).get("language", "tr")
-        en = lang == "en"
         self._is_launching = False
         self._is_game_running = False
         if hasattr(self, 'particle_overlay') and self.particle_overlay:
@@ -26,17 +25,15 @@ class LaunchFlowMixin:
             self.sound_mgr.play_error()
         if hasattr(self, 'action_bar'):
             self.action_bar.play_btn.setEnabled(True)
-            self.action_bar.play_btn.setText("PLAY" if en else "OYNA")
+            self.action_bar.play_btn.setText(tx("PLAY", "OYNA"))
             self.action_bar.progress.setVisible(False)
         if msg:
-            self.statusBar().showMessage(f"Launch error: {msg}" if en else f"Başlatma hatası: {msg}")
+            self.statusBar().showMessage(tx(f"Launch error: {msg}", f"Başlatma hatası: {msg}"))
 
     def on_play(self):
         if getattr(self, "_is_launching", False) is True or getattr(self, "_is_game_running", False) is True:
             return
         self._is_launching = True
-        lang = (getattr(self, "settings", {}) or {}).get("language", "tr")
-        en = lang == "en"
         try:
             if hasattr(self, 'sound_mgr') and self.sound_mgr:
                 self.sound_mgr.play_click()
@@ -47,8 +44,8 @@ class LaunchFlowMixin:
                     self.sound_mgr.play_error()
                 QMessageBox.warning(
                     self,
-                    "Warning" if en else "Uyarı",
-                    "Please select a profile." if en else "Lütfen bir profil seçin."
+                    tx("Warning", "Uyarı"),
+                    tx("Please select a profile.", "Lütfen bir profil seçin.")
                 )
                 return
 
@@ -65,21 +62,20 @@ class LaunchFlowMixin:
                     self._is_launching = False
                     if hasattr(self, 'action_bar'):
                         self.action_bar.play_btn.setEnabled(True)
-                        self.action_bar.play_btn.setText("PLAY" if en else "OYNA")
+                        self.action_bar.play_btn.setText(tx("PLAY", "OYNA"))
                 return
 
             # Fast offline check: if network is down, avoid HTTP timeouts and launch immediately with cached session
             if self.ms_login.get("type") == "offline":
                 self.statusBar().showMessage(
-                    "Launching in offline mode..." if en else "Çevrimdışı modda başlatılıyor...",
+                    tx("Launching in offline mode...", "Çevrimdışı modda başlatılıyor..."),
                     2000
                 )
                 self._continue_launch(pid, pdata)
                 return
             if hasattr(self, 'auth_vault') and not self.auth_vault.is_network_available():
                 self.statusBar().showMessage(
-                    "Offline mode: Launching with cached credentials..." if en
-                    else "Çevrimdışı mod: Kayıtlı oturumla başlatılıyor...",
+                    tx("Offline mode: Launching with cached credentials...", "Çevrimdışı mod: Kayıtlı oturumla başlatılıyor..."),
                     3000
                 )
                 self._continue_launch(pid, pdata)
@@ -87,8 +83,8 @@ class LaunchFlowMixin:
 
             if hasattr(self, 'action_bar'):
                 self.action_bar.play_btn.setEnabled(False)
-                self.action_bar.play_btn.setText("Validating login..." if en else "Giriş doğrulanıyor...")
-            self.statusBar().showMessage("Validating login..." if en else "Giriş doğrulanıyor...")
+                self.action_bar.play_btn.setText(tx("Validating login...", "Giriş doğrulanıyor..."))
+            self.statusBar().showMessage(tx("Validating login...", "Giriş doğrulanıyor..."))
 
             self._token_val_thread = TokenValidationThread(self.ms_login, parent=self)
             self._active_threads = [t for t in self._active_threads if t.isRunning()]
@@ -101,11 +97,10 @@ class LaunchFlowMixin:
                 self.sound_mgr.play_error()
             if hasattr(self, 'action_bar'):
                 self.action_bar.play_btn.setEnabled(True)
-                self.action_bar.play_btn.setText("PLAY" if en else "OYNA")
-            QMessageBox.critical(self, "Critical Error" if en else "Kritik Hata", f"Error in on_play:\n{str(e)}\n\n{traceback.format_exc()}")
+                self.action_bar.play_btn.setText(tx("PLAY", "OYNA"))
+            QMessageBox.critical(self, tx("Critical Error", "Kritik Hata"), f"Error in on_play:\n{str(e)}\n\n{traceback.format_exc()}")
 
     def _on_token_validated(self, res, pid, pdata):
-        lang = (getattr(self, "settings", {}) or {}).get("language", "tr")
         self.statusBar().clearMessage()
 
         status = res.get("status")
@@ -119,8 +114,7 @@ class LaunchFlowMixin:
             self._continue_launch(pid, pdata)
         elif status == "network_error":
             self.statusBar().showMessage(
-                "Network error: Session could not be verified, launching with existing credentials..." if lang == "en"
-                else "Ağ hatası: Oturum doğrulanamadı, mevcut bilgilerle başlatılıyor...",
+                tx("Network error: Session could not be verified, launching with existing credentials...", "Ağ hatası: Oturum doğrulanamadı, mevcut bilgilerle başlatılıyor..."),
                 4000
             )
             self._continue_launch(pid, pdata)
@@ -130,11 +124,11 @@ class LaunchFlowMixin:
                 self.sound_mgr.play_error()
             if hasattr(self, 'action_bar'):
                 self.action_bar.play_btn.setEnabled(True)
-                self.action_bar.play_btn.setText("PLAY" if lang == "en" else "OYNA")
+                self.action_bar.play_btn.setText(tx("PLAY", "OYNA"))
             QMessageBox.warning(
                 self,
-                "Connection Error" if lang == "en" else "Bağlantı Hatası",
-                f"{'Session expired and could not be refreshed because no internet connection could be established:' if lang == 'en' else 'Oturum süresi dolmuş ancak internet bağlantısı kurulamadığı için yenilenemedi:'}\n{res.get('error_msg')}"
+                tx("Connection Error", "Bağlantı Hatası"),
+                f"{tx('Session expired and could not be refreshed because no internet connection could be established:', 'Oturum süresi dolmuş ancak internet bağlantısı kurulamadığı için yenilenemedi:')}\n{res.get('error_msg')}"
             )
         elif status == "need_login":
             dialog = MicrosoftLoginDialog(self)
@@ -146,16 +140,15 @@ class LaunchFlowMixin:
                 self._is_launching = False
                 if hasattr(self, 'action_bar'):
                     self.action_bar.play_btn.setEnabled(True)
-                    self.action_bar.play_btn.setText("PLAY" if lang == "en" else "OYNA")
+                    self.action_bar.play_btn.setText(tx("PLAY", "OYNA"))
         else:
             self._is_launching = False
             if hasattr(self, 'action_bar'):
                 self.action_bar.play_btn.setEnabled(True)
-                self.action_bar.play_btn.setText("PLAY" if lang == "en" else "OYNA")
+                self.action_bar.play_btn.setText(tx("PLAY", "OYNA"))
 
     def _continue_launch(self, pid, pdata):
         lang = (getattr(self, "settings", {}) or {}).get("language", "tr")
-        en = (lang == "en")
         try:
             mc_dir = self.mc_dir
             os.makedirs(mc_dir, exist_ok=True)
@@ -172,12 +165,10 @@ class LaunchFlowMixin:
             if not resolved_java:
                 reply = QMessageBox.question(
                     self,
-                    "Java Runtime Required" if en else "Java Çalışma Ortamı Gerekli",
-                    (f"Minecraft {version} requires Java {req_major}.\n"
+                    tx("Java Runtime Required", "Java Çalışma Ortamı Gerekli"),
+                    tx(f"Minecraft {version} requires Java {req_major}.\n"
                      f"No compatible Java was found on your system.\n\n"
-                     f"Would you like to automatically download and install portable Adoptium Temurin Java {req_major} now?")
-                    if en else
-                    (f"Minecraft {version} için Java {req_major} gerekiyor.\n"
+                     f"Would you like to automatically download and install portable Adoptium Temurin Java {req_major} now?", f"Minecraft {version} için Java {req_major} gerekiyor.\n"
                      f"Sisteminizde uyumlu bir Java bulunamadı.\n\n"
                      f"Dahili Adoptium Temurin Java {req_major} şimdi otomatik olarak indirilip kurulsun mu?"),
                     QMessageBox.Yes | QMessageBox.No,
@@ -187,7 +178,7 @@ class LaunchFlowMixin:
                     self._is_launching = False
                     if hasattr(self, 'action_bar'):
                         self.action_bar.play_btn.setEnabled(True)
-                        self.action_bar.play_btn.setText("PLAY" if en else "OYNA")
+                        self.action_bar.play_btn.setText(tx("PLAY", "OYNA"))
                     return
 
                 self._download_temurin_and_continue(pid, pdata, req_major)
@@ -211,10 +202,9 @@ class LaunchFlowMixin:
                         self.sound_mgr.play_error()
                     reply = QMessageBox.question(
                         self,
-                        "Engine Missing" if en else "Motor Eksik",
-                        (f"The engine selected for this profile ({version}) was not found in the .minecraft folder.\n"
-                         f"Would you like to download and install it automatically now?") if en
-                        else (f"Bu profil için seçilen motor ({version}) .minecraft klasöründe bulunamadı.\n"
+                        tx("Engine Missing", "Motor Eksik"),
+                        tx(f"The engine selected for this profile ({version}) was not found in the .minecraft folder.\n"
+                         f"Would you like to download and install it automatically now?", f"Bu profil için seçilen motor ({version}) .minecraft klasöründe bulunamadı.\n"
                               f"Şimdi otomatik olarak indirilip kurulsun mu?"),
                         QMessageBox.Yes | QMessageBox.No,
                         QMessageBox.Yes
@@ -226,7 +216,7 @@ class LaunchFlowMixin:
                         self.install_engine_for_profile(pid, base_ver, loader_type)
                     if hasattr(self, 'action_bar'):
                         self.action_bar.play_btn.setEnabled(True)
-                        self.action_bar.play_btn.setText("PLAY" if en else "OYNA")
+                        self.action_bar.play_btn.setText(tx("PLAY", "OYNA"))
                     return
                 self.vanilla_thread = DownloadVanillaThread(version, mc_dir, lang=lang)
                 self._active_threads = [t for t in self._active_threads if t.isRunning()]
@@ -234,25 +224,25 @@ class LaunchFlowMixin:
 
                 if hasattr(self, 'action_bar'):
                     self.action_bar.play_btn.setEnabled(False)
-                    self.action_bar.play_btn.setText("Downloading..." if en else "İndiriliyor...")
+                    self.action_bar.play_btn.setText(tx("Downloading...", "İndiriliyor..."))
                     self.action_bar.progress.setVisible(True)
                     self.action_bar.progress.setRange(0, 100)
                     self.action_bar.progress.setValue(0)
                     self.vanilla_thread.progress_val.connect(self.action_bar.progress.setValue)
 
                 self.progress_dlg = QProgressDialog(
-                    f"Downloading Minecraft {version}..." if en else f"Minecraft {version} indiriliyor...",
-                    "Cancel" if en else "İptal",
+                    tx(f"Downloading Minecraft {version}...", f"Minecraft {version} indiriliyor..."),
+                    tx("Cancel", "İptal"),
                     0,
                     100,
                     self
                 )
-                self.progress_dlg.setWindowTitle("Download" if en else "İndirme")
+                self.progress_dlg.setWindowTitle(tx("Download", "İndirme"))
                 self.progress_dlg.setWindowModality(Qt.WindowModal)
 
                 self.vanilla_thread.progress_update.connect(self.progress_dlg.setLabelText)
                 self.vanilla_thread.progress_update.connect(
-                    lambda s: self.statusBar().showMessage(f"Downloading: {s}" if en else f"İndiriliyor: {s}")
+                    lambda s: self.statusBar().showMessage(tx(f"Downloading: {s}", f"İndiriliyor: {s}"))
                 )
                 self.vanilla_thread.progress_val.connect(self.progress_dlg.setValue)
                 self.progress_dlg.canceled.connect(self.vanilla_thread.cancel)
@@ -265,9 +255,9 @@ class LaunchFlowMixin:
                         self._is_launching = False
                         if hasattr(self, 'action_bar'):
                             self.action_bar.play_btn.setEnabled(True)
-                            self.action_bar.play_btn.setText("PLAY" if en else "OYNA")
+                            self.action_bar.play_btn.setText(tx("PLAY", "OYNA"))
                         self.statusBar().showMessage(
-                            "Download cancelled by user." if en else "İndirme kullanıcı tarafından iptal edildi.",
+                            tx("Download cancelled by user.", "İndirme kullanıcı tarafından iptal edildi."),
                             3000
                         )
                         return
@@ -281,9 +271,9 @@ class LaunchFlowMixin:
                             self.sound_mgr.play_error()
                         if hasattr(self, 'action_bar'):
                             self.action_bar.play_btn.setEnabled(True)
-                            self.action_bar.play_btn.setText("PLAY" if en else "OYNA")
-                        self.statusBar().showMessage(f"Download error: {msg}" if en else f"İndirme hatası: {msg}")
-                        QMessageBox.critical(self, "Download Error" if en else "İndirme Hatası", msg)
+                            self.action_bar.play_btn.setText(tx("PLAY", "OYNA"))
+                        self.statusBar().showMessage(tx(f"Download error: {msg}", f"İndirme hatası: {msg}"))
+                        QMessageBox.critical(self, tx("Download Error", "İndirme Hatası"), msg)
 
                 self.vanilla_thread.task_finished.connect(_launch_after_vanilla)
                 if hasattr(self, 'sound_mgr') and self.sound_mgr:
@@ -298,22 +288,19 @@ class LaunchFlowMixin:
                 self.sound_mgr.play_error()
             if hasattr(self, 'action_bar'):
                 self.action_bar.play_btn.setEnabled(True)
-                self.action_bar.play_btn.setText("PLAY" if en else "OYNA")
+                self.action_bar.play_btn.setText(tx("PLAY", "OYNA"))
             QMessageBox.critical(
                 self,
-                "Critical Error" if en else "Kritik Hata",
-                f"Error during on_play:\n{str(e)}\n\n{traceback.format_exc()}"
-                if en else
-                f"on_play sırasında hata:\n{str(e)}\n\n{traceback.format_exc()}"
+                tx("Critical Error", "Kritik Hata"),
+                tx(f"Error during on_play:\n{str(e)}\n\n{traceback.format_exc()}", f"on_play sırasında hata:\n{str(e)}\n\n{traceback.format_exc()}")
             )
 
     def _download_temurin_and_continue(self, pid, pdata, req_major: int):
-        en = (getattr(self, "settings", {}) or {}).get("language", "tr") == "en"
         from java_provisioner import JavaDownloadThread
         self.java_dl_thread = JavaDownloadThread(
             target_major=req_major,
             mc_dir=self.mc_dir,
-            lang="en" if en else "tr",
+            lang=tx("en", "tr"),
             parent=self,
         )
         self._active_threads = [t for t in self._active_threads if t.isRunning()]
@@ -321,7 +308,7 @@ class LaunchFlowMixin:
 
         if hasattr(self, 'action_bar'):
             self.action_bar.play_btn.setEnabled(False)
-            self.action_bar.play_btn.setText("Downloading..." if en else "İndiriliyor...")
+            self.action_bar.play_btn.setText(tx("Downloading...", "İndiriliyor..."))
             self.action_bar.progress.setVisible(True)
             self.action_bar.progress.setRange(0, 100)
             self.action_bar.progress.setValue(0)
@@ -330,13 +317,13 @@ class LaunchFlowMixin:
             )
 
         self.java_progress_dlg = QProgressDialog(
-            f"Downloading Adoptium Temurin Java {req_major}..." if en else f"Adoptium Temurin Java {req_major} indiriliyor...",
-            "Cancel" if en else "İptal",
+            tx(f"Downloading Adoptium Temurin Java {req_major}...", f"Adoptium Temurin Java {req_major} indiriliyor..."),
+            tx("Cancel", "İptal"),
             0,
             100,
             self,
         )
-        self.java_progress_dlg.setWindowTitle("Java Provisioner" if en else "Java İndirici")
+        self.java_progress_dlg.setWindowTitle(tx("Java Provisioner", "Java İndirici"))
         self.java_progress_dlg.setWindowModality(Qt.WindowModal)
 
         self.java_dl_thread.progress_status.connect(self.java_progress_dlg.setLabelText)
@@ -356,12 +343,12 @@ class LaunchFlowMixin:
                 self._is_launching = False
                 if hasattr(self, 'action_bar'):
                     self.action_bar.play_btn.setEnabled(True)
-                    self.action_bar.play_btn.setText("PLAY" if en else "OYNA")
-                self.statusBar().showMessage("Java download cancelled." if en else "Java indirmesi iptal edildi.", 3000)
+                    self.action_bar.play_btn.setText(tx("PLAY", "OYNA"))
+                self.statusBar().showMessage(tx("Java download cancelled.", "Java indirmesi iptal edildi."), 3000)
                 return
             if success:
                 self.statusBar().showMessage(
-                    f"Java {req_major} installed successfully!" if en else f"Java {req_major} başarıyla kuruldu!",
+                    tx(f"Java {req_major} installed successfully!", f"Java {req_major} başarıyla kuruldu!"),
                     4000
                 )
                 if hasattr(self, "_refresh_temurin_ui"):
@@ -373,13 +360,11 @@ class LaunchFlowMixin:
                     self.sound_mgr.play_error()
                 if hasattr(self, 'action_bar'):
                     self.action_bar.play_btn.setEnabled(True)
-                    self.action_bar.play_btn.setText("PLAY" if en else "OYNA")
+                    self.action_bar.play_btn.setText(tx("PLAY", "OYNA"))
                 QMessageBox.critical(
                     self,
-                    "Java Download Error" if en else "Java İndirme Hatası",
-                    f"Failed to install Java {req_major}:\n{path_or_err}"
-                    if en else
-                    f"Java {req_major} kurulumu başarısız:\n{path_or_err}"
+                    tx("Java Download Error", "Java İndirme Hatası"),
+                    tx(f"Failed to install Java {req_major}:\n{path_or_err}", f"Java {req_major} kurulumu başarısız:\n{path_or_err}")
                 )
 
         self.java_dl_thread.download_finished.connect(_on_java_dl_finished)
@@ -388,7 +373,6 @@ class LaunchFlowMixin:
 
     def _do_launch(self, options, version, mc_dir, pid, pdata):
         import minecraft_launcher_lib
-        en = (getattr(self, "settings", {}) or {}).get("language", "tr") == "en"
         try:
             self._is_game_running = True
             if hasattr(self, 'particle_overlay') and self.particle_overlay:
@@ -398,9 +382,9 @@ class LaunchFlowMixin:
 
             if hasattr(self, 'action_bar'):
                 self.action_bar.play_btn.setEnabled(False)
-                self.action_bar.play_btn.setText("Starting..." if en else "Başlatılıyor...")
+                self.action_bar.play_btn.setText(tx("Starting...", "Başlatılıyor..."))
             self.statusBar().showMessage(
-                f"Starting Minecraft {version}..." if en else f"Minecraft {version} başlatılıyor..."
+                tx(f"Starting Minecraft {version}...", f"Minecraft {version} başlatılıyor...")
             )
 
             creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -432,20 +416,17 @@ class LaunchFlowMixin:
                 self.sound_mgr.play_error()
             if hasattr(self, 'action_bar'):
                 self.action_bar.play_btn.setEnabled(True)
-                self.action_bar.play_btn.setText("PLAY" if en else "OYNA")
-            self.statusBar().showMessage(f"Launch error: {e}" if en else f"Başlatma hatası: {e}")
+                self.action_bar.play_btn.setText(tx("PLAY", "OYNA"))
+            self.statusBar().showMessage(tx(f"Launch error: {e}", f"Başlatma hatası: {e}"))
             QMessageBox.critical(
                 self,
-                "Launch Error" if en else "Başlatma Hatası",
-                f"Failed to launch game:\n{str(e)}\n\n{traceback.format_exc()}"
-                if en else
-                f"Oyun başlatılamadı:\n{str(e)}\n\n{traceback.format_exc()}"
+                tx("Launch Error", "Başlatma Hatası"),
+                tx(f"Failed to launch game:\n{str(e)}\n\n{traceback.format_exc()}", f"Oyun başlatılamadı:\n{str(e)}\n\n{traceback.format_exc()}")
             )
 
     def on_game_started(self):
         if getattr(self, "_is_game_running", True) is False:
             return
-        en = (getattr(self, "settings", {}) or {}).get("language", "tr") == "en"
         self._is_launching = False
         self._is_game_running = True
         if hasattr(self, 'particle_overlay') and self.particle_overlay:
@@ -453,8 +434,8 @@ class LaunchFlowMixin:
         if hasattr(self, '_launch_splash'):
             self._launch_splash.close()
         if hasattr(self, 'action_bar'):
-            self.action_bar.play_btn.setText("IN GAME" if en else "OYUNDA")
-        self.statusBar().showMessage("Game is running..." if en else "Oyun çalışıyor...")
+            self.action_bar.play_btn.setText(tx("IN GAME", "OYUNDA"))
+        self.statusBar().showMessage(tx("Game is running...", "Oyun çalışıyor..."))
         on_launch = (getattr(self, "settings", {}) or {}).get("on_launch", "minimize")
         if on_launch == "hide":
             self._hidden_for_game = True
@@ -464,18 +445,17 @@ class LaunchFlowMixin:
 
     def on_game_closed(self, pid, elapsed_seconds):
         lang = (getattr(self, "settings", {}) or {}).get("language", "tr")
-        en = lang == "en"
         self._is_launching = False
         self._is_game_running = False
         if hasattr(self, 'particle_overlay') and self.particle_overlay:
             if self.isVisible() and not self.isMinimized() and not getattr(self, '_is_closing', False):
                 self.particle_overlay.resume()
         if hasattr(self, 'action_bar'):
-            self.action_bar.play_btn.setText("PLAY" if en else "OYNA")
+            self.action_bar.play_btn.setText(tx("PLAY", "OYNA"))
             self.action_bar.play_btn.setEnabled(True)
             self.action_bar.progress.setVisible(False)
         self.statusBar().showMessage(
-            "Game closed. Playtime saved." if en else "Oyun kapandı. Toplam oynama süresi kaydedildi."
+            tx("Game closed. Playtime saved.", "Oyun kapandı. Toplam oynama süresi kaydedildi.")
         )
 
         was_hidden = getattr(self, "_hidden_for_game", False)
@@ -520,7 +500,5 @@ class LaunchFlowMixin:
                     self.installed_mods_panel.pid = pid
                 self.installed_mods_panel.show_crash_analysis(exit_code=exit_code)
             self.statusBar().showMessage(
-                f"Game crashed (Code: {exit_code}) — Crash Detective opened."
-                if en else
-                f"Oyun hata ile kapandı (Kod: {exit_code}) — Kaza Dedektifi açıldı."
+                tx(f"Game crashed (Code: {exit_code}) — Crash Detective opened.", f"Oyun hata ile kapandı (Kod: {exit_code}) — Kaza Dedektifi açıldı.")
             )

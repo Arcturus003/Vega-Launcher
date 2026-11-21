@@ -3,6 +3,7 @@ import os
 import tempfile
 from unittest.mock import patch
 from PySide6.QtWidgets import QWidget
+import i18n
 from main import AddProfileDialog
 import shutil
 from installed_mods import InstalledModsPanel
@@ -135,6 +136,8 @@ class TestProfileDialogLocalization(unittest.TestCase):
         app.processEvents()
 
     def test_add_profile_dialog_localization(self):
+        i18n.set_language("en")
+        self.addCleanup(i18n.set_language, "tr")
         parent_en = QWidget()
         parent_en.settings = {"language": "en"}
         dlg_en = AddProfileDialog(parent=parent_en)
@@ -142,6 +145,7 @@ class TestProfileDialogLocalization(unittest.TestCase):
         self.assertEqual(dlg_en.save_btn.text(), "Save")
         self.assertEqual(dlg_en.cancel_btn.text(), "Cancel")
 
+        i18n.set_language("tr")
         parent_tr = QWidget()
         parent_tr.settings = {"language": "tr"}
         dlg_tr = AddProfileDialog(parent=parent_tr)
