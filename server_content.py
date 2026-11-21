@@ -141,7 +141,75 @@ def detect_server_loader_and_version(server_dir):
     spec = RuntimeProvisioner.detect_server_runtime(server_dir)
     return spec.loader, spec.mc_version
 
+class JoinPackThread(QThread):
+    pack_finished = Signal(object)  # JoinPackResult on success, error message str on failure
+
+    def __init__(self, server_dir, server_name, address, out_path, lang="tr"):
+        super().__init__()
+        self.server_dir, self.server_name, self.address, self.out_path, self.lang = (
+            server_dir, server_name, address, out_path, lang)
+
+    def run(self):
+        import join_pack
+        try:
+            result = join_pack.build_join_pack(self.server_dir, self.server_name, self.address,
+                                               self.out_path, lang=self.lang)
+        except join_pack.JoinPackError as e:
+            result = str(e)
+        except Exception as e:
+            result = tx(f"Could not create the pack: {e}", f"Paket oluşturulamadı: {e}", self.lang)
+        self.pack_finished.emit(result)
+
+
 class ServerContentMixin:
+    def create_join_pack(self, checked=False):
+        if not self.server_dir or not os.path.isdir(self.server_dir):
+            self.log(tx("[ERROR] Please select or create a server first.", "[HATA] Lütfen önce bir sunucu seçin veya oluşturun."))
+            return
+        from PySide6.QtWidgets import QFileDialog
+        from i18n import current
+        server_name = os.path.basename(os.path.normpath(self.server_dir))
+        current_addr = self.lbl_card_address.text().strip() if hasattr(self, "lbl_card_address") else ""
+        address, ok = QInputDialog.getText(
+            self, tx("Server address", "Sunucu adresi"),
+            tx("Address your friends will connect to (start Playit for an internet address):",
+               "Arkadaşlarının bağlanacağı adres (internet adresi için Playit'i başlat):"),
+            text=current_addr)
+        address = (address or "").strip()
+        if not ok or not address:
+            return
+        out_path, _ = QFileDialog.getSaveFileName(
+            self, tx("Save join pack", "Katılım paketini kaydet"),
+            os.path.join(os.path.expanduser("~"), "Desktop", f"{server_name}-join.mrpack"),
+            "Modrinth Pack (*.mrpack)")
+        if not out_path:
+            return
+        self.btn_join_pack.setEnabled(False)
+        self.lbl_mod_status.setText(tx("Creating join pack...", "Katılım paketi hazırlanıyor..."))
+        if not hasattr(self, '_api_threads'): self._api_threads = []
+        self._api_threads = [t for t in self._api_threads if t.isRunning()]
+        thread = JoinPackThread(self.server_dir, server_name, address, out_path, lang=current())
+        self._api_threads.append(thread)
+        thread.pack_finished.connect(self.on_join_pack_finished)
+        thread.start()
+
+    def on_join_pack_finished(self, result):
+        self.btn_join_pack.setEnabled(True)
+        if isinstance(result, str):
+            self.lbl_mod_status.setText(tx("Join pack failed!", "Katılım paketi oluşturulamadı!"))
+            self.log(tx(f"[ERROR] {result}", f"[HATA] {result}"))
+            QMessageBox.warning(self, tx("Join pack", "Katılım paketi"), result)
+            return
+        msg = tx(f"Pack ready: {result.linked} mods linked from Modrinth, {result.bundled} packed as files.\n{result.path}\n\n"
+                 "Send it to your friends; they install it with \"Install Zip\" (or Prism / Modrinth App).",
+                 f"Paket hazır: {result.linked} mod Modrinth bağlantısı, {result.bundled} mod dosya olarak eklendi.\n{result.path}\n\n"
+                 "Arkadaşlarına gönder; \"Zip'ten Kur\" ile (veya Prism / Modrinth App ile) kurabilirler.")
+        if result.warning:
+            msg += "\n\n" + result.warning
+        self.lbl_mod_status.setText(tx("Join pack ready!", "Katılım paketi hazır!"))
+        self.log(tx(f"[INFO] Join pack created: {result.path}", f"[BİLGİ] Katılım paketi oluşturuldu: {result.path}"))
+        QMessageBox.information(self, tx("Join pack", "Katılım paketi"), msg)
+
     def import_client_profile(self, checked=False):
         store = self._get_profile_store()
         profile_names, profiles_dict = store.list_available_client_profiles()
