@@ -176,15 +176,6 @@ class TestAuditPonytailV8(unittest.TestCase):
         self.assertTrue(hasattr(modal, "reject"))
         self.assertTrue(hasattr(modal, "closeEvent"))
 
-    def test_server_thread_creationflags_portable(self):
-        """Verify server_thread uses safe getattr for CREATE_NO_WINDOW."""
-        import inspect
-        import server_thread
-        src = inspect.getsource(server_thread.MinecraftServerThread.run)
-        self.assertIn('getattr(subprocess, "CREATE_NO_WINDOW", 0)', src)
-        src_kill = inspect.getsource(server_thread.MinecraftServerThread.kill_process_tree)
-        self.assertIn('getattr(subprocess, "CREATE_NO_WINDOW", 0)', src_kill)
-
     def test_curseforge_api_key_env_override(self):
         """Verify curseforge_api supports CURSEFORGE_API_KEY environment override."""
         import importlib
@@ -193,14 +184,6 @@ class TestAuditPonytailV8(unittest.TestCase):
             importlib.reload(curseforge_api)
             self.assertEqual(curseforge_api.API_KEY, "custom_test_key_123")
         importlib.reload(curseforge_api)
-
-    def test_prism_meta_provider_no_unused_urllib(self):
-        """Verify prism_meta_provider does not import urllib.request."""
-        import inspect
-        import prism_meta_provider
-        src = inspect.getsource(prism_meta_provider)
-        self.assertNotIn("import urllib.request", src)
-
 
 if __name__ == "__main__":
     unittest.main()

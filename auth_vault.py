@@ -108,7 +108,8 @@ class AuthenticationVault:
         except Exception:
             pass
 
-        return secret_text
+        # Never persist the token in plaintext; the user signs in again instead.
+        return ""
 
     @classmethod
     def decrypt_secret(cls, cipher_text: str) -> str:

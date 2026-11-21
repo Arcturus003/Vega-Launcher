@@ -83,27 +83,10 @@ class UpdateCheckThread(QThread):
             if not asset:
                 self.no_update.emit()
                 return
-            digest = str(asset.get("digest") or "").strip()
-            if not digest:
-                body = release.get("body") or ""
-                m = re.search(r'(?i)sha256[:\s=]+([a-f0-9]{64})', body)
-                if m:
-                    digest = f"sha256:{m.group(1).lower()}"
-                else:
-                    asset_name = asset.get("name", "").lower()
-                    for other in release.get("assets", []):
-                        o_name = other.get("name", "").lower()
-                        if o_name in (f"{asset_name}.sha256", "sha256sums.txt", "checksums.txt"):
-                            try:
-                                d_req = urllib.request.Request(other["browser_download_url"], headers={"User-Agent": USER_AGENT})
-                                with urllib.request.urlopen(d_req, timeout=5) as d_resp:
-                                    txt = d_resp.read().decode("utf-8", errors="ignore")
-                                    cm = re.search(r'\b([a-f0-9]{64})\b', txt, re.IGNORECASE)
-                                    if cm:
-                                        digest = f"sha256:{cm.group(1).lower()}"
-                                        break
-                            except Exception:
-                                pass
+            # GitHub computes this for every uploaded asset; without it the installer can't be verified.
+            digest = str(asset.get("digest") or "").strip().lower()
+            if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+                raise RuntimeError("Release asset has no SHA-256 digest; refusing unverified installer")
             self.asset_digest = digest
             self.update_available.emit(tag, asset["browser_download_url"],
                                        asset["name"], int(asset.get("size") or 0))
@@ -151,10 +134,9 @@ class UpdateDownloadThread(QThread):
                     self.progress.emit(int(done * 100 / total) if total else -1)
             if total and done != total:
                 raise RuntimeError("Incomplete download" if en else "Indirme eksik kaldi")
-            if self.expected_digest:
-                expected_hex = self.expected_digest.split(":", 1)[1].strip().lower() if ":" in self.expected_digest else self.expected_digest.strip().lower()
-                if expected_hex and hasher.hexdigest().lower() != expected_hex:
-                    raise RuntimeError("Installer SHA-256 verification failed" if en else "Kurulum dosyası SHA-256 doğrulaması başarısız")
+            expected_hex = self.expected_digest.lower().removeprefix("sha256:")
+            if not expected_hex or hasher.hexdigest() != expected_hex:
+                raise RuntimeError("Installer SHA-256 verification failed" if en else "Kurulum dosyası SHA-256 doğrulaması başarısız")
             if os.path.exists(dest):
                 os.remove(dest)
             os.replace(part, dest)

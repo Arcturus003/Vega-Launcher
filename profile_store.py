@@ -40,6 +40,26 @@ DEFAULT_SETTINGS: dict[str, Any] = {
 }
 
 
+LAUNCHER_MUTEX = "Global\\VegaLauncher_SingleInstance_Mutex"
+LAUNCHER_RUNNING_ERROR = (
+    "Error: Vega Launcher is open and would overwrite this change on its next save. "
+    "Close the launcher and try again."
+)
+
+
+def launcher_is_running() -> bool:
+    """True when the GUI holds its single-instance mutex (it keeps config in memory and rewrites it whole)."""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle = kernel32.OpenMutexW(0x00100000, False, LAUNCHER_MUTEX)  # SYNCHRONIZE
+    if not handle:
+        return ctypes.get_last_error() == 5  # ERROR_ACCESS_DENIED: exists, owned by another session
+    kernel32.CloseHandle(handle)
+    return True
+
+
 class ProfileAndConfigStore:
     """
     Deep module responsible for launcher_config.json persistence, DPAPI token
@@ -182,11 +202,7 @@ class ProfileAndConfigStore:
             "ms_login": ms_login_data,
             "settings": settings if isinstance(settings, dict) else {},
         }
-        os.makedirs(os.path.dirname(os.path.abspath(self.config_file)), exist_ok=True)
-        tmp_file = f"{self.config_file}.tmp"
-        with open(tmp_file, "w", encoding="utf-8") as f:
-            json.dump(config_data, f, indent=4)
-        os.replace(tmp_file, self.config_file)
+        self._write_config(config_data)
 
         if sync_standard:
             try:
@@ -342,18 +358,18 @@ class ProfileAndConfigStore:
         return DEFAULT_SETTINGS.get(key, default) if default is None else default
 
     def update_setting(self, key: str, value: Any) -> None:
-        try:
-            data = self.read_raw_config()
-            if not isinstance(data.get("settings"), dict):
-                data["settings"] = {}
-            data["settings"][key] = value
-            os.makedirs(os.path.dirname(os.path.abspath(self.config_file)), exist_ok=True)
-            tmp_file = f"{self.config_file}.tmp"
-            with open(tmp_file, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=4)
-            os.replace(tmp_file, self.config_file)
-        except Exception:
-            pass
+        data = self.read_raw_config()
+        if not isinstance(data.get("settings"), dict):
+            data["settings"] = {}
+        data["settings"][key] = value
+        self._write_config(data)
+
+    def _write_config(self, data: dict[str, Any]) -> None:
+        os.makedirs(os.path.dirname(os.path.abspath(self.config_file)), exist_ok=True)
+        tmp_file = f"{self.config_file}.tmp"
+        with open(tmp_file, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=4)
+        os.replace(tmp_file, self.config_file)
 
     def list_available_client_profiles(self) -> tuple[list[str], dict[str, dict]]:
         """

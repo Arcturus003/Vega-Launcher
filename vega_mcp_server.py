@@ -46,7 +46,7 @@ except ImportError:  # pragma: no cover - headless environment without Qt
 
 from backup_manager import BackupManager
 from mod_manager import CompatibilityPolicy, ContentCatalog, ModrinthAPI
-from profile_store import DEFAULT_SETTINGS, ProfileAndConfigStore
+from profile_store import DEFAULT_SETTINGS, LAUNCHER_RUNNING_ERROR, ProfileAndConfigStore, launcher_is_running
 from runtime_provisioner import RuntimeProvisioner, RuntimeSpec
 
 
@@ -538,6 +538,8 @@ async def vega_get_profile(params: GetProfileInput) -> str:
 )
 async def vega_save_profile(params: SaveProfileInput) -> str:
     """Create a new client profile or update an existing one, creating its directory structure and syncing launcher_profiles.json."""
+    if launcher_is_running():
+        return LAUNCHER_RUNNING_ERROR
     svc = get_service()
     profiles, ms_login, settings = svc.store.load()
 
@@ -613,6 +615,8 @@ async def vega_delete_profile(params: DeleteProfileInput) -> str:
     """
     if not params.confirm:
         return "Error: Deletion aborted. Pass confirm=True to permanently delete this profile."
+    if launcher_is_running():
+        return LAUNCHER_RUNNING_ERROR
 
     svc = get_service()
     pid, pdata, profiles, ms_login, settings = svc.resolve_profile(params.profile)
@@ -697,6 +701,8 @@ async def vega_update_settings(params: UpdateSettingsInput) -> str:
             f"Error: Unknown or protected setting key(s): {', '.join(disallowed)}. "
             f"Allowed keys: {', '.join(sorted(SAFE_SETTING_KEYS))}."
         )
+    if launcher_is_running():
+        return LAUNCHER_RUNNING_ERROR
 
     svc = get_service()
     for k, v in params.updates.items():
@@ -880,6 +886,8 @@ async def vega_install_modrinth_content(params: InstallModrinthContentInput) -> 
     if params.content_type == "modpack":
         if params.target_type != "profile":
             return "Error: Modpacks (.mrpack) can only be installed into a client profile."
+        if launcher_is_running():
+            return LAUNCHER_RUNNING_ERROR
         art = svc.catalog.resolve_artifact(params.project_id, policy)
         if not art or not art.url:
             return f"Error: No compatible modpack version found for '{params.project_id}'."
@@ -1160,6 +1168,8 @@ async def vega_detect_runtime(params: DetectRuntimeInput) -> str:
 )
 async def vega_install_client_runtime(params: InstallClientRuntimeInput) -> str:
     """Install a Minecraft client runtime into .minecraft and optionally bind it to a Vega profile."""
+    if params.profile and launcher_is_running():
+        return LAUNCHER_RUNNING_ERROR
     svc = get_service()
     spec = RuntimeSpec(
         mc_version=params.mc_version,
@@ -1507,14 +1517,7 @@ async def vega_restore_server_backup(params: RestoreServerBackupInput) -> str:
         _create_server_zip(s_dir, os.path.join(backups_dir, safety_backup_name))
 
     with zipfile.ZipFile(zip_path, "r") as zipf:
-        base_path = os.path.realpath(s_dir)
-        base_prefix = base_path + os.sep
-        extracted_count = sum(
-            1
-            for member in zipf.infolist()
-            if os.path.realpath(os.path.join(s_dir, member.filename)).startswith(base_prefix)
-            or os.path.realpath(os.path.join(s_dir, member.filename)) == base_path
-        )
+        extracted_count = len(zipf.infolist())
     BackupManager.restore_archive_safely(zip_path, s_dir)
 
     return json.dumps(
