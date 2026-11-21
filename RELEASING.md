@@ -1,14 +1,14 @@
 # Yeni Sürüm Yayınlama (Vega Launcher)
 
 Uygulama açılışta `https://api.github.com/repos/Arcturus003/Vega-Launcher/releases/latest`
-adresini kontrol eder. Release etiketi (ör. `v1.1.0`) `main.py` içindeki `__version__`
+adresini kontrol eder. Release etiketi (ör. `v1.1.0`) `version_info.py` içindeki `__version__`
 değerinden büyükse kullanıcıya güncelleme sorulur, release'e eklenmiş `.exe` indirilir
 ve sessizce kurulur, ardından uygulama yeniden açılır.
 
 ## Adımlar
 
 1. **Sürümü artır** (iki yer de AYNI olmalı):
-   - `main.py` → `__version__ = "1.1.0"`
+   - `version_info.py` → `__version__ = "1.1.0"`
    - `setup.iss` → `#define MyAppVersion "1.1.0"`
 2. **Derle:** PyInstaller ile `build_out\main\` klasörünü üret (build_vega_launcher skill'i),
    sonra Inno Setup ile `setup.iss`'i derle → `build_out\VegaLauncher_Setup_v1.1.0.exe`.
