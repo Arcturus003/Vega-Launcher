@@ -1,6 +1,7 @@
 import subprocess
 import os
 from PySide6.QtCore import QThread, Signal
+from i18n import tx
 
 class MinecraftServerThread(QThread):
     log_ready = Signal(str)
@@ -42,7 +43,6 @@ class MinecraftServerThread(QThread):
     def run(self):
         self.is_running = True
         self.coordinator.attach_thread(self)
-        en = self.lang == "en"
         java_exe = self._resolve_java_executable()
 
         run_bat = os.path.join(self.server_dir, "run.bat")
@@ -103,17 +103,13 @@ class MinecraftServerThread(QThread):
                                 self.opened_claim_links.add(claim_url)
                                 webbrowser.open(claim_url)
                                 self.log_ready.emit(
-                                    "[SYSTEM] Playit.gg verification link opened automatically in your browser!"
-                                    if en else
-                                    "[SİSTEM] Playit.gg doğrulama linki tarayıcınızda otomatik açıldı!"
+                                    tx("[SYSTEM] Playit.gg verification link opened automatically in your browser!", "[SİSTEM] Playit.gg doğrulama linki tarayıcınızda otomatik açıldı!", self.lang)
                                 )
                         elif ev.event_type == "playit_ip" and ev.data:
                             if getattr(self, 'playit_ip', None) != ev.data:
                                 self.playit_ip = ev.data
                                 self.log_ready.emit(
-                                    f"\n==========================================================\n[SYSTEM] IP ADDRESS FOR YOUR FRIENDS TO CONNECT:\n   IP: {self.playit_ip}\n==========================================================\n"
-                                    if en else
-                                    f"\n==========================================================\n[SİSTEM] ARKADAŞLARINIZIN BAĞLANACAĞI IP ADRESİ:\n   IP: {self.playit_ip}\n==========================================================\n"
+                                    tx(f"\n==========================================================\n[SYSTEM] IP ADDRESS FOR YOUR FRIENDS TO CONNECT:\n   IP: {self.playit_ip}\n==========================================================\n", f"\n==========================================================\n[SİSTEM] ARKADAŞLARINIZIN BAĞLANACAĞI IP ADRESİ:\n   IP: {self.playit_ip}\n==========================================================\n", self.lang)
                                 )
                             
             try:
@@ -123,7 +119,7 @@ class MinecraftServerThread(QThread):
                 exit_code = -1
         except Exception as e:
             exit_code = 1
-            self.log_ready.emit(f"[ERROR] Could not start server: {e}" if en else f"[HATA] Sunucu başlatılamadı: {e}")
+            self.log_ready.emit(tx(f"[ERROR] Could not start server: {e}", f"[HATA] Sunucu başlatılamadı: {e}", self.lang))
         finally:
             self.is_running = False
             if self.process and self.process.stdin:
@@ -139,14 +135,13 @@ class MinecraftServerThread(QThread):
 
 
     def send_command(self, cmd):
-        en = getattr(self, "lang", "tr") == "en"
         if self.process and self.is_running and self.process.stdin and not getattr(self.process.stdin, "closed", False):
             try:
                 self.process.stdin.write(cmd + "\n")
                 self.process.stdin.flush()
                 self.log_ready.emit(f"> {cmd}")
             except Exception as e:
-                self.log_ready.emit(f"[ERROR] Could not send command: {e}" if en else f"[HATA] Komut gönderilemedi: {e}")
+                self.log_ready.emit(tx(f"[ERROR] Could not send command: {e}", f"[HATA] Komut gönderilemedi: {e}", self.lang))
 
     def get_pid(self):
         """Return the PID of the server process, or None if not running."""

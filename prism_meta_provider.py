@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 from PySide6.QtCore import QThread, Signal
+from i18n import tx
 
 # Default Prism Meta URL for Minecraft package index
 MINECRAFT_INDEX_URL = "https://meta.prismlauncher.org/v1/net.minecraft/index.json"
@@ -142,7 +143,6 @@ class PrismMetaProvider:
         Determines which mod loaders are compatible with the specified Minecraft version.
         Returns a list of (display_label, loader_key) tuples.
         """
-        en = (lang == "en")
         loaders: List[Tuple[str, str]] = []
 
         # Parse version
@@ -150,7 +150,7 @@ class PrismMetaProvider:
 
         # Nostalgic Alpha / Beta
         if clean_v.startswith(("a", "b")) and any(c.isdigit() for c in clean_v):
-            return [("Vanilla (Saf Minecraft)" if not en else "Vanilla (Pure Minecraft)", "vanilla")]
+            return [(tx("Vanilla (Pure Minecraft)", "Vanilla (Saf Minecraft)", lang), "vanilla")]
 
         match = re.search(r"^(\d+)\.(\d+)(?:\.(\d+))?", clean_v)
         major = int(match.group(1)) if match else 1
@@ -159,7 +159,7 @@ class PrismMetaProvider:
 
         # Fabric (Minecraft 1.14+)
         if (major == 1 and minor >= 14) or major > 1:
-            loaders.append(("Fabric (Önerilen)" if not en else "Fabric (Recommended)", "fabric"))
+            loaders.append((tx("Fabric (Recommended)", "Fabric (Önerilen)", lang), "fabric"))
 
         # NeoForge (Minecraft 1.20+)
         if (major == 1 and minor >= 20) or major > 1:
@@ -174,7 +174,7 @@ class PrismMetaProvider:
             loaders.append(("Quilt", "quilt"))
 
         # Vanilla is always available
-        loaders.append(("Vanilla (Saf Minecraft)" if not en else "Vanilla (Pure Minecraft)", "vanilla"))
+        loaders.append((tx("Vanilla (Pure Minecraft)", "Vanilla (Saf Minecraft)", lang), "vanilla"))
 
         return loaders
 
