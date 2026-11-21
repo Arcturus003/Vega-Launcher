@@ -204,7 +204,6 @@ class EditProfileDialog(QDialog):
 
         primary_color = t_data["primary"]
 
-        grad_start = t_data["gradient_start"]
 
         
 
@@ -704,7 +703,7 @@ class EditProfileDialog(QDialog):
 
             QPushButton {{
 
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {grad_start}, stop:1 {prim_light});
+                background: {primary_color};
 
                 color: white;
 
@@ -722,7 +721,7 @@ class EditProfileDialog(QDialog):
 
             QPushButton:hover {{
 
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {primary_color}, stop:1 {glow_color});
+                background: {prim_light};
 
             }}
 
@@ -1855,6 +1854,8 @@ class ProfileWidget(QWidget):
         name_lbl = QLabel(name)
 
         name_lbl.setStyleSheet("font-size: 15px; font-weight: 700; color: #F8FAFC; background: transparent;")
+        name_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)  # uzun adlar pencereyi genişletmesin
+        name_lbl.setToolTip(name)
 
         info_layout.addWidget(name_lbl)
 
@@ -1896,7 +1897,7 @@ class ProfileWidget(QWidget):
 
         self.update_btn = QPushButton("Update" if lang == "en" else "Güncelle")
 
-        self.update_btn.setStyleSheet("background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #F59E0B, stop:1 #D97706); color: white; font-weight: 700; border-radius: 6px; padding: 2px 8px; font-size: 11px;")
+        self.update_btn.setStyleSheet("background: #D97706; color: white; font-weight: 700; border-radius: 6px; padding: 2px 8px; font-size: 11px;")
 
         self.update_btn.setVisible(False)
 
@@ -2098,7 +2099,6 @@ class VegaInstallModal(QDialog):
 
         prim_light = t["primary_light"]
 
-        grad_start = t["gradient_start"]
 
         secondary = t.get("secondary", "#06B6D4")
 
@@ -2208,7 +2208,7 @@ class VegaInstallModal(QDialog):
 
             QProgressBar::chunk {{
 
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {grad_start}, stop:0.7 {prim_light}, stop:1 {secondary});
+                background: {prim_light};
 
                 border-radius: 6px;
 
@@ -2392,7 +2392,6 @@ class CustomProgressOverlay(QDialog):
 
         prim_light = t["primary_light"]
 
-        grad_start = t["gradient_start"]
 
         secondary = t.get("secondary", "#06B6D4")
 
@@ -2468,7 +2467,7 @@ class CustomProgressOverlay(QDialog):
 
             QProgressBar::chunk {{
 
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {grad_start}, stop:0.7 {prim_light}, stop:1 {secondary});
+                background: {prim_light};
 
                 border-radius: 3px;
 
@@ -2666,6 +2665,8 @@ class VegaLauncher(QMainWindow):
 
         self.apply_theme(self.settings.get("theme", "electric_amethyst"))
 
+        self._fit_stack_to_current(self.stack)
+
         self.apply_window_size_setting(initial=True)
 
         self.apply_language(self.settings.get("language", "tr"))
@@ -2680,7 +2681,6 @@ class VegaLauncher(QMainWindow):
 
         prim_light = t["primary_light"]
 
-        grad_start = t["gradient_start"]
 
         return f"""
 
@@ -2696,7 +2696,7 @@ class VegaLauncher(QMainWindow):
 
             QSlider::sub-page:horizontal {{
 
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {grad_start}, stop:1 {prim_light});
+                background: {prim};
 
                 border-radius: 3px;
 
@@ -2964,9 +2964,10 @@ class VegaLauncher(QMainWindow):
 
                 if avail.width() > 1000 and avail.height() > 600:
 
-                    target_w = min(1440, max(1024, int(avail.width() * 0.92)))
+                    target_h = min(810, max(600, int(avail.height() * 0.9)))
 
-                    target_h = min(810, max(600, int(avail.height() * 0.92)))
+                    target_w = min(1440, int(avail.width() * 0.85), int(target_h * 16 / 9))
+                    target_w = max(1024, target_w)
 
                     self.resize(target_w, target_h)
 
@@ -2983,6 +2984,20 @@ class VegaLauncher(QMainWindow):
             self.move(geo.topLeft())
 
 
+
+    @staticmethod
+    def _fit_stack_to_current(stack):
+        cur = stack.currentWidget()
+        for i in range(stack.count()):
+            page = stack.widget(i)
+            pol = page.sizePolicy()
+            orig = page.property("_vega_hpolicy")
+            if orig is None:
+                orig = pol.horizontalPolicy()
+                page.setProperty("_vega_hpolicy", orig)
+            pol.setHorizontalPolicy(orig if page is cur else QSizePolicy.Ignored)
+            page.setSizePolicy(pol)
+        stack.updateGeometry()
 
     def center_on_screen(self):
 
@@ -3243,6 +3258,7 @@ class VegaLauncher(QMainWindow):
         self.hero_title = QLabel("Profil Seçilmedi")
 
         self.hero_title.setStyleSheet("font-size: 22px; font-weight: 800; color: #F8FAFC; background: transparent;")
+        self.hero_title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
 
         hero_text_lay.addWidget(self.hero_title)
 
@@ -3509,12 +3525,14 @@ class VegaLauncher(QMainWindow):
         bed_lbl = QLabel("Minecraft: Bedrock Edition")
 
         bed_lbl.setStyleSheet("font-size: 42px; font-weight: 900; color: white; margin-bottom: 10px;")
+        bed_lbl.setWordWrap(True)
 
         bed_lbl.setAlignment(Qt.AlignCenter)
 
         self.bed_desc = QLabel("Windows 10/11 için optimize edilmiş, çapraz platform destekli sürüm.")
 
         self.bed_desc.setStyleSheet("font-size: 16px; color: #CCCCCC; margin-bottom: 40px;")
+        self.bed_desc.setWordWrap(True)
 
         self.bed_desc.setAlignment(Qt.AlignCenter)
 
@@ -3526,7 +3544,7 @@ class VegaLauncher(QMainWindow):
 
             QPushButton {
 
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #11998e, stop:1 #38ef7d);
+                background: #10B981;
 
                 color: white; font-size: 24px; font-weight: bold;
 
@@ -3536,7 +3554,7 @@ class VegaLauncher(QMainWindow):
 
             QPushButton:hover {
 
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #15B0A0, stop:1 #45FF8D);
+                background: #34D399;
 
                 border: 2px solid #FFFFFF;
 
@@ -3587,6 +3605,9 @@ class VegaLauncher(QMainWindow):
         
 
         self.splitter.addWidget(self.stack)
+        # QStackedWidget gizli sayfaların minimum genişliğini de sayar; yalnızca aktif sayfa boyut belirlesin.
+        for stk in (self.stack,):
+            stk.currentChanged.connect(lambda _i, s=stk: self._fit_stack_to_current(s))
 
         
 
@@ -3831,7 +3852,7 @@ class VegaLauncher(QMainWindow):
                 padding-bottom: 5px;
             }
             QPushButton#BtnAccLogin {
-                background: qlineargradient(x1: 0, y1: 0, x2: 1, y2: 0, stop: 0 #7C3AED, stop: 1 #8B5CF6);
+                background: #8B5CF6;
                 color: #FFFFFF;
                 font-family: 'Plus Jakarta Sans', 'Segoe UI', sans-serif;
                 font-size: 12px;
@@ -3845,7 +3866,7 @@ class VegaLauncher(QMainWindow):
                 border-bottom: 2.5px solid #4C1D95;
             }
             QPushButton#BtnAccLogin:hover {
-                background: qlineargradient(x1: 0, y1: 0, x2: 1, y2: 0, stop: 0 #8B5CF6, stop: 1 #A855F7);
+                background: #A855F7;
                 border-top: 1.5px solid #C084FC;
             }
             QPushButton#BtnAccLogin:pressed {
@@ -3878,7 +3899,7 @@ class VegaLauncher(QMainWindow):
                 padding-bottom: 6px;
             }
             QPushButton#BtnCheckUpdates {
-                background: qlineargradient(x1: 0, y1: 0, x2: 1, y2: 0, stop: 0 #7C3AED, stop: 1 #8B5CF6);
+                background: #8B5CF6;
                 color: #FFFFFF;
                 font-family: 'Plus Jakarta Sans', 'Segoe UI', sans-serif;
                 font-size: 12px;
@@ -3892,7 +3913,7 @@ class VegaLauncher(QMainWindow):
                 padding: 8px 16px;
             }
             QPushButton#BtnCheckUpdates:hover {
-                background: qlineargradient(x1: 0, y1: 0, x2: 1, y2: 0, stop: 0 #8B5CF6, stop: 1 #A855F7);
+                background: #A855F7;
                 border-top: 1.5px solid #C084FC;
             }
             QPushButton#BtnCheckUpdates:pressed {
@@ -3952,7 +3973,7 @@ class VegaLauncher(QMainWindow):
 
             QCheckBox::indicator:checked {{
 
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #7C3AED, stop:1 #A855F7);
+                background: #8B5CF6;
 
                 border: 1px solid #C084FC;
 
@@ -3962,7 +3983,7 @@ class VegaLauncher(QMainWindow):
 
             QCheckBox::indicator:checked:hover {{
 
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #8B5CF6, stop:1 #C084FC);
+                background: #A855F7;
 
                 border: 1px solid #C084FC;
 

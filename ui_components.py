@@ -1707,6 +1707,7 @@ class ActionBar(QFrame):
         
         self.pack_name = QLabel("Seçili Profil Yok")
         self.pack_name.setStyleSheet("font-size: 15px; font-weight: 800; color: #F8FAFC; background: transparent;")
+        self.pack_name.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         
         self.badge_row = QHBoxLayout()
         self.badge_row.setSpacing(6)
