@@ -28,6 +28,7 @@ from mod_manager import (
 )
 from card_widget import CardWidget, ImageLoaderThread, format_number, _ICON_CACHE
 import sys
+from i18n import tx, is_en
 
 _ORIG_SEARCH_THREAD = ModrinthSearchThread
 _ORIG_DETAILS_THREAD = ProjectDetailsThread
@@ -335,29 +336,28 @@ class DetailPanel(QWidget):
 
     def set_language(self, lang="tr"):
         self.lang = lang
-        en = lang == "en"
-        self.close_btn.setToolTip("Close Panel" if en else "Paneli Kapat")
-        self.lbl_ver_header.setText("Version & Loader:" if en else "Sürüm & Yükleyici:")
-        self.lbl_ram_header.setText("Recommended RAM:" if en else "Önerilen Bellek (RAM):")
-        self.desc_header.setText("About" if en else "Hakkında")
+        self.close_btn.setToolTip(tx("Close Panel", "Paneli Kapat", lang))
+        self.lbl_ver_header.setText(tx("Version & Loader:", "Sürüm & Yükleyici:", lang))
+        self.lbl_ram_header.setText(tx("Recommended RAM:", "Önerilen Bellek (RAM):", lang))
+        self.desc_header.setText(tx("About", "Hakkında", lang))
         cur_gal_txt = self.main_gallery_preview.text()
         if cur_gal_txt in ("Görsel Bulunmuyor", "No Images Available"):
-            self.main_gallery_preview.setText("No Images Available" if en else "Görsel Bulunmuyor")
+            self.main_gallery_preview.setText(tx("No Images Available", "Görsel Bulunmuyor", lang))
         elif cur_gal_txt in ("Görsel yükleniyor...", "Loading image..."):
-            self.main_gallery_preview.setText("Loading image..." if en else "Görsel yükleniyor...")
+            self.main_gallery_preview.setText(tx("Loading image...", "Görsel yükleniyor...", lang))
         if self.version_combo.count() > 0:
             v0 = self.version_combo.itemText(0)
             if v0 in ("En Son Sürüm (Otomatik)", "Latest Version (Auto)", "Default / Latest", "Varsayılan / En Güncel"):
-                self.version_combo.setItemText(0, "Latest Version (Auto)" if en else "En Son Sürüm (Otomatik)")
+                self.version_combo.setItemText(0, tx("Latest Version (Auto)", "En Son Sürüm (Otomatik)", lang))
         if not self.current_project:
-            self.title.setText("Waiting for Selection" if en else "Seçim Bekleniyor")
-            self.download_btn.setText("Install Modpack as New Profile" if en else "Modpack'i Kur ve Profil Oluştur")
+            self.title.setText(tx("Waiting for Selection", "Seçim Bekleniyor", lang))
+            self.download_btn.setText(tx("Install Modpack as New Profile", "Modpack'i Kur ve Profil Oluştur", lang))
         else:
             ptype = self.current_project.get("project_type", "modpack")
             if ptype == "modpack":
-                self.download_btn.setText("Install Modpack as New Profile" if en else "Modpack'i Kur ve Profil Oluştur")
+                self.download_btn.setText(tx("Install Modpack as New Profile", "Modpack'i Kur ve Profil Oluştur", lang))
             else:
-                self.download_btn.setText("Download to Active Profile" if en else "Aktif Profile İndir")
+                self.download_btn.setText(tx("Download to Active Profile", "Aktif Profile İndir", lang))
 
     def update_info(self, data):
         prev = getattr(self, "current_project", None) or getattr(self, "current_data", None)
@@ -382,10 +382,9 @@ class DetailPanel(QWidget):
         self.current_project = data
         self.current_data = data
         self.show()
-        en = getattr(self, "lang", "tr") == "en"
         
         ptype = data.get("project_type", "modpack")
-        title_str = data.get("title", "Loading..." if en else "Yükleniyor...")
+        title_str = data.get("title", tx("Loading...", "Yükleniyor..."))
         self.title.setText(title_str)
         
         author = data.get("author") or ""
@@ -417,10 +416,10 @@ class DetailPanel(QWidget):
         
         if ptype == "modpack":
             self.modpack_settings_widget.setVisible(True)
-            self.download_btn.setText("Install Modpack as New Profile" if en else "Modpack'i Kur ve Profil Oluştur")
+            self.download_btn.setText(tx("Install Modpack as New Profile", "Modpack'i Kur ve Profil Oluştur"))
         else:
             self.modpack_settings_widget.setVisible(False)
-            self.download_btn.setText("Download to Active Profile" if en else "Aktif Profile İndir")
+            self.download_btn.setText(tx("Download to Active Profile", "Aktif Profile İndir"))
             
         self.download_btn.setEnabled(True)
         
@@ -453,9 +452,8 @@ class DetailPanel(QWidget):
         if cur_id and ret_id and cur_id != ret_id and cur_slug != ret_slug:
             return
 
-        en = getattr(self, "lang", "tr") == "en"
-        self.title.setText(details.get("title", "Untitled" if en else "İsimsiz"))
-        self.desc.setText(details.get("description", "No description available." if en else "Açıklama bulunmuyor."))
+        self.title.setText(details.get("title", tx("Untitled", "İsimsiz")))
+        self.desc.setText(details.get("description", tx("No description available.", "Açıklama bulunmuyor.")))
         
         # Populate versions if modpack
         versions_list = details.get("versions_list", [])
@@ -476,7 +474,7 @@ class DetailPanel(QWidget):
                     label += f" ({' • '.join(extra)})"
                 self.version_combo.addItem(label, ver)
         else:
-            self.version_combo.addItem("Default / Latest" if en else "Varsayılan / En Güncel", None)
+            self.version_combo.addItem(tx("Default / Latest", "Varsayılan / En Güncel"), None)
 
         gallery = details.get("gallery", [])
         urls_to_load = []
@@ -515,7 +513,7 @@ class DetailPanel(QWidget):
                     self.img_threads.append(thread)
                     thread.start()
         else:
-            self.main_gallery_preview.setText("No Images Available" if en else "Görsel Bulunmuyor")
+            self.main_gallery_preview.setText(tx("No Images Available", "Görsel Bulunmuyor"))
 
     def on_image_loaded(self, url, data_bytes):
         if url not in self._current_gallery_urls:
@@ -558,8 +556,7 @@ class DetailPanel(QWidget):
         self._current_gallery_urls.clear()
         self._loaded_thumb_urls.clear()
         self.main_gallery_preview.clear()
-        en = getattr(self, "lang", "tr") == "en"
-        self.main_gallery_preview.setText("Loading Visuals..." if en else "Görseller Yükleniyor...")
+        self.main_gallery_preview.setText(tx("Loading Visuals...", "Görseller Yükleniyor..."))
         while self.thumb_layout.count():
             item = self.thumb_layout.takeAt(0)
             if item.widget():
@@ -920,16 +917,16 @@ class ModrinthBrowser(QWidget):
 
     def set_language(self, lang="tr"):
         self.lang = lang
-        en = lang == "en"
+        en = is_en(lang)
         self.search_input.setPlaceholderText(
-            f"Search {self.project_type}... (Start typing)" if en else f"{self.project_type.capitalize()} ara... (Yazmaya başlayın)"
+            tx(f"Search {self.project_type}... (Start typing)", f"{self.project_type.capitalize()} ara... (Yazmaya başlayın)", lang)
         )
         if hasattr(self, "category_chips"):
             chip_map = {
-                None: "All" if en else "Tümü",
-                "optimization": "FPS / Performance" if en else "FPS / Performans",
-                "adventure": "Adventure & RPG" if en else "Macera & RPG",
-                "technology": "Technology" if en else "Teknoloji",
+                None: tx("All", "Tümü", lang),
+                "optimization": tx("FPS / Performance", "FPS / Performans", lang),
+                "adventure": tx("Adventure & RPG", "Macera & RPG", lang),
+                "technology": tx("Technology", "Teknoloji", lang),
                 "lightweight": "Vanilla+",
             }
             for cat_id, btn in self.category_chips:
@@ -943,23 +940,23 @@ class ModrinthBrowser(QWidget):
         self.sort_combo.blockSignals(False)
         
         self.version_combo.blockSignals(True)
-        self.version_combo.setItemText(0, "Version: Auto (Active Profile)" if en else "Sürüm: Otomatik (Aktif Profil)")
-        self.version_combo.setItemText(1, "Version: All Versions" if en else "Sürüm: Tüm Sürümler")
+        self.version_combo.setItemText(0, tx("Version: Auto (Active Profile)", "Sürüm: Otomatik (Aktif Profil)", lang))
+        self.version_combo.setItemText(1, tx("Version: All Versions", "Sürüm: Tüm Sürümler", lang))
         for i in range(2, self.version_combo.count()):
             v = self.version_combo.itemData(i)
             if v:
-                self.version_combo.setItemText(i, f"Version: {v}" if en else f"Sürüm: {v}")
+                self.version_combo.setItemText(i, tx(f"Version: {v}", f"Sürüm: {v}", lang))
         self.version_combo.blockSignals(False)
         
         self.loader_combo.blockSignals(True)
-        self.loader_combo.setItemText(0, "Loader: Auto (Active Profile)" if en else "Yükleyici: Otomatik (Aktif Profil)")
-        self.loader_combo.setItemText(1, "Loader: All" if en else "Yükleyici: Tümü")
+        self.loader_combo.setItemText(0, tx("Loader: Auto (Active Profile)", "Yükleyici: Otomatik (Aktif Profil)", lang))
+        self.loader_combo.setItemText(1, tx("Loader: All", "Yükleyici: Tümü", lang))
         loader_names = {"forge": "Forge", "neoforge": "NeoForge", "fabric": "Fabric", "quilt": "Quilt"}
         for i in range(2, self.loader_combo.count()):
             l_key = self.loader_combo.itemData(i)
             l_disp = loader_names.get(l_key, str(l_key).capitalize())
             if l_key:
-                self.loader_combo.setItemText(i, f"Loader: {l_disp}" if en else f"Yükleyici: {l_disp}")
+                self.loader_combo.setItemText(i, tx(f"Loader: {l_disp}", f"Yükleyici: {l_disp}", lang))
         self.loader_combo.blockSignals(False)
 
         for card in getattr(self, "cards", []):
@@ -1042,7 +1039,7 @@ class ModrinthBrowser(QWidget):
                 return
 
         self.clear_grid()
-        loading_lbl = QLabel("Loading..." if getattr(self, "lang", "tr") == "en" else "Yükleniyor...", parent=self.grid_container)
+        loading_lbl = QLabel(tx("Loading...", "Yükleniyor..."), parent=self.grid_container)
         loading_lbl.setAlignment(Qt.AlignCenter)
         loading_lbl.setStyleSheet("color: #C084FC; font-size: 15px; font-weight: 700; margin-top: 40px;")
         self.grid_layout.addWidget(loading_lbl, 0, 0, 1, self.columns)
@@ -1083,7 +1080,7 @@ class ModrinthBrowser(QWidget):
                 return
 
         self.clear_grid()
-        loading_lbl = QLabel("Loading..." if getattr(self, "lang", "tr") == "en" else "Yükleniyor...", parent=self.grid_container)
+        loading_lbl = QLabel(tx("Loading...", "Yükleniyor..."), parent=self.grid_container)
         loading_lbl.setAlignment(Qt.AlignCenter)
         loading_lbl.setStyleSheet("color: #C084FC; font-size: 15px; font-weight: 700; margin-top: 40px;")
         self.grid_layout.addWidget(loading_lbl, 0, 0, 1, self.columns)
@@ -1113,11 +1110,10 @@ class ModrinthBrowser(QWidget):
             
         if results is None or not results:
             self.clear_grid()
-            en = getattr(self, "lang", "tr") == "en"
             if results is None:
-                msg = "Failed to load items, check your internet connection." if en else "Modlar yüklenemedi, internet bağlantınızı kontrol edin."
+                msg = tx("Failed to load items, check your internet connection.", "Modlar yüklenemedi, internet bağlantınızı kontrol edin.")
             else:
-                msg = "No results found." if en else "Sonuç bulunamadı."
+                msg = tx("No results found.", "Sonuç bulunamadı.")
             error_lbl = QLabel(msg, parent=self.grid_container)
             error_lbl.setAlignment(Qt.AlignCenter)
             error_lbl.setStyleSheet("color: #F87171; font-size: 15px; font-weight: 600; margin-top: 40px;")

@@ -1,4 +1,5 @@
 import unittest
+import i18n
 from app_updater import parse_version, is_newer
 from mod_manager import detect_profile_loader, detect_profile_game_version
 import os
@@ -65,6 +66,8 @@ class TestCoreLogic(unittest.TestCase):
         self.assertIn("normal", diagnose("Session ended successfully"))
 
         dummy.lang = "en"
+        i18n.set_language("en")
+        self.addCleanup(i18n.set_language, "tr")
         self.assertIn("Out of Memory", diagnose("OutOfMemoryError"))
         self.assertIn("Incompatible Java", diagnose("UnsupportedClassVersionError"))
         self.assertIn("Mixin", diagnose("MixinApplyError"))

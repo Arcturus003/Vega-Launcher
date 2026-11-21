@@ -1,5 +1,6 @@
 import sys
 import unittest
+import i18n
 from PySide6.QtWidgets import QApplication, QWidget, QScrollArea
 from PySide6.QtCore import Qt
 
@@ -147,6 +148,8 @@ class TestInstalledModsPanel(unittest.TestCase):
             self.assertEqual(panel.mod_count_lbl.text(), "3 mod")
 
             # Language switch
+            i18n.set_language("en")
+            self.addCleanup(i18n.set_language, "tr")
             panel.set_language("en")
             self.assertIn("Search installed mods", panel.mod_search_input.placeholderText())
             self.assertEqual(panel.mod_count_lbl.text(), "3 mods")

@@ -3,6 +3,7 @@ from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QPushButton,
                                QLabel, QComboBox, QProgressBar, QMessageBox)
 from PySide6.QtCore import QThread, Signal
 from runtime_provisioner import RuntimeProvisioner, RuntimeSpec, DEFAULT_PROVISIONER
+from i18n import tx
 
 class EngineInstallThread(QThread):
     progress_update = Signal(int, int, str)
@@ -57,7 +58,6 @@ class EngineInstallDialog(QDialog):
             else:
                 lang = "tr"
         self.lang = lang
-        en = self.lang == "en"
         
         # Orijinal sürüm adını al (örn: 1.20.1, fabric-loader-0.14.22-1.20.1 vb.)
         self.current_version = profile_data.get("version", "")
@@ -68,7 +68,7 @@ class EngineInstallDialog(QDialog):
             or "1.20.1"
         )
         
-        self.setWindowTitle(f"Engine Installer - {profile_data.get('name')}" if en else f"Motor Kurucu - {profile_data.get('name')}")
+        self.setWindowTitle(tx(f"Engine Installer - {profile_data.get('name')}", f"Motor Kurucu - {profile_data.get('name')}"))
         self.setFixedSize(460, 310)
         
         theme_key = "electric_amethyst"
@@ -95,14 +95,12 @@ class EngineInstallDialog(QDialog):
         
         layout = QVBoxLayout(self)
         
-        info_lbl = QLabel(f"Game Version: {self.base_mc_version}" if en else f"Oyun Sürümü: {self.base_mc_version}")
+        info_lbl = QLabel(tx(f"Game Version: {self.base_mc_version}", f"Oyun Sürümü: {self.base_mc_version}"))
         info_lbl.setStyleSheet(f"font-size: 16px; font-weight: bold; color: {glow};")
         layout.addWidget(info_lbl)
         
         desc = QLabel(
-            "Select the mod loader (engine) to install for this profile.\nLoaders allow you to run external mods (.jar)."
-            if en else
-            "Bu profile kurulacak motoru (Loader) seçin.\nMotorlar harici modları (.jar) çalıştırmanızı sağlar."
+            tx("Select the mod loader (engine) to install for this profile.\nLoaders allow you to run external mods (.jar).", "Bu profile kurulacak motoru (Loader) seçin.\nMotorlar harici modları (.jar) çalıştırmanızı sağlar.")
         )
         desc.setStyleSheet("color: #CCC;")
         layout.addWidget(desc)
@@ -137,9 +135,7 @@ class EngineInstallDialog(QDialog):
 
         if was_incompatible:
             warn_lbl = QLabel(
-                f"⚠️ NeoForge only supports MC 1.20.2+. For {self.base_mc_version}, Forge or Fabric is selected."
-                if en else
-                f"⚠️ NeoForge yalnızca 1.20.2 ve üzerini destekler. {self.base_mc_version} için Forge veya Fabric seçildi."
+                tx(f"⚠️ NeoForge only supports MC 1.20.2+. For {self.base_mc_version}, Forge or Fabric is selected.", f"⚠️ NeoForge yalnızca 1.20.2 ve üzerini destekler. {self.base_mc_version} için Forge veya Fabric seçildi.")
             )
             warn_lbl.setStyleSheet("color: #FBBF24; font-size: 11px; margin-top: 2px;")
             warn_lbl.setWordWrap(True)
@@ -153,11 +149,11 @@ class EngineInstallDialog(QDialog):
         def _update_hint():
             ldr = self.engine_combo.currentText().lower()
             if ldr == "forge":
-                self.hint_lbl.setText("Geniş mod ekosistemi ve güvenilir Forge uyumluluğu." if not en else "Wide mod ecosystem and reliable Forge compatibility.")
+                self.hint_lbl.setText(tx("Wide mod ecosystem and reliable Forge compatibility.", "Geniş mod ekosistemi ve güvenilir Forge uyumluluğu."))
             elif ldr == "fabric":
-                self.hint_lbl.setText("Yüksek FPS ve hızlı yükleme sunan modern mod motoru." if not en else "High-performance, lightweight modern mod loader.")
+                self.hint_lbl.setText(tx("High-performance, lightweight modern mod loader.", "Yüksek FPS ve hızlı yükleme sunan modern mod motoru."))
             elif ldr == "neoforge":
-                self.hint_lbl.setText("1.20.2+ için modern mimarili yeni nesil Forge motoru." if not en else "Next-gen modern Forge engine for 1.20.2+.")
+                self.hint_lbl.setText(tx("Next-gen modern Forge engine for 1.20.2+.", "1.20.2+ için modern mimarili yeni nesil Forge motoru."))
             else:
                 self.hint_lbl.setText("")
 
@@ -174,14 +170,14 @@ class EngineInstallDialog(QDialog):
         layout.addWidget(self.status_lbl)
         
         btn_layout = QHBoxLayout()
-        self.install_btn = QPushButton("Install" if en else "Kur")
+        self.install_btn = QPushButton(tx("Install", "Kur"))
         self.install_btn.setObjectName("PrimaryAccentButton")
         from PySide6.QtCore import Qt
         self.install_btn.setCursor(Qt.PointingHandCursor)
         self.install_btn.clicked.connect(self.start_install)
         btn_layout.addWidget(self.install_btn)
         
-        self.cancel_btn = QPushButton("Cancel" if en else "İptal")
+        self.cancel_btn = QPushButton(tx("Cancel", "İptal"))
         self.cancel_btn.setStyleSheet("background-color: #E53935; color: white; padding: 8px; font-weight: bold; border-radius: 6px;")
         def _on_cancel():
             try:
@@ -197,17 +193,15 @@ class EngineInstallDialog(QDialog):
         self.thread = None
 
     def closeEvent(self, event):
-        en = self.lang == "en"
         if self.thread and self.thread.isRunning():
-            QMessageBox.warning(self, "Warning" if en else "Uyarı", "Installation in progress, please wait!" if en else "Kurulum işlemi devam ediyor, lütfen bekleyin!")
+            QMessageBox.warning(self, tx("Warning", "Uyarı"), tx("Installation in progress, please wait!", "Kurulum işlemi devam ediyor, lütfen bekleyin!"))
             event.ignore()
         else:
             event.accept()
 
     def reject(self):
-        en = self.lang == "en"
         if self.thread and self.thread.isRunning():
-            QMessageBox.warning(self, "Warning" if en else "Uyarı", "Installation in progress, please wait!" if en else "Kurulum işlemi devam ediyor, lütfen bekleyin!")
+            QMessageBox.warning(self, tx("Warning", "Uyarı"), tx("Installation in progress, please wait!", "Kurulum işlemi devam ediyor, lütfen bekleyin!"))
             return
         super().reject()
 
@@ -217,13 +211,10 @@ class EngineInstallDialog(QDialog):
     def start_install(self):
         engine = self.engine_combo.currentText()
         if not RuntimeProvisioner.is_loader_supported_for_version(engine, self.base_mc_version):
-            en = self.lang == "en"
             QMessageBox.warning(
                 self,
-                "Warning" if en else "Uyarı",
-                f"{engine} does not support Minecraft {self.base_mc_version}."
-                if en else
-                f"{engine} motoru Minecraft {self.base_mc_version} sürümünü desteklemez. Lütfen uyumlu bir motor seçin."
+                tx("Warning", "Uyarı"),
+                tx(f"{engine} does not support Minecraft {self.base_mc_version}.", f"{engine} motoru Minecraft {self.base_mc_version} sürümünü desteklemez. Lütfen uyumlu bir motor seçin.")
             )
             return
 
@@ -254,14 +245,13 @@ class EngineInstallDialog(QDialog):
             self.status_lbl.setText(text)
             
     def on_install_finished(self, success, result):
-        en = self.lang == "en"
         if success:
             if hasattr(self.main_window, 'sound_mgr') and self.main_window.sound_mgr:
                 self.main_window.sound_mgr.play_levelup()
             QMessageBox.information(
                 self,
-                "Success" if en else "Başarılı",
-                f"Engine installed successfully!\nNew Version: {result}" if en else f"Motor başarıyla kuruldu!\nYeni Sürüm: {result}"
+                tx("Success", "Başarılı"),
+                tx(f"Engine installed successfully!\nNew Version: {result}", f"Motor başarıyla kuruldu!\nYeni Sürüm: {result}")
             )
             # Update config and UI
             loader_val = self.engine_combo.currentText().lower()
@@ -278,11 +268,11 @@ class EngineInstallDialog(QDialog):
                 self.main_window.sound_mgr.play_error()
             QMessageBox.critical(
                 self,
-                "Error" if en else "Hata",
-                f"Installation failed:\n{result}" if en else f"Kurulum başarısız oldu:\n{result}"
+                tx("Error", "Hata"),
+                tx(f"Installation failed:\n{result}", f"Kurulum başarısız oldu:\n{result}")
             )
             self.install_btn.setEnabled(True)
             self.cancel_btn.setEnabled(True)
             self.engine_combo.setEnabled(True)
             self.progress_bar.hide()
-            self.status_lbl.setText("An error occurred." if en else "Hata oluştu.")
+            self.status_lbl.setText(tx("An error occurred.", "Hata oluştu."))
