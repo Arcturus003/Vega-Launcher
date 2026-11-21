@@ -258,7 +258,7 @@ class DetailPanel(QWidget):
         self.download_btn.setCursor(Qt.PointingHandCursor)
         self.download_btn.setStyleSheet("""
             QPushButton {
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #7C3AED, stop:1 #A855F7);
+                background: #8B5CF6;
                 border: 1px solid #C084FC;
                 border-radius: 10px;
                 color: #FFFFFF;
@@ -267,7 +267,7 @@ class DetailPanel(QWidget):
                 padding: 8px 16px;
             }
             QPushButton:hover {
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #8B5CF6, stop:1 #C084FC);
+                background: #A855F7;
                 border-color: #E9D5FF;
             }
             QPushButton:disabled {
@@ -308,7 +308,7 @@ class DetailPanel(QWidget):
             if amt == self.selected_ram:
                 btn.setStyleSheet("""
                     QPushButton {
-                        background: qlineargradient(x1: 0, y1: 0, x2: 1, y2: 0, stop: 0 #7C3AED, stop: 1 #9333EA);
+                        background: #8B5CF6;
                         border: 1px solid #C084FC;
                         border-radius: 6px;
                         color: #FFFFFF;
@@ -729,6 +729,12 @@ class ModrinthBrowser(QWidget):
         self.loader_combo.currentIndexChanged.connect(lambda x=None: self.search())
         filter_layout.addWidget(self.loader_combo)
 
+        # Uzun seçenek metinleri pencereyi genişletmesin; açılır liste yine tam metni gösterir.
+        for cb in (self.sort_combo, self.version_combo, self.loader_combo):
+            cb.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            cb.setMinimumContentsLength(12)
+            cb.view().setMinimumWidth(cb.view().sizeHintForColumn(0) + 24)
+
         # For modpacks, default to "all" so catalog isn't constrained to the active profile's version/loader
         if self.project_type == "modpack":
             self.version_combo.blockSignals(True)
@@ -849,7 +855,7 @@ class ModrinthBrowser(QWidget):
             if cat_id == self.current_category:
                 btn.setStyleSheet("""
                     QPushButton {
-                        background: qlineargradient(x1: 0, y1: 0, x2: 1, y2: 0, stop: 0 #7C3AED, stop: 1 #9333EA);
+                        background: #8B5CF6;
                         color: #FFFFFF;
                         font-family: 'Minecraft Five', 'Segoe UI', sans-serif;
                         font-size: 11px;
