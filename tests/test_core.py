@@ -1,6 +1,10 @@
 import unittest
 from app_updater import parse_version, is_newer
 from mod_manager import detect_profile_loader, detect_profile_game_version
+import os
+from PySide6.QtWidgets import QApplication
+
+app = QApplication.instance() or QApplication([])
 
 
 class TestCoreLogic(unittest.TestCase):
@@ -64,6 +68,19 @@ class TestCoreLogic(unittest.TestCase):
         self.assertIn("Out of Memory", diagnose("OutOfMemoryError"))
         self.assertIn("Incompatible Java", diagnose("UnsupportedClassVersionError"))
         self.assertIn("Mixin", diagnose("MixinApplyError"))
+
+
+class TestCodebaseInvariants(unittest.TestCase):
+    def test_no_qthread_terminate_in_codebase(self):
+        """Verify no violent QThread.terminate() calls exist in the repo."""
+        import glob
+        root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for py_file in glob.glob(os.path.join(root_dir, "*.py")):
+            with open(py_file, "r", encoding="utf-8", errors="ignore") as f:
+                content = f.read()
+                # Check for thread terminate calls like .server_thread.terminate() or th.terminate()
+                self.assertNotIn(".server_thread.terminate()", content)
+                self.assertNotIn("th.terminate()", content)
 
 
 if __name__ == "__main__":

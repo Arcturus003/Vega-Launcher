@@ -1,0 +1,187 @@
+import unittest
+import os
+from vanilla_thread import DownloadVanillaThread
+from unittest.mock import MagicMock, patch
+from main import VegaLauncher
+from launch_pipeline import GameLaunchPipeline, LaunchSession
+from playtime_tracker import PlaytimeTrackerThread
+from PySide6.QtWidgets import QApplication
+
+app = QApplication.instance()
+if not app:
+    app = QApplication([])
+
+
+class TestLaunchFlow(unittest.TestCase):
+    def test_vanilla_thread_cancellation(self):
+        thread = DownloadVanillaThread("1.20.1", "dummy_mc_dir")
+        self.assertFalse(thread._is_cancelled)
+        
+        thread.cancel()
+        self.assertTrue(thread._is_cancelled)
+        
+        results = []
+        thread.task_finished.connect(lambda ok, msg: results.append((ok, msg)))
+        thread.run()
+        self.assertEqual(len(results), 1)
+        self.assertFalse(results[0][0])
+
+    def test_launch_options_dynamic_launcher_version(self):
+        """Verify launch_pipeline sets launcherVersion to current release."""
+        import main
+        from launch_pipeline import GameLaunchPipeline
+
+        pipeline = GameLaunchPipeline()
+        opts = pipeline.build_launch_options(
+            auth_session={"name": "Player"},
+            game_directory="/fake/path",
+        )
+        self.assertEqual(opts.get("launcherVersion"), getattr(main, "__version__", "2.0.5"))
+
+
+
+class TestDungeonsDownload(unittest.TestCase):
+    def tearDown(self):
+        app.processEvents()
+
+    def test_dungeons_handle_download_validation(self):
+        launcher = MagicMock(spec=VegaLauncher)
+        launcher.settings = {"language": "en"}
+
+        # 1a. Invalid extension (.exe)
+        download_bad = MagicMock()
+        download_bad.suggestedFileName.return_value = "trojan.exe"
+        with patch("main.os.path.exists", return_value=True), patch("main.QMessageBox.warning") as mock_warn:
+            VegaLauncher.handle_dungeons_download(launcher, download_bad)
+            download_bad.cancel.assert_called_once()
+            download_bad.accept.assert_not_called()
+            mock_warn.assert_called_once()
+
+        # 1b. None / empty filename
+        download_none = MagicMock()
+        download_none.suggestedFileName.return_value = None
+        with patch("main.os.path.exists", return_value=True), patch("main.QMessageBox.warning"):
+            VegaLauncher.handle_dungeons_download(launcher, download_none)
+            download_none.cancel.assert_called_once()
+            download_none.accept.assert_not_called()
+
+        # 1c. Allowed uppercase .PAK
+        download_pak = MagicMock()
+        download_pak.suggestedFileName.return_value = "cool_skin.PAK"
+        with patch("main.os.path.exists", return_value=True), \
+             patch("main.CustomProgressOverlay"), \
+             patch("main.os.makedirs"):
+            VegaLauncher.handle_dungeons_download(launcher, download_pak)
+            download_pak.accept.assert_called_once()
+            download_pak.cancel.assert_not_called()
+
+        # 1d. Allowed uppercase .ZIP
+        download_zip = MagicMock()
+        download_zip.suggestedFileName.return_value = "mod_pack.ZIP"
+        with patch("main.os.path.exists", return_value=True), \
+             patch("main.CustomProgressOverlay"), \
+             patch("main.os.makedirs"):
+            VegaLauncher.handle_dungeons_download(launcher, download_zip)
+            download_zip.accept.assert_called_once()
+            download_zip.cancel.assert_not_called()
+
+
+
+class TestGameLaunchPipeline(unittest.TestCase):
+    def setUp(self):
+        self.mock_backend = MagicMock()
+        self.mock_backend.get_minecraft_command.return_value = ["java", "-jar", "minecraft.jar"]
+        self.pipeline = GameLaunchPipeline(mc_dir="dummy/.minecraft", backend=self.mock_backend)
+
+    def test_build_jvm_arguments(self):
+        args = self.pipeline.build_jvm_arguments(ram_mb=8192, extra_args="-XX:+UseG1GC -Dtest=true")
+        self.assertIn("-Xmx8192m", args)
+        self.assertIn("-Xms512m", args)
+        self.assertIn("-XX:+UseG1GC", args)
+        self.assertIn("-Dtest=true", args)
+
+    def test_build_launch_options(self):
+        auth = {"name": "Alex", "id": "uuid-123", "access_token": "token-xyz"}
+        opts = self.pipeline.build_launch_options(
+            auth_session=auth,
+            game_directory="C:/games/profile1",
+            ram_mb=4096,
+        )
+        self.assertEqual(opts["username"], "Alex")
+        self.assertEqual(opts["uuid"], "uuid-123")
+        self.assertEqual(opts["token"], "token-xyz")
+        self.assertEqual(opts["gameDirectory"], "C:/games/profile1")
+        self.assertIn("-Xmx4096m", opts["jvmArguments"])
+
+    def test_loader_detection(self):
+        self.assertTrue(self.pipeline.is_loader_version("fabric-loader-0.15.7-1.20.4"))
+        self.assertTrue(self.pipeline.is_loader_version("forge-47.2.0"))
+        self.assertTrue(self.pipeline.is_loader_version("neoforge-20.4.167"))
+        self.assertFalse(self.pipeline.is_loader_version("1.20.4"))
+
+        self.assertEqual(self.pipeline.detect_loader_type("fabric-loader-0.15.7-1.20.4"), "fabric")
+        self.assertEqual(self.pipeline.detect_loader_type("forge-47.2.0"), "forge")
+        self.assertEqual(self.pipeline.detect_loader_type("neoforge-20.4.167"), "neoforge")
+        self.assertEqual(self.pipeline.detect_loader_type("quilt-loader-0.20.0"), "quilt")
+        self.assertEqual(self.pipeline.detect_loader_type("1.20.4"), "vanilla")
+
+    @patch("runtime_provisioner.DEFAULT_PROVISIONER.ensure_java_runtime", return_value="C:/java/bin/java.exe")
+    @patch("subprocess.Popen")
+    @patch("os.makedirs")
+    def test_launch_execution(self, mock_makedirs, mock_popen, mock_ensure_java):
+        mock_proc = MagicMock()
+        mock_proc.pid = 9999
+        mock_popen.return_value = mock_proc
+
+        pdata = {"version": "1.20.4", "path": "C:/dummy_profile", "ram": 4096}
+        session = self.pipeline.launch(
+            profile_id="p_test",
+            profile_data=pdata,
+            auth_session={"name": "Steve", "id": "123"},
+            settings={"default_ram": 2048},
+        )
+        self.assertIsInstance(session, LaunchSession)
+        self.assertEqual(session.pid, "9999")
+        self.assertEqual(session.version, "1.20.4")
+        self.assertEqual(session.profile_id, "p_test")
+        self.mock_backend.get_minecraft_command.assert_called_once()
+        mock_popen.assert_called_once()
+
+
+
+class TestPlaytimeTrackerSafety(unittest.TestCase):
+    def test_instant_crash_process(self):
+        mock_proc = MagicMock()
+        mock_proc.poll.return_value = 1  # already dead
+        tracker = PlaytimeTrackerThread(mock_proc, "profile_1")
+
+        result = []
+        tracker.tracking_finished.connect(lambda pid, elapsed: result.append((pid, elapsed)))
+        tracker.run()
+
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0][0], "profile_1")
+        self.assertGreaterEqual(result[0][1], 0)
+
+    def test_exception_during_poll(self):
+        mock_proc = MagicMock()
+        mock_proc.poll.side_effect = OSError("Handle closed")
+        tracker = PlaytimeTrackerThread(mock_proc, "profile_1")
+
+        result = []
+        tracker.tracking_finished.connect(lambda pid, elapsed: result.append((pid, elapsed)))
+        tracker.run()
+
+        self.assertEqual(len(result), 1)
+        self.assertGreaterEqual(result[0][1], 0)
+
+
+
+class TestDungeonsModsResolver(unittest.TestCase):
+    def test_resolve_dungeons_mods_dir_no_throw(self):
+        from main import VegaLauncher
+        # Must execute cleanly on any Windows system without crashing
+        res = VegaLauncher.resolve_dungeons_mods_dir()
+        if res is not None:
+            self.assertTrue(os.path.isabs(res))
+            self.assertTrue(res.endswith("~mods"))
