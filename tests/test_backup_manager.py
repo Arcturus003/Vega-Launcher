@@ -9,7 +9,7 @@ from backup_manager import (
     CloudUploadResult,
     GoogleDriveBackupAdapter,
 )
-from ui_components import WorldBackupThread
+from installed_mods import WorldBackupThread
 from PySide6.QtWidgets import QApplication
 
 app = QApplication.instance()

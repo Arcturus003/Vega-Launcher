@@ -18,7 +18,7 @@ import tempfile
 from unittest.mock import MagicMock, patch
 import card_widget
 from card_widget import CardWidget, _ICON_CACHE, _PIXMAP_CACHE, _cache_icon, _PENDING_ICON_QUEUE, _IN_FLIGHT_REQUESTS
-from ui_components import InstalledModsPanel
+from installed_mods import InstalledModsPanel
 
 app = QApplication.instance() or QApplication([])
 
@@ -109,7 +109,7 @@ class TestInstalledModsPanel(unittest.TestCase):
     def test_installed_mods_search_filtering(self):
         """Verifies InstalledModsPanel search bar filters mod list in real-time."""
         from PySide6.QtWidgets import QApplication
-        from ui_components import InstalledModsPanel
+        from installed_mods import InstalledModsPanel
         app = QApplication.instance() or QApplication([])
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:

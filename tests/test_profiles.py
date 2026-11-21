@@ -5,7 +5,7 @@ from unittest.mock import patch
 from PySide6.QtWidgets import QWidget
 from main import AddProfileDialog
 import shutil
-from ui_components import InstalledModsPanel
+from installed_mods import InstalledModsPanel
 from ui_components import safe_open_path
 from PySide6.QtWidgets import QApplication
 

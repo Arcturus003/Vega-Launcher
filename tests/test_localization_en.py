@@ -14,7 +14,8 @@ from main import (
     EndermanInstallModal,
     CustomProgressOverlay,
 )
-from ui_components import ActionBar, NavBar, InstalledModsPanel
+from installed_mods import InstalledModsPanel
+from ui_components import ActionBar, NavBar
 from card_widget import CardWidget
 from engine_installer import EngineInstallDialog
 from server_downloader import ServerSoftwareDialog

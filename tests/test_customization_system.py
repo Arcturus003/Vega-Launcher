@@ -29,7 +29,8 @@ from sound_manager import (
 )
 from particle_overlay import ParticleOverlay
 from card_widget import CardWidget
-from ui_components import InstalledModsPanel, NavBar, ActionBar
+from installed_mods import InstalledModsPanel
+from ui_components import NavBar, ActionBar
 from server_widget import ServerWidget
 from PySide6.QtCore import QEvent
 from PySide6.QtGui import QShowEvent
@@ -465,7 +466,7 @@ class TestCustomizationSystem(unittest.TestCase):
     # ==================== ANTI-SLOP & UI MODERNIZATION TESTS ====================
 
     def test_mod_display_name_formatting(self):
-        from ui_components import _format_mod_display_name
+        from installed_mods import _format_mod_display_name
         test_cases = [
             ("AmbientSounds_FABRIC_v6.1.4_mc1.20.1.jar", "Ambient Sounds", "Fabric", "1.20.1"),
             ("sodium-fabric-0.5.11+mc1.20.1.jar", "Sodium", "Fabric", "1.20.1"),
@@ -485,7 +486,7 @@ class TestCustomizationSystem(unittest.TestCase):
                 self.assertIn(exp_mc, subtitle, f"MC version {exp_mc} not in {subtitle}")
 
     def test_mod_item_widget_clean_layout_and_toggle(self):
-        from ui_components import ModItemWidget
+        from installed_mods import ModItemWidget
         with tempfile.TemporaryDirectory() as tmp_dir:
             mod_file = os.path.join(tmp_dir, "sodium-fabric-0.5.11+mc1.20.1.jar")
             with open(mod_file, "w") as f:
