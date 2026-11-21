@@ -12,6 +12,7 @@ from runtime_provisioner import RuntimeProvisioner
 from sound_manager import SoundManager
 from auth_vault import AuthenticationVault
 import theme_manager
+from i18n import tx, is_en
 from prism_meta_provider import DEFAULT_META_PROVIDER, MetaFetchWorker
 from prism_instance_importer import PrismInstanceImporter, InstanceImportWorkerThread, PrismInstanceInfo
 
@@ -33,12 +34,8 @@ class EditProfileDialog(QDialog):
             current_banner = ""
         super().__init__(parent)
         self.delete_requested = False
-        lang = "tr"
-        if parent and hasattr(parent, "settings") and isinstance(parent.settings, dict):
-            lang = parent.settings.get("language", "tr")
-        self.is_en = (lang == "en")
-        en = self.is_en
-        self.setWindowTitle("Edit Profile" if en else "Profili Düzenle")
+        en = is_en()
+        self.setWindowTitle(tx("Edit Profile", "Profili Düzenle"))
         self.resize(520, 640)
         self.setMinimumWidth(480)
 
@@ -111,7 +108,7 @@ class EditProfileDialog(QDialog):
         layout.setContentsMargins(22, 18, 22, 18)
         layout.setSpacing(12)
 
-        title_lbl = QLabel("Edit Profile Settings" if en else "Profil Ayarlarını Düzenle")
+        title_lbl = QLabel(tx("Edit Profile Settings", "Profil Ayarlarını Düzenle"))
         title_lbl.setStyleSheet(f"font-size: 16px; font-weight: 800; color: {glow_color};")
         layout.addWidget(title_lbl)
 
@@ -127,12 +124,12 @@ class EditProfileDialog(QDialog):
         self.ram_input.setValue(current_ram)
         self.ram_input.setSuffix(" MB")
 
-        form_layout.addRow(("Profile Name:" if en else "Profil Adı:"), self.name_input)
-        form_layout.addRow(("RAM Amount:" if en else "RAM Miktarı:"), self.ram_input)
+        form_layout.addRow((tx("Profile Name:", "Profil Adı:")), self.name_input)
+        form_layout.addRow((tx("RAM Amount:", "RAM Miktarı:")), self.ram_input)
         layout.addLayout(form_layout)
 
         # --- ICON SELECTOR SECTION ---
-        icon_sec_lbl = QLabel("Profile Icon / Emoji:" if en else "Profil Simgesi / Emojisi:")
+        icon_sec_lbl = QLabel(tx("Profile Icon / Emoji:", "Profil Simgesi / Emojisi:"))
         icon_sec_lbl.setStyleSheet(f"font-size: 13px; font-weight: 700; color: {prim_light}; margin-top: 2px;")
         layout.addWidget(icon_sec_lbl)
 
@@ -164,10 +161,10 @@ class EditProfileDialog(QDialog):
 
         custom_vbox = QVBoxLayout()
         custom_vbox.setSpacing(4)
-        hint_lbl = QLabel("Özel emoji girin (veya listeden seçin):" if not en else "Type custom emoji (or choose below):")
+        hint_lbl = QLabel(tx("Type custom emoji (or choose below):", "Özel emoji girin (veya listeden seçin):"))
         hint_lbl.setStyleSheet("font-size: 11px; color: #94A3B8; font-weight: 500;")
         self.custom_icon_input = QLineEdit()
-        self.custom_icon_input.setPlaceholderText("Örn: 🎮, ⚔️, ⛏️" if not en else "E.g.: 🎮, ⚔️, ⛏️")
+        self.custom_icon_input.setPlaceholderText(tx("E.g.: 🎮, ⚔️, ⛏️", "Örn: 🎮, ⚔️, ⛏️"))
         self.custom_icon_input.setStyleSheet("font-family: 'Segoe UI Emoji', 'Apple Color Emoji', 'Noto Color Emoji', 'Segoe UI', sans-serif; font-size: 18px; padding: 2px 8px;")
         self.custom_icon_input.setText(self.current_icon or "🎮")
         self.custom_icon_input.textChanged.connect(self._on_custom_icon_changed)
@@ -195,7 +192,7 @@ class EditProfileDialog(QDialog):
         layout.addLayout(grid)
 
         # --- BANNER SELECTOR SECTION ---
-        banner_sec_lbl = QLabel("Profile Showcase Banner:" if en else "Profil Vitrin Bannerı:")
+        banner_sec_lbl = QLabel(tx("Profile Showcase Banner:", "Profil Vitrin Bannerı:"))
         banner_sec_lbl.setStyleSheet(f"font-size: 13px; font-weight: 700; color: {prim_light}; margin-top: 4px;")
         layout.addWidget(banner_sec_lbl)
 
@@ -212,7 +209,7 @@ class EditProfileDialog(QDialog):
         # Banner Presets
         banner_chips_lay = QHBoxLayout()
         banner_chips_lay.setSpacing(6)
-        presets_info = theme_manager.get_banner_preset_names("en" if en else "tr")
+        presets_info = theme_manager.get_banner_preset_names(tx("en", "tr"))
         for key, name in presets_info:
             b_btn = QPushButton(name)
             b_btn.setCursor(Qt.PointingHandCursor)
@@ -255,7 +252,7 @@ class EditProfileDialog(QDialog):
         # Custom Banner File Row
         custom_banner_row = QHBoxLayout()
         custom_banner_row.setSpacing(8)
-        self.btn_choose_banner = QPushButton("Choose Custom Image..." if en else "Özel Görsel Seç...")
+        self.btn_choose_banner = QPushButton(tx("Choose Custom Image...", "Özel Görsel Seç..."))
         self.btn_choose_banner.setCursor(Qt.PointingHandCursor)
         self.btn_choose_banner.setStyleSheet(f"""
 
@@ -288,7 +285,7 @@ class EditProfileDialog(QDialog):
         """)
         self.btn_choose_banner.clicked.connect(lambda checked=False: self._choose_custom_banner())
 
-        self.btn_clear_banner = QPushButton("Default" if en else "Varsayılan")
+        self.btn_clear_banner = QPushButton(tx("Default", "Varsayılan"))
         self.btn_clear_banner.setCursor(Qt.PointingHandCursor)
         self.btn_clear_banner.setStyleSheet("""
 
@@ -331,7 +328,7 @@ class EditProfileDialog(QDialog):
         btn_layout = QHBoxLayout()
         btn_layout.setSpacing(10)
 
-        del_btn = QPushButton("Delete Profile" if en else "Profili Sil")
+        del_btn = QPushButton(tx("Delete Profile", "Profili Sil"))
         del_btn.setCursor(Qt.PointingHandCursor)
         del_btn.setStyleSheet("""
 
@@ -369,7 +366,7 @@ class EditProfileDialog(QDialog):
 
         btn_layout.addStretch()
 
-        cancel_btn = QPushButton("Cancel" if en else "İptal")
+        cancel_btn = QPushButton(tx("Cancel", "İptal"))
         cancel_btn.setCursor(Qt.PointingHandCursor)
         cancel_btn.setStyleSheet("""
 
@@ -402,7 +399,7 @@ class EditProfileDialog(QDialog):
         """)
         cancel_btn.clicked.connect(self._on_cancel_clicked)
 
-        save_btn = QPushButton("Save" if en else "Kaydet")
+        save_btn = QPushButton(tx("Save", "Kaydet"))
         save_btn.setCursor(Qt.PointingHandCursor)
         save_btn.setStyleSheet(f"""
 
@@ -471,7 +468,7 @@ class EditProfileDialog(QDialog):
                 }}
 
             """)
-            self.banner_preview_lbl.setText("Default Theme Banner" if self.is_en else "Varsayılan Tema Vitrini")
+            self.banner_preview_lbl.setText(tx("Default Theme Banner", "Varsayılan Tema Vitrini"))
         elif banner in theme_manager.BANNER_PRESETS:
             preset = theme_manager.BANNER_PRESETS[banner]
             self.banner_preview.setStyleSheet(f"""
@@ -487,7 +484,7 @@ class EditProfileDialog(QDialog):
                 }}
 
             """)
-            self.banner_preview_lbl.setText(preset.get("name_en" if self.is_en else "name_tr", banner))
+            self.banner_preview_lbl.setText(preset.get(tx("name_en", "name_tr"), banner))
         elif os.path.exists(banner):
             fwd = banner.replace("\\", "/")
             self.banner_preview.setStyleSheet(f"""
@@ -523,7 +520,7 @@ class EditProfileDialog(QDialog):
     def _choose_custom_banner(self):
         file_path, _ = QFileDialog.getOpenFileName(
             self,
-            "Select Banner Image" if self.is_en else "Banner Görseli Seç",
+            tx("Select Banner Image", "Banner Görseli Seç"),
             "",
             "Images (*.png *.jpg *.jpeg *.webp)"
         )
@@ -614,10 +611,8 @@ class EditProfileDialog(QDialog):
     def _on_delete_clicked(self, en):
         reply = QMessageBox.question(
             self,
-            "Confirm Delete" if en else "Silme Onayı",
-            f"'{self.name_input.text().strip()}' profilini tamamen silmek istediğinize emin misiniz?\n(Tüm modlar ve ayarlar silinecektir)"
-            if not en else
-            f"Are you sure you want to permanently delete profile '{self.name_input.text().strip()}'?\n(All mods and settings will be removed)",
+            tx("Confirm Delete", "Silme Onayı"),
+            tx(f"Are you sure you want to permanently delete profile '{self.name_input.text().strip()}'?\n(All mods and settings will be removed)", f"'{self.name_input.text().strip()}' profilini tamamen silmek istediğinize emin misiniz?\n(Tüm modlar ve ayarlar silinecektir)"),
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.No
         )
@@ -635,9 +630,8 @@ class AddProfileDialog(QDialog):
         if parent and hasattr(parent, "settings") and isinstance(parent.settings, dict):
             lang = parent.settings.get("language", "tr")
         self.lang = lang
-        en = (lang == "en")
 
-        self.setWindowTitle("Add New Profile" if en else "Yeni Profil Ekle")
+        self.setWindowTitle(tx("Add New Profile", "Yeni Profil Ekle"))
         self.resize(480, 420)
         if parent:
             self.setStyleSheet(parent.styleSheet())
@@ -653,14 +647,14 @@ class AddProfileDialog(QDialog):
 
         form_layout = QFormLayout()
         self.name_input = QLineEdit()
-        self.name_input.setPlaceholderText("e.g.: Zombie Adventure" if en else "Örn: Zombi Macerası")
+        self.name_input.setPlaceholderText(tx("e.g.: Zombie Adventure", "Örn: Zombi Macerası"))
 
         self.version_input = QComboBox()
         self.engine_combo = QComboBox()
 
         filter_layout = QHBoxLayout()
-        self.check_snapshots = QCheckBox("Snapshots" if en else "Snapshot'lar")
-        self.check_old_versions = QCheckBox("Beta / Alpha" if en else "Eski (Beta/Alpha)")
+        self.check_snapshots = QCheckBox(tx("Snapshots", "Snapshot'lar"))
+        self.check_old_versions = QCheckBox(tx("Beta / Alpha", "Eski (Beta/Alpha)"))
         filter_layout.addWidget(self.check_snapshots)
         filter_layout.addWidget(self.check_old_versions)
         filter_layout.addStretch()
@@ -676,15 +670,15 @@ class AddProfileDialog(QDialog):
         self.ram_input.setValue(def_ram)
         self.ram_input.setSuffix(" MB")
 
-        form_layout.addRow("Profile Name:" if en else "Profil Adı:", self.name_input)
-        form_layout.addRow("Version:" if en else "Sürüm:", self.version_input)
-        form_layout.addRow("" if en else "", filter_layout)
-        form_layout.addRow("Game Engine:" if en else "Oyun Motoru:", self.engine_combo)
+        form_layout.addRow(tx("Profile Name:", "Profil Adı:"), self.name_input)
+        form_layout.addRow(tx("Version:", "Sürüm:"), self.version_input)
+        form_layout.addRow(tx("", ""), filter_layout)
+        form_layout.addRow(tx("Game Engine:", "Oyun Motoru:"), self.engine_combo)
         form_layout.addRow("RAM (MB):", self.ram_input)
 
         manual_layout.addLayout(form_layout)
         manual_layout.addStretch()
-        self.tabs.addTab(manual_widget, "Manual Create" if en else "Manuel Oluştur")
+        self.tabs.addTab(manual_widget, tx("Manual Create", "Manuel Oluştur"))
 
         # Tab 2: Prism / MultiMC Import
         import_widget = QWidget()
@@ -692,8 +686,7 @@ class AddProfileDialog(QDialog):
         import_layout.setContentsMargins(8, 8, 8, 8)
 
         import_desc = QLabel(
-            "Detected Prism Launcher / MultiMC instances:" if en 
-            else "Tespit edilen Prism Launcher / MultiMC profilleri:"
+            tx("Detected Prism Launcher / MultiMC instances:", "Tespit edilen Prism Launcher / MultiMC profilleri:")
         )
         import_desc.setStyleSheet("color: #AAAAAA; font-size: 12px; margin-bottom: 2px;")
         import_layout.addWidget(import_desc)
@@ -759,8 +752,8 @@ class AddProfileDialog(QDialog):
         import_layout.addWidget(self.import_progress)
 
         import_action_layout = QHBoxLayout()
-        self.btn_refresh_instances = QPushButton("Refresh" if en else "Yenile")
-        self.btn_do_import = QPushButton("Import Selected" if en else "Seçileni İçe Aktar")
+        self.btn_refresh_instances = QPushButton(tx("Refresh", "Yenile"))
+        self.btn_do_import = QPushButton(tx("Import Selected", "Seçileni İçe Aktar"))
         self.btn_do_import.setStyleSheet("background-color: #6E44FF; color: white; font-weight: bold; padding: 6px 14px;")
         self.btn_do_import.setEnabled(False)
         import_action_layout.addWidget(self.btn_refresh_instances)
@@ -768,12 +761,12 @@ class AddProfileDialog(QDialog):
         import_action_layout.addWidget(self.btn_do_import)
         import_layout.addLayout(import_action_layout)
 
-        self.tabs.addTab(import_widget, "Import from Prism / MultiMC" if en else "Prism / MultiMC'den İçe Aktar")
+        self.tabs.addTab(import_widget, tx("Import from Prism / MultiMC", "Prism / MultiMC'den İçe Aktar"))
 
         # Dialog bottom buttons
         button_layout = QHBoxLayout()
-        self.save_btn = QPushButton("Save" if en else "Kaydet")
-        self.cancel_btn = QPushButton("Cancel" if en else "İptal")
+        self.save_btn = QPushButton(tx("Save", "Kaydet"))
+        self.cancel_btn = QPushButton(tx("Cancel", "İptal"))
         self.cancel_btn.setStyleSheet("background-color: #B22222; border-color: #8B0000;")
         button_layout.addWidget(self.save_btn)
         button_layout.addWidget(self.cancel_btn)
@@ -808,14 +801,13 @@ class AddProfileDialog(QDialog):
 
     def populate_instances(self):
         self.instance_list.clear()
-        en = (self.lang == "en")
         try:
             instances = PrismInstanceImporter.discover_instances()
         except Exception:
             instances = []
 
         if not instances:
-            empty_item = QListWidgetItem("No Prism / MultiMC instances found." if en else "Prism veya MultiMC profili bulunamadı.")
+            empty_item = QListWidgetItem(tx("No Prism / MultiMC instances found.", "Prism veya MultiMC profili bulunamadı."))
             empty_item.setFlags(Qt.NoItemFlags)
             empty_item.setForeground(QColor("#888888"))
             self.instance_list.addItem(empty_item)
@@ -824,8 +816,8 @@ class AddProfileDialog(QDialog):
 
         for inst in instances:
             item = QListWidgetItem()
-            mods_str = f"{inst.mod_count} mods" if en else f"{inst.mod_count} mod"
-            worlds_str = f"{inst.world_count} worlds" if en else f"{inst.world_count} dünya"
+            mods_str = tx(f"{inst.mod_count} mods", f"{inst.mod_count} mod")
+            worlds_str = tx(f"{inst.world_count} worlds", f"{inst.world_count} dünya")
             loader_cap = inst.loader.capitalize() if inst.loader else "Vanilla"
             item.setText(f"📦 {inst.name}\n   {inst.version} • {loader_cap} • {mods_str} • {worlds_str} • {inst.ram} MB")
             item.setData(Qt.UserRole, inst)
@@ -860,8 +852,7 @@ class AddProfileDialog(QDialog):
         self.import_progress.setValue(0)
         self.import_progress.setVisible(True)
         self.import_status_lbl.setVisible(True)
-        en = (self.lang == "en")
-        self.import_status_lbl.setText("Starting import..." if en else "İçe aktarma başlatılıyor...")
+        self.import_status_lbl.setText(tx("Starting import...", "İçe aktarma başlatılıyor..."))
 
         self._import_worker = InstanceImportWorkerThread(info, target_dir, parent=self)
         self._import_worker.progress.connect(self._on_import_progress)
@@ -874,7 +865,6 @@ class AddProfileDialog(QDialog):
         self.import_status_lbl.setText(msg)
 
     def _on_import_finished(self, success: bool, profile_dict: object, err_msg: str):
-        en = (self.lang == "en")
         if success and isinstance(profile_dict, dict):
             self.imported_data = profile_dict
             self._cleanup_workers()
@@ -886,9 +876,9 @@ class AddProfileDialog(QDialog):
         else:
             self.btn_do_import.setEnabled(True)
             self.btn_refresh_instances.setEnabled(True)
-            self.import_status_lbl.setText(f"Error: {err_msg}" if en else f"Hata: {err_msg}")
+            self.import_status_lbl.setText(tx(f"Error: {err_msg}", f"Hata: {err_msg}"))
             self.import_status_lbl.setStyleSheet("color: #FF5252; font-size: 11px;")
-            QMessageBox.warning(self, "Import Error" if en else "İçe Aktarma Hatası", err_msg)
+            QMessageBox.warning(self, tx("Import Error", "İçe Aktarma Hatası"), err_msg)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -1084,7 +1074,7 @@ class ProfileWidget(QWidget):
         meta_layout.addWidget(sep)
         meta_layout.addWidget(r_badge)
 
-        self.update_btn = QPushButton("Update" if lang == "en" else "Güncelle")
+        self.update_btn = QPushButton(tx("Update", "Güncelle", lang))
         self.update_btn.setStyleSheet("background: #D97706; color: white; font-weight: 700; border-radius: 6px; padding: 2px 8px; font-size: 11px;")
         self.update_btn.setVisible(False)
         self.update_btn.setCursor(Qt.PointingHandCursor)
@@ -1147,7 +1137,7 @@ class ProfileWidget(QWidget):
     def set_language(self, lang="tr"):
         self.lang = lang
         if hasattr(self, "update_btn"):
-            self.update_btn.setText("Update" if lang == "en" else "Güncelle")
+            self.update_btn.setText(tx("Update", "Güncelle", lang))
 
     def sizeHint(self):
         from PySide6.QtCore import QSize
@@ -1170,7 +1160,6 @@ class VegaInstallModal(QDialog):
             self.lang = parent.settings.get("language", "tr")
         elif parent and hasattr(parent, "lang"):
             self.lang = parent.lang
-        en = self.lang == "en"
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -1212,7 +1201,7 @@ class VegaInstallModal(QDialog):
 
         title_col = QVBoxLayout()
         title_col.setSpacing(2)
-        title_lbl = QLabel("Vega Modpack Installer" if en else "Vega Modpack Yükleyici")
+        title_lbl = QLabel(tx("Vega Modpack Installer", "Vega Modpack Yükleyici"))
         title_lbl.setStyleSheet("font-size: 16px; font-weight: 800; color: #F8FAFC; background: transparent; border: none;")
         title_col.addWidget(title_lbl)
 
@@ -1221,13 +1210,13 @@ class VegaInstallModal(QDialog):
         title_col.addWidget(self.pack_lbl)
         header.addLayout(title_col, 1)
 
-        self.counter_lbl = QLabel("Preparing..." if en else "Hazırlanıyor...")
+        self.counter_lbl = QLabel(tx("Preparing...", "Hazırlanıyor..."))
         self.counter_lbl.setStyleSheet(f"font-size: 12px; font-weight: 700; color: {glow}; background: rgba({r}, {g}, {b}, 0.15); border: 1px solid rgba({r}, {g}, {b}, 0.3); border-radius: 6px; padding: 3px 10px;")
         header.addWidget(self.counter_lbl)
         c_layout.addLayout(header)
 
         # Status text
-        self.status_lbl = QLabel("Inspecting modpack archive..." if en else "Modpack arşivi inceleniyor...")
+        self.status_lbl = QLabel(tx("Inspecting modpack archive...", "Modpack arşivi inceleniyor..."))
         self.status_lbl.setStyleSheet("font-size: 12px; color: #94A3B8; background: transparent; border: none;")
         self.status_lbl.setWordWrap(True)
         c_layout.addWidget(self.status_lbl)
@@ -1265,7 +1254,7 @@ class VegaInstallModal(QDialog):
         # Footer (Cancel button)
         footer = QHBoxLayout()
         footer.addStretch()
-        self.cancel_btn = QPushButton("Cancel" if en else "İptal Et")
+        self.cancel_btn = QPushButton(tx("Cancel", "İptal Et"))
         self.cancel_btn.setCursor(Qt.PointingHandCursor)
         self.cancel_btn.setStyleSheet("""
 
@@ -1311,30 +1300,28 @@ class VegaInstallModal(QDialog):
     def on_cancel(self):
         if not self._is_cancelled:
             self._is_cancelled = True
-            en = getattr(self, "lang", "tr") == "en"
             try:
                 from sound_manager import SoundManager
                 SoundManager.get_instance().play_click()
             except Exception:
                 pass
             self.cancel_btn.setEnabled(False)
-            self.cancel_btn.setText("Cancelling..." if en else "İptal Ediliyor...")
-            self.status_lbl.setText("Cancelling operation, please wait..." if en else "İşlem iptal ediliyor, lütfen bekleyin...")
+            self.cancel_btn.setText(tx("Cancelling...", "İptal Ediliyor..."))
+            self.status_lbl.setText(tx("Cancelling operation, please wait...", "İşlem iptal ediliyor, lütfen bekleyin..."))
             self.canceled.emit()
 
     def set_status(self, text):
         self.status_lbl.setText(text)
 
     def set_progress(self, current, total):
-        en = getattr(self, "lang", "tr") == "en"
         if total <= 0:
             self.progress_bar.setRange(0, 0)
-            self.counter_lbl.setText("Preparing..." if en else "Hazırlanıyor...")
+            self.counter_lbl.setText(tx("Preparing...", "Hazırlanıyor..."))
         else:
             self.progress_bar.setRange(0, total)
             self.progress_bar.setValue(current)
             pct = int((current / total) * 100) if total > 0 else 0
-            self.counter_lbl.setText(f"{current} / {total} Mods ({pct}%)" if en else f"{current} / {total} Mod (%{pct})")
+            self.counter_lbl.setText(tx(f"{current} / {total} Mods ({pct}%)", f"{current} / {total} Mod (%{pct})"))
 
 
 EndermanInstallModal = VegaInstallModal
@@ -1352,7 +1339,6 @@ class CustomProgressOverlay(QDialog):
             self.lang = parent.settings.get("language", "tr")
         elif parent and hasattr(parent, "lang"):
             self.lang = parent.lang
-        en = self.lang == "en"
 
         theme_key = "electric_amethyst"
         if parent and hasattr(parent, "settings") and isinstance(parent.settings, dict):
@@ -1385,12 +1371,12 @@ class CustomProgressOverlay(QDialog):
         clayout = QVBoxLayout(container)
         clayout.setContentsMargins(20, 20, 20, 20)
 
-        self.title_lbl = QLabel("Installing Mod..." if en else "Mod Kuruluyor...")
+        self.title_lbl = QLabel(tx("Installing Mod...", "Mod Kuruluyor..."))
         self.title_lbl.setStyleSheet(f"color: {glow}; font-size: 22px; font-weight: bold; border: none; background: transparent;")
         self.title_lbl.setAlignment(Qt.AlignCenter)
         clayout.addWidget(self.title_lbl)
 
-        self.desc_lbl = QLabel(f"Downloading {filename}..." if en else f"{filename} indiriliyor...")
+        self.desc_lbl = QLabel(tx(f"Downloading {filename}...", f"{filename} indiriliyor..."))
         self.desc_lbl.setStyleSheet("color: #DDDDDD; font-size: 14px; border: none; background: transparent;")
         self.desc_lbl.setAlignment(Qt.AlignCenter)
         clayout.addWidget(self.desc_lbl)

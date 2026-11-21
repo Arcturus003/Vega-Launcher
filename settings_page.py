@@ -8,6 +8,7 @@ from PySide6.QtCore import Qt
 from auth_window import MicrosoftLoginDialog
 from ui_components import safe_open_path
 import theme_manager
+from i18n import tx
 from version_info import __version__, __author__
 
 
@@ -493,7 +494,7 @@ class SettingsPageMixin:
 
         part_opacity_row = QHBoxLayout()
         part_opacity_row.setSpacing(8)
-        self.lbl_particle_opacity = QLabel("Saydamlık Düzeyi:" if curr_lang == "tr" else "Opacity Level:")
+        self.lbl_particle_opacity = QLabel(tx("Opacity Level:", "Saydamlık Düzeyi:"))
         t_data_initial = theme_manager.get_theme(cur_t)
         initial_glow = t_data_initial.get("glow", "#C084FC")
 
@@ -606,8 +607,6 @@ class SettingsPageMixin:
     def _refresh_temurin_ui(self):
         if not hasattr(self, "_temurin_rows"):
             return
-        lang = (getattr(self, "settings", {}) or {}).get("language", "tr")
-        en = (lang == "en")
         try:
             from java_provisioner import DEFAULT_JAVA_PROVISIONER
             statuses = DEFAULT_JAVA_PROVISIONER.get_all_statuses(self.mc_dir)
@@ -626,42 +625,41 @@ class SettingsPageMixin:
                 if installed:
                     if is_portable:
                         lbl_status.setText(
-                            f"<span style='color: #4ADE80; font-weight: bold;'>✓ {'Installed' if en else 'Kurulu'}</span> <span style='color: #94A3B8;'>({ver_str})</span>"
+                            f"<span style='color: #4ADE80; font-weight: bold;'>✓ {tx('Installed', 'Kurulu')}</span> <span style='color: #94A3B8;'>({ver_str})</span>"
                         )
-                        btn.setText("Reinstall" if en else "Yeniden Kur")
+                        btn.setText(tx("Reinstall", "Yeniden Kur"))
                     else:
                         lbl_status.setText(
-                            f"<span style='color: #38BDF8; font-weight: bold;'>✓ {'System' if en else 'Sistem'}</span> <span style='color: #94A3B8;'>({ver_str})</span>"
+                            f"<span style='color: #38BDF8; font-weight: bold;'>✓ {tx('System', 'Sistem')}</span> <span style='color: #94A3B8;'>({ver_str})</span>"
                         )
-                        btn.setText("Install Local" if en else "Dahili Kur")
+                        btn.setText(tx("Install Local", "Dahili Kur"))
                 else:
                     lbl_status.setText(
-                        f"<span style='color: #F87171; font-weight: bold;'>✗ {'Not Found' if en else 'Yüklü Değil'}</span>"
+                        f"<span style='color: #F87171; font-weight: bold;'>✗ {tx('Not Found', 'Yüklü Değil')}</span>"
                     )
-                    btn.setText("Download" if en else "İndir")
+                    btn.setText(tx("Download", "İndir"))
         except Exception:
             pass
 
     def _install_temurin_manual(self, major: int):
-        en = (getattr(self, "settings", {}) or {}).get("language", "tr") == "en"
         from java_provisioner import JavaDownloadThread
         self.java_manual_thread = JavaDownloadThread(
             target_major=major,
             mc_dir=self.mc_dir,
-            lang="en" if en else "tr",
+            lang=tx("en", "tr"),
             parent=self,
         )
         self._active_threads = [t for t in self._active_threads if t.isRunning()]
         self._active_threads.append(self.java_manual_thread)
 
         progress_dlg = QProgressDialog(
-            f"Downloading Eclipse Temurin Java {major}..." if en else f"Adoptium Temurin Java {major} indiriliyor...",
-            "Cancel" if en else "İptal",
+            tx(f"Downloading Eclipse Temurin Java {major}...", f"Adoptium Temurin Java {major} indiriliyor..."),
+            tx("Cancel", "İptal"),
             0,
             100,
             self,
         )
-        progress_dlg.setWindowTitle("Adoptium Java Provisioner" if en else "Dahili Java Kurulumu")
+        progress_dlg.setWindowTitle(tx("Adoptium Java Provisioner", "Dahili Java Kurulumu"))
         progress_dlg.setWindowModality(Qt.WindowModal)
 
         self.java_manual_thread.progress_status.connect(progress_dlg.setLabelText)
@@ -677,31 +675,27 @@ class SettingsPageMixin:
             progress_dlg.close()
             self._refresh_temurin_ui()
             if getattr(self.java_manual_thread, "_is_cancelled", False):
-                self.statusBar().showMessage("Download cancelled." if en else "İndirme iptal edildi.", 3000)
+                self.statusBar().showMessage(tx("Download cancelled.", "İndirme iptal edildi."), 3000)
                 return
             if success:
                 if hasattr(self, "sound_mgr") and self.sound_mgr:
                     self.sound_mgr.play_levelup()
                 self.statusBar().showMessage(
-                    f"Java {major} installed to {path_or_err}" if en else f"Java {major} başarıyla kuruldu: {path_or_err}",
+                    tx(f"Java {major} installed to {path_or_err}", f"Java {major} başarıyla kuruldu: {path_or_err}"),
                     4000
                 )
                 QMessageBox.information(
                     self,
-                    "Java Provisioned" if en else "Java Kurulumu Tamamlandı",
-                    f"Adoptium Eclipse Temurin Java {major} has been successfully installed and verified!\nPath: {path_or_err}"
-                    if en else
-                    f"Adoptium Eclipse Temurin Java {major} başarıyla indirildi ve kuruldu!\nDosya: {path_or_err}",
+                    tx("Java Provisioned", "Java Kurulumu Tamamlandı"),
+                    tx(f"Adoptium Eclipse Temurin Java {major} has been successfully installed and verified!\nPath: {path_or_err}", f"Adoptium Eclipse Temurin Java {major} başarıyla indirildi ve kuruldu!\nDosya: {path_or_err}"),
                 )
             else:
                 if hasattr(self, "sound_mgr") and self.sound_mgr:
                     self.sound_mgr.play_error()
                 QMessageBox.critical(
                     self,
-                    "Java Download Error" if en else "Java İndirme Hatası",
-                    f"Failed to install Java {major}:\n{path_or_err}"
-                    if en else
-                    f"Java {major} indirilirken hata oluştu:\n{path_or_err}",
+                    tx("Java Download Error", "Java İndirme Hatası"),
+                    tx(f"Failed to install Java {major}:\n{path_or_err}", f"Java {major} indirilirken hata oluştu:\n{path_or_err}"),
                 )
 
         self.java_manual_thread.download_finished.connect(_on_manual_done)
@@ -720,10 +714,10 @@ class SettingsPageMixin:
         if acc_name:
             type_label = " (Offline)" if (lang == "en" and acc_type == "offline") else (" (Çevrimdışı)" if acc_type == "offline" else " (Microsoft)")
             color = "#38BDF8" if acc_type == "offline" else "#34D399"
-            self.lbl_acc_status.setText(f"{'Active Account' if lang == 'en' else 'Aktif Hesap'}: {acc_name}{type_label}")
+            self.lbl_acc_status.setText(f"{tx('Active Account', 'Aktif Hesap')}: {acc_name}{type_label}")
             self.lbl_acc_status.setStyleSheet(f"font-size: 13px; font-weight: 700; color: {color}; background: transparent;")
         else:
-            self.lbl_acc_status.setText("Not Logged In" if lang == "en" else "Giriş Yapılmadı")
+            self.lbl_acc_status.setText(tx("Not Logged In", "Giriş Yapılmadı"))
             self.lbl_acc_status.setStyleSheet("font-size: 13px; font-weight: 600; color: #94A3B8; background: transparent;")
     def _on_theme_changed(self):
         if not hasattr(self, "combo_theme"):
@@ -821,7 +815,6 @@ class SettingsPageMixin:
             self.apply_language(new_lang)
 
     def _apply_ram_to_all_profiles(self):
-        en = (getattr(self, "settings", {}) or {}).get("language", "tr") == "en"
         ram_val = self.spin_default_ram.value()
         for pdata in self.profiles.values():
             pdata["ram"] = ram_val
@@ -830,18 +823,15 @@ class SettingsPageMixin:
         self.on_profile_selected(force=True)
         QMessageBox.information(
             self,
-            "Info" if en else "Bilgi",
-            f"RAM allocation for all profiles updated to {ram_val} MB."
-            if en else
-            f"Tüm profillerin RAM değeri {ram_val} MB olarak güncellendi."
+            tx("Info", "Bilgi"),
+            tx(f"RAM allocation for all profiles updated to {ram_val} MB.", f"Tüm profillerin RAM değeri {ram_val} MB olarak güncellendi.")
         )
 
     def _browse_java_path(self):
         from PySide6.QtWidgets import QFileDialog
-        en = (getattr(self, "settings", {}) or {}).get("language", "tr") == "en"
         file_path, _ = QFileDialog.getOpenFileName(
             self,
-            "Select Java (javaw.exe / java.exe)" if en else "Java Seç (javaw.exe / java.exe)",
+            tx("Select Java (javaw.exe / java.exe)", "Java Seç (javaw.exe / java.exe)"),
             "",
             "Executable (*.exe);;All Files (*)"
         )
@@ -856,22 +846,20 @@ class SettingsPageMixin:
             self._refresh_account_status_label()
 
     def _settings_logout_microsoft(self):
-        en = (getattr(self, "settings", {}) or {}).get("language", "tr") == "en"
         self.ms_login = {}
         self.save_config()
         self._refresh_account_status_label()
         QMessageBox.information(
             self,
-            "Info" if en else "Bilgi",
-            "Signed out of Microsoft account." if en else "Microsoft oturumu kapatıldı."
+            tx("Info", "Bilgi"),
+            tx("Signed out of Microsoft account.", "Microsoft oturumu kapatıldı.")
         )
 
     def _choose_custom_bg(self):
         from PySide6.QtWidgets import QFileDialog
-        en = (getattr(self, "settings", {}) or {}).get("language", "tr") == "en"
         file_path, _ = QFileDialog.getOpenFileName(
             self,
-            "Select Background Image" if en else "Arka Plan Görseli Seç",
+            tx("Select Background Image", "Arka Plan Görseli Seç"),
             "",
             "Images (*.png *.jpg *.jpeg *.webp *.bmp)"
         )
@@ -886,7 +874,6 @@ class SettingsPageMixin:
         self.apply_background()
 
     def _clear_launcher_cache(self):
-        en = (getattr(self, "settings", {}) or {}).get("language", "tr") == "en"
         if hasattr(self, "sound_mgr") and self.sound_mgr:
             self.sound_mgr.play_fizz()
         removed = 0
@@ -904,10 +891,8 @@ class SettingsPageMixin:
                             pass
         QMessageBox.information(
             self,
-            "Cleared" if en else "Temizlendi",
-            f"Cleared {removed} old log/crash report file(s)."
-            if en else
-            f"{removed} adet eski log/çökme raporu temizlendi."
+            tx("Cleared", "Temizlendi"),
+            tx(f"Cleared {removed} old log/crash report file(s).", f"{removed} adet eski log/çökme raporu temizlendi.")
         )
 
     def _manual_check_updates(self):
