@@ -10,6 +10,9 @@ CONVERTED_FILES = [
     "server_widget.py", "server_pages.py", "server_console.py", "server_lifecycle.py",
     "server_content.py", "installed_mods.py", "ui_components.py", "content_browser.py",
     "card_widget.py", "server_downloader.py", "engine_installer.py", "auth_window.py",
+    "crash_analyzer.py", "mod_manager.py", "runtime_provisioner.py", "app_updater.py",
+    "backup_manager.py", "prism_meta_provider.py", "java_provisioner.py", "vanilla_thread.py",
+    "theme_manager.py", "server_thread.py",
 ]
 
 

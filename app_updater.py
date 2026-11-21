@@ -15,6 +15,7 @@ import urllib.request
 
 from PySide6.QtCore import QObject, QThread, Signal, Qt
 from PySide6.QtWidgets import QMessageBox, QProgressDialog, QApplication
+from i18n import tx
 
 GITHUB_REPO = "Arcturus003/Vega-Launcher"
 LATEST_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
@@ -112,7 +113,6 @@ class UpdateDownloadThread(QThread):
 
     def run(self):
         import hashlib
-        en = self.lang == "en"
         temp_dir = tempfile.mkdtemp(prefix="vega_update_")
         dest = os.path.join(temp_dir, self.filename)
         part = dest + ".part"
@@ -124,7 +124,7 @@ class UpdateDownloadThread(QThread):
                 done = 0
                 while True:
                     if self._cancel:
-                        raise RuntimeError("Cancelled" if en else "Iptal edildi")
+                        raise RuntimeError(tx("Cancelled", "Iptal edildi", self.lang))
                     chunk = resp.read(64 * 1024)
                     if not chunk:
                         break
@@ -133,10 +133,10 @@ class UpdateDownloadThread(QThread):
                     done += len(chunk)
                     self.progress.emit(int(done * 100 / total) if total else -1)
             if total and done != total:
-                raise RuntimeError("Incomplete download" if en else "Indirme eksik kaldi")
+                raise RuntimeError(tx("Incomplete download", "Indirme eksik kaldi", self.lang))
             expected_hex = self.expected_digest.lower().removeprefix("sha256:")
             if not expected_hex or hasher.hexdigest() != expected_hex:
-                raise RuntimeError("Installer SHA-256 verification failed" if en else "Kurulum dosyası SHA-256 doğrulaması başarısız")
+                raise RuntimeError(tx("Installer SHA-256 verification failed", "Kurulum dosyası SHA-256 doğrulaması başarısız", self.lang))
             if os.path.exists(dest):
                 os.remove(dest)
             os.replace(part, dest)
@@ -196,17 +196,13 @@ class AppUpdater(QObject):
         if manual:
             t.no_update.connect(lambda: QMessageBox.information(
                 self.window,
-                "Up to Date" if self._lang() == "en" else "Güncel",
-                f"Vega Launcher is up to date! (Version: v{self.current_version})"
-                if self._lang() == "en" else
-                f"Vega Launcher güncel! (Sürüm: v{self.current_version})"
+                tx("Up to Date", "Güncel"),
+                tx(f"Vega Launcher is up to date! (Version: v{self.current_version})", f"Vega Launcher güncel! (Sürüm: v{self.current_version})")
             ))
             t.check_failed.connect(lambda err: QMessageBox.warning(
                 self.window,
-                "Update Check" if self._lang() == "en" else "Güncelleme Kontrolü",
-                f"Could not reach update server:\n{err}"
-                if self._lang() == "en" else
-                f"Güncelleme sunucusuna ulaşılamadı:\n{err}"
+                tx("Update Check", "Güncelleme Kontrolü"),
+                tx(f"Could not reach update server:\n{err}", f"Güncelleme sunucusuna ulaşılamadı:\n{err}")
             ))
         self._keep(t)
         t.start()
@@ -214,27 +210,22 @@ class AppUpdater(QObject):
 
     def _on_update_available(self, tag, url, name, size):
         lang = self._lang()
-        en = lang == "en"
         size_txt = f" ({size / 1024 / 1024:.1f} MB)" if size else ""
         ans = QMessageBox.question(
             self.window,
-            "Update" if en else "Güncelleme",
-            (
-                f"A new version is available ({tag}){size_txt}. Update now?\n\n"
-                f"Current version: v{self.current_version}"
-            ) if en else (
-                f"Yeni sürüm var ({tag}){size_txt}. Şimdi güncellensin mi?\n\n"
-                f"Mevcut sürüm: v{self.current_version}"
-            ),
+            tx("Update", "Güncelleme", lang),
+            tx(f"A new version is available ({tag}){size_txt}. Update now?\n\n"
+                f"Current version: v{self.current_version}", f"Yeni sürüm var ({tag}){size_txt}. Şimdi güncellensin mi?\n\n"
+                f"Mevcut sürüm: v{self.current_version}", lang),
             QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
         if ans != QMessageBox.Yes:
             return
         dlg = QProgressDialog(
-            "Downloading update..." if en else "Güncelleme indiriliyor...",
-            "Cancel" if en else "İptal",
+            tx("Downloading update...", "Güncelleme indiriliyor...", lang),
+            tx("Cancel", "İptal", lang),
             0, 100, self.window
         )
-        dlg.setWindowTitle("Vega Launcher Update" if en else "Vega Launcher Güncelleme")
+        dlg.setWindowTitle(tx("Vega Launcher Update", "Vega Launcher Güncelleme", lang))
         dlg.setWindowModality(Qt.WindowModal)
         dlg.setMinimumDuration(0)
         dlg.setAutoClose(False)
@@ -262,7 +253,6 @@ class AppUpdater(QObject):
             dlg.setValue(pct)
 
     def _on_download_finished(self, ok, result):
-        en = self._lang() == "en"
         dlg, self._progress_dialog = self._progress_dialog, None
         was_canceled = dlg.wasCanceled() if dlg else False
         if dlg:
@@ -271,17 +261,15 @@ class AppUpdater(QObject):
             if not was_canceled:
                 QMessageBox.warning(
                     self.window,
-                    "Update" if en else "Güncelleme",
-                    f"Could not download update:\n{result}" if en else f"Güncelleme indirilemedi:\n{result}"
+                    tx("Update", "Güncelleme"),
+                    tx(f"Could not download update:\n{result}", f"Güncelleme indirilemedi:\n{result}")
                 )
             return
         if not launch_installer(result):
             QMessageBox.warning(
                 self.window,
-                "Update" if en else "Güncelleme",
-                f"Could not start installer. You can run it manually:\n{result}"
-                if en else
-                f"Kurulum başlatılamadı. Elle çalıştırabilirsiniz:\n{result}"
+                tx("Update", "Güncelleme"),
+                tx(f"Could not start installer. You can run it manually:\n{result}", f"Kurulum başlatılamadı. Elle çalıştırabilirsiniz:\n{result}")
             )
             return
         # Kurulum dosyalari degistirebilsin diye uygulamayi kapat.

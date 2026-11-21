@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from i18n import tx
 
 
 @dataclass
@@ -111,20 +112,15 @@ class CrashAnalyzer:
         found = cls.find_latest_crash_file(profile_root, prefer_crash=(exit_code != 0))
 
         if not found:
-            en = lang == "en"
             return CrashReport(
                 exit_code=exit_code,
-                title="Unknown Crash" if en else "Bilinmeyen Çökme",
+                title=tx("Unknown Crash", "Bilinmeyen Çökme", lang),
                 severity="ERROR",
                 diagnosis=(
-                    f"Game process exited with non-zero code {exit_code}, but no crash report or log was created."
-                    if en else
-                    f"Oyun {exit_code} kodu ile sonlandı, ancak profil dizininde henüz log veya kaza raporu oluşmadı."
+                    tx(f"Game process exited with non-zero code {exit_code}, but no crash report or log was created.", f"Oyun {exit_code} kodu ile sonlandı, ancak profil dizininde henüz log veya kaza raporu oluşmadı.", lang)
                 ),
                 suggested_action=(
-                    "Verify system memory and Java arguments."
-                    if en else
-                    "Sistem belleğini ve Java başlatma parametrelerini kontrol edin."
+                    tx("Verify system memory and Java arguments.", "Sistem belleğini ve Java başlatma parametrelerini kontrol edin.", lang)
                 ),
                 raw_log="",
             )
@@ -160,7 +156,6 @@ class CrashAnalyzer:
         log_file_path: Optional[str] = None,
         lang: str = "tr",
     ) -> CrashReport:
-        en = lang == "en"
         mods_dir = Path(profile_root) / "mods" if profile_root else None
         installed_jars = []
         if mods_dir and mods_dir.is_dir():
@@ -179,17 +174,13 @@ class CrashAnalyzer:
         if "OutOfMemoryError" in content or "Java heap space" in content or "GC overhead limit exceeded" in content:
             return CrashReport(
                 exit_code=exit_code,
-                title="Out of Memory (RAM)" if en else "Bellek (RAM) Yetersizliği",
+                title=tx("Out of Memory (RAM)", "Bellek (RAM) Yetersizliği", lang),
                 severity="CRITICAL",
                 diagnosis=(
-                    "The JVM ran out of heap memory. Minecraft exhausted all allocated RAM."
-                    if en else
-                    "Java Sanal Makinesi (JVM) bellek sınırına ulaştı (`OutOfMemoryError`). Minecraft tahsis edilen RAM miktarını tüketti."
+                    tx("The JVM ran out of heap memory. Minecraft exhausted all allocated RAM.", "Java Sanal Makinesi (JVM) bellek sınırına ulaştı (`OutOfMemoryError`). Minecraft tahsis edilen RAM miktarını tüketti.", lang)
                 ),
                 suggested_action=(
-                    "Increase allocated RAM to 6 GB or 8 GB in Launcher Settings or Profile Edit."
-                    if en else
-                    "Ayarlar veya Profil Düzenle bölümünden tahsis edilen RAM miktarını 6 GB veya 8 GB'a yükseltin."
+                    tx("Increase allocated RAM to 6 GB or 8 GB in Launcher Settings or Profile Edit.", "Ayarlar veya Profil Düzenle bölümünden tahsis edilen RAM miktarını 6 GB veya 8 GB'a yükseltin.", lang)
                 ),
                 raw_log=content,
                 log_file_path=log_file_path,
@@ -202,17 +193,13 @@ class CrashAnalyzer:
             req_java = cls.JAVA_CLASS_VERSION_MAP.get(target_class, "Java 17 / 21")
             return CrashReport(
                 exit_code=exit_code,
-                title="Incompatible Java Version" if en else "Uyumsuz Java Sürümü",
+                title=tx("Incompatible Java Version", "Uyumsuz Java Sürümü", lang),
                 severity="CRITICAL",
                 diagnosis=(
-                    f"A mod or Minecraft version was compiled for a newer runtime (class version {target_class}). Requires {req_java}."
-                    if en else
-                    f"Bir mod veya Minecraft sürümü daha yeni bir Java ile derlenmiş (sürüm {target_class}). Bu oyun için {req_java} gereklidir."
+                    tx(f"A mod or Minecraft version was compiled for a newer runtime (class version {target_class}). Requires {req_java}.", f"Bir mod veya Minecraft sürümü daha yeni bir Java ile derlenmiş (sürüm {target_class}). Bu oyun için {req_java} gereklidir.", lang)
                 ),
                 suggested_action=(
-                    f"Install and select {req_java} in Launcher Settings."
-                    if en else
-                    f"Ayarlar menüsünden {req_java} seçin veya sisteminize {req_java} kurun."
+                    tx(f"Install and select {req_java} in Launcher Settings.", f"Ayarlar menüsünden {req_java} seçin veya sisteminize {req_java} kurun.", lang)
                 ),
                 raw_log=content,
                 log_file_path=log_file_path,
@@ -232,17 +219,13 @@ class CrashAnalyzer:
             mod_name = culprit_file or (hint if hint else "Unknown Mod")
             return CrashReport(
                 exit_code=exit_code,
-                title=f"Mixin Conflict: {mod_name}" if en else f"Mixin Mod Çakışması: {mod_name}",
+                title=tx(f"Mixin Conflict: {mod_name}", f"Mixin Mod Çakışması: {mod_name}", lang),
                 severity="CRITICAL",
                 diagnosis=(
-                    f"Mixin transformation failed caused by '{mod_name}'. The mod attempted to patch bytecode in an incompatible manner."
-                    if en else
-                    f"'{mod_name}' modunun sebep olduğu Mixin çakışması tespit edildi. Mod oyun kodunu enjekte ederken başka bir modla çakıştı."
+                    tx(f"Mixin transformation failed caused by '{mod_name}'. The mod attempted to patch bytecode in an incompatible manner.", f"'{mod_name}' modunun sebep olduğu Mixin çakışması tespit edildi. Mod oyun kodunu enjekte ederken başka bir modla çakıştı.", lang)
                 ),
                 suggested_action=(
-                    f"Disable or update '{mod_name}'. You can click the button below to quarantine it."
-                    if en else
-                    f"'{mod_name}' modunu devre dışı bırakın veya güncelleyin. Aşağıdaki butona tıklayarak modu otomatik olarak kapatabilirsiniz."
+                    tx(f"Disable or update '{mod_name}'. You can click the button below to quarantine it.", f"'{mod_name}' modunu devre dışı bırakın veya güncelleyin. Aşağıdaki butona tıklayarak modu otomatik olarak kapatabilirsiniz.", lang)
                 ),
                 culprit_mod=mod_name,
                 culprit_file=culprit_file,
@@ -259,17 +242,13 @@ class CrashAnalyzer:
             detail = (missing_match.group(1) if missing_match else (dep_match.group(0) if dep_match else "")).strip()
             return CrashReport(
                 exit_code=exit_code,
-                title="Missing Mod Dependency" if en else "Eksik Mod Bağımlılığı (Kütüphane)",
+                title=tx("Missing Mod Dependency", "Eksik Mod Bağımlılığı (Kütüphane)", lang),
                 severity="ERROR",
                 diagnosis=(
-                    f"One or more installed mods require missing libraries:\n{detail}"
-                    if en else
-                    f"Kurulu modlardan biri eksik bir kütüphaneye ihtiyaç duyuyor:\n{detail}"
+                    tx(f"One or more installed mods require missing libraries:\n{detail}", f"Kurulu modlardan biri eksik bir kütüphaneye ihtiyaç duyuyor:\n{detail}", lang)
                 ),
                 suggested_action=(
-                    "Install the missing dependency (e.g., Fabric API, Cloth Config, Architecturey) from the Mods tab."
-                    if en else
-                    "Modlar sekmesinden eksik olan kütüphane modunu (ör. Fabric API, Cloth Config) indirip kurun."
+                    tx("Install the missing dependency (e.g., Fabric API, Cloth Config, Architecturey) from the Mods tab.", "Modlar sekmesinden eksik olan kütüphane modunu (ör. Fabric API, Cloth Config) indirip kurun.", lang)
                 ),
                 raw_log=content,
                 log_file_path=log_file_path,
@@ -281,17 +260,13 @@ class CrashAnalyzer:
             dup_id = dup_match.group(1) if dup_match else "duplicate mod"
             return CrashReport(
                 exit_code=exit_code,
-                title=f"Duplicate Mod: {dup_id}" if en else f"Çift / Yinelenen Mod: {dup_id}",
+                title=tx(f"Duplicate Mod: {dup_id}", f"Çift / Yinelenen Mod: {dup_id}", lang),
                 severity="ERROR",
                 diagnosis=(
-                    f"Two different files for '{dup_id}' exist in your mods folder."
-                    if en else
-                    f"Mods klasörünüzde '{dup_id}' moduna ait birden fazla farklı sürüm veya dosya bulunuyor."
+                    tx(f"Two different files for '{dup_id}' exist in your mods folder.", f"Mods klasörünüzde '{dup_id}' moduna ait birden fazla farklı sürüm veya dosya bulunuyor.", lang)
                 ),
                 suggested_action=(
-                    "Open the mods directory and delete the older duplicate .jar file."
-                    if en else
-                    "Mods klasörünü açarak eski sürüm kopyayı silin."
+                    tx("Open the mods directory and delete the older duplicate .jar file.", "Mods klasörünü açarak eski sürüm kopyayı silin.", lang)
                 ),
                 culprit_mod=dup_id,
                 raw_log=content,
@@ -302,17 +277,13 @@ class CrashAnalyzer:
         if "GLFW error 65542" in content or "Pixel format not accelerated" in content or "WGL:" in content:
             return CrashReport(
                 exit_code=exit_code,
-                title="Graphics Driver / OpenGL Error" if en else "Ekran Kartı / OpenGL Hatası",
+                title=tx("Graphics Driver / OpenGL Error", "Ekran Kartı / OpenGL Hatası", lang),
                 severity="CRITICAL",
                 diagnosis=(
-                    "Minecraft failed to initialize OpenGL window (GLFW error 65542). Your GPU driver may lack OpenGL 3.2+ support."
-                    if en else
-                    "Minecraft OpenGL penceresi başlatamadı (GLFW hatası 65542). Ekran kartı sürücünüz güncel olmayabilir veya entegre grafik kartı yetersiz."
+                    tx("Minecraft failed to initialize OpenGL window (GLFW error 65542). Your GPU driver may lack OpenGL 3.2+ support.", "Minecraft OpenGL penceresi başlatamadı (GLFW hatası 65542). Ekran kartı sürücünüz güncel olmayabilir veya entegre grafik kartı yetersiz.", lang)
                 ),
                 suggested_action=(
-                    "Update your graphics card driver (NVIDIA, AMD, or Intel) and ensure Minecraft runs on the dedicated GPU."
-                    if en else
-                    "Ekran kartı sürücünüzü (NVIDIA / AMD / Intel) güncelleyin ve Windows Grafik Ayarları'ndan Minecraft'ı Yüksek Performanslı GPU'ya atayın."
+                    tx("Update your graphics card driver (NVIDIA, AMD, or Intel) and ensure Minecraft runs on the dedicated GPU.", "Ekran kartı sürücünüzü (NVIDIA / AMD / Intel) güncelleyin ve Windows Grafik Ayarları'ndan Minecraft'ı Yüksek Performanslı GPU'ya atayın.", lang)
                 ),
                 raw_log=content,
                 log_file_path=log_file_path,
@@ -324,17 +295,13 @@ class CrashAnalyzer:
             bad_cfg = config_match.group(1)
             return CrashReport(
                 exit_code=exit_code,
-                title=f"Corrupted Config: {bad_cfg}" if en else f"Bozuk Ayar Dosyası: {bad_cfg}",
+                title=tx(f"Corrupted Config: {bad_cfg}", f"Bozuk Ayar Dosyası: {bad_cfg}", lang),
                 severity="ERROR",
                 diagnosis=(
-                    f"The configuration file '{bad_cfg}' is corrupted and has invalid JSON syntax."
-                    if en else
-                    f"'{bad_cfg}' ayar dosyası bozulmuş veya geçersiz JSON sözdizimine sahip."
+                    tx(f"The configuration file '{bad_cfg}' is corrupted and has invalid JSON syntax.", f"'{bad_cfg}' ayar dosyası bozulmuş veya geçersiz JSON sözdizimine sahip.", lang)
                 ),
                 suggested_action=(
-                    f"Delete or rename 'config/{bad_cfg}' so Minecraft can regenerate clean defaults."
-                    if en else
-                    f"'config/{bad_cfg}' dosyasını silin veya adını değiştirin; oyun varsayılan ayarları yeniden oluşturacaktır."
+                    tx(f"Delete or rename 'config/{bad_cfg}' so Minecraft can regenerate clean defaults.", f"'config/{bad_cfg}' dosyasını silin veya adını değiştirin; oyun varsayılan ayarları yeniden oluşturacaktır.", lang)
                 ),
                 raw_log=content,
                 log_file_path=log_file_path,
@@ -344,17 +311,13 @@ class CrashAnalyzer:
         if "EXCEPTION_ACCESS_VIOLATION" in content or "SIGSEGV" in content or "fatal error has been detected" in content:
             return CrashReport(
                 exit_code=exit_code,
-                title="JVM / Native Crash" if en else "JVM / Yerel Çökme (Native Crash)",
+                title=tx("JVM / Native Crash", "JVM / Yerel Çökme (Native Crash)", lang),
                 severity="CRITICAL",
                 diagnosis=(
-                    "A fatal native memory access violation (SIGSEGV/0xc0000005) occurred in the JVM runtime or a native graphics library."
-                    if en else
-                    "Java Sanal Makinesi veya yerel bir grafik kütüphanesinde ölümcül bellek erişim hatası (0xc0000005) meydana geldi."
+                    tx("A fatal native memory access violation (SIGSEGV/0xc0000005) occurred in the JVM runtime or a native graphics library.", "Java Sanal Makinesi veya yerel bir grafik kütüphanesinde ölümcül bellek erişim hatası (0xc0000005) meydana geldi.", lang)
                 ),
                 suggested_action=(
-                    "Update graphics drivers and ensure your Java version matches your Minecraft loader."
-                    if en else
-                    "Ekran kartı sürücülerinizi güncelleyin ve Java sürümünüzün Minecraft sürümüyle uyumlu olduğunu doğrulayın."
+                    tx("Update graphics drivers and ensure your Java version matches your Minecraft loader.", "Ekran kartı sürücülerinizi güncelleyin ve Java sürümünüzün Minecraft sürümüyle uyumlu olduğunu doğrulayın.", lang)
                 ),
                 raw_log=content,
                 log_file_path=log_file_path,
@@ -369,17 +332,13 @@ class CrashAnalyzer:
 
         return CrashReport(
             exit_code=exit_code,
-            title="Game Crash Detected" if en else "Oyun Çökmesi Tespit Edildi",
+            title=tx("Game Crash Detected", "Oyun Çökmesi Tespit Edildi", lang),
             severity="ERROR",
             diagnosis=(
-                f"Minecraft terminated unexpectedly (Exit Code: {exit_code}).\n{snippet}"
-                if en else
-                f"Minecraft beklenmedik biçimde kapandı (Çıkış Kodu: {exit_code}).\n{snippet}"
+                tx(f"Minecraft terminated unexpectedly (Exit Code: {exit_code}).\n{snippet}", f"Minecraft beklenmedik biçimde kapandı (Çıkış Kodu: {exit_code}).\n{snippet}", lang)
             ),
             suggested_action=(
-                "Inspect the full session log below or upload to mclo.gs for assistance."
-                if en else
-                "Aşağıdaki tam oturum logunu inceleyin veya destek almak için tek tıkla mclo.gs'e yükleyin."
+                tx("Inspect the full session log below or upload to mclo.gs for assistance.", "Aşağıdaki tam oturum logunu inceleyin veya destek almak için tek tıkla mclo.gs'e yükleyin.", lang)
             ),
             raw_log=content,
             log_file_path=log_file_path,
@@ -472,9 +431,8 @@ class VegaCrashDetectiveModal(QDialog):
         self.report = report
         self.lang = lang
         self._upload_thread = None
-        en = self.lang == "en"
 
-        self.setWindowTitle("Crash Detective" if en else "Kaza Dedektifi")
+        self.setWindowTitle(tx("Crash Detective", "Kaza Dedektifi"))
         self.setWindowFlags(Qt.Dialog | Qt.WindowCloseButtonHint)
         self.resize(760, 560)
         self.setMinimumSize(640, 480)
@@ -547,7 +505,7 @@ class VegaCrashDetectiveModal(QDialog):
         title_lbl.setStyleSheet("font-size: 16px; font-weight: 800; color: #F87171;")
         header.addWidget(title_lbl, 1)
 
-        code_badge = QLabel(f"Exit Code: {self.report.exit_code}" if en else f"Çıkış Kodu: {self.report.exit_code}", self)
+        code_badge = QLabel(tx(f"Exit Code: {self.report.exit_code}", f"Çıkış Kodu: {self.report.exit_code}"), self)
         code_badge.setStyleSheet("background: rgba(239, 68, 68, 0.18); color: #FCA5A5; border: 1px solid rgba(239, 68, 68, 0.35); border-radius: 4px; padding: 3px 8px; font-size: 10px; font-weight: 700;")
         header.addWidget(code_badge)
         layout.addLayout(header)
@@ -583,12 +541,12 @@ class VegaCrashDetectiveModal(QDialog):
         # Filter row
         search_row = QHBoxLayout()
         search_row.setSpacing(6)
-        search_lbl = QLabel("Filter:" if en else "Filtrele:", log_tab)
+        search_lbl = QLabel(tx("Filter:", "Filtrele:"), log_tab)
         search_lbl.setStyleSheet("color: #94A3B8; font-size: 11px;")
         search_row.addWidget(search_lbl)
 
         self.log_search_input = QLineEdit(log_tab)
-        self.log_search_input.setPlaceholderText("Search error or mod name..." if en else "Hata veya mod adı ara...")
+        self.log_search_input.setPlaceholderText(tx("Search error or mod name...", "Hata veya mod adı ara..."))
         self.log_search_input.textChanged.connect(self._filter_log_view)
         search_row.addWidget(self.log_search_input, 1)
         log_layout.addLayout(search_row)
@@ -609,7 +567,7 @@ class VegaCrashDetectiveModal(QDialog):
         self._populate_highlighted_log(self.report.raw_log)
         log_layout.addWidget(self.log_text_edit, 1)
 
-        self.tabs.addTab(log_tab, "Session Log" if en else "Oturum Logu")
+        self.tabs.addTab(log_tab, tx("Session Log", "Oturum Logu"))
         layout.addWidget(self.tabs, 1)
 
         # Action Buttons Row
@@ -619,7 +577,7 @@ class VegaCrashDetectiveModal(QDialog):
         # One-click Auto-fix button if culprit detected
         if self.report.can_auto_fix and self.report.culprit_path:
             self.fix_btn = QPushButton(
-                f"🚨 Disable Culprit ({self.report.culprit_file})" if en else f"🚨 Suçlu Modu Kapat ({self.report.culprit_file})",
+                tx(f"🚨 Disable Culprit ({self.report.culprit_file})", f"🚨 Suçlu Modu Kapat ({self.report.culprit_file})"),
                 self
             )
             self.fix_btn.setCursor(Qt.PointingHandCursor)
@@ -640,27 +598,27 @@ class VegaCrashDetectiveModal(QDialog):
             btn_row.addWidget(self.fix_btn)
 
         # mclo.gs upload button
-        self.btn_mclogs = QPushButton("🌐 Upload to mclo.gs" if en else "🌐 mclo.gs'e Yükle ve Link Al", self)
+        self.btn_mclogs = QPushButton(tx("🌐 Upload to mclo.gs", "🌐 mclo.gs'e Yükle ve Link Al"), self)
         self.btn_mclogs.setCursor(Qt.PointingHandCursor)
         self.btn_mclogs.clicked.connect(self._on_upload_mclogs_clicked)
         btn_row.addWidget(self.btn_mclogs)
 
         # Copy log button
-        btn_copy = QPushButton("📋 Copy Log" if en else "📋 Logu Kopyala", self)
+        btn_copy = QPushButton(tx("📋 Copy Log", "📋 Logu Kopyala"), self)
         btn_copy.setCursor(Qt.PointingHandCursor)
         btn_copy.clicked.connect(self._on_copy_clicked)
         btn_row.addWidget(btn_copy)
 
         # Open logs folder
         if self.report.log_file_path:
-            btn_open_folder = QPushButton("📁 Open Logs Folder" if en else "📁 Log Klasörünü Aç", self)
+            btn_open_folder = QPushButton(tx("📁 Open Logs Folder", "📁 Log Klasörünü Aç"), self)
             btn_open_folder.setCursor(Qt.PointingHandCursor)
             btn_open_folder.clicked.connect(self._on_open_folder_clicked)
             btn_row.addWidget(btn_open_folder)
 
         btn_row.addStretch()
 
-        btn_close = QPushButton("Close" if en else "Kapat", self)
+        btn_close = QPushButton(tx("Close", "Kapat"), self)
         btn_close.setCursor(Qt.PointingHandCursor)
         btn_close.clicked.connect(self.close)
         btn_row.addWidget(btn_close)
@@ -716,7 +674,6 @@ class VegaCrashDetectiveModal(QDialog):
         self._populate_highlighted_log("\n".join(filtered_lines))
 
     def _on_disable_culprit_clicked(self):
-        en = self.lang == "en"
         ok, res = CrashAnalyzer.disable_culprit_mod(self.report)
         if ok:
             try:
@@ -726,21 +683,18 @@ class VegaCrashDetectiveModal(QDialog):
                 pass
             if hasattr(self, "fix_btn"):
                 self.fix_btn.setEnabled(False)
-                self.fix_btn.setText("✓ Disabled" if en else "✓ Devre Dışı Bırakıldı")
+                self.fix_btn.setText(tx("✓ Disabled", "✓ Devre Dışı Bırakıldı"))
                 self.fix_btn.setStyleSheet("background-color: #059669; color: white; border: none; border-radius: 6px; padding: 6px 14px;")
             self.diag_desc.setText(
-                f"Culprit mod '{self.report.culprit_file}' has been safely renamed to '{res}'. You can launch the game again!"
-                if en else
-                f"Suçlu mod '{self.report.culprit_file}' güvenle '{res}' olarak adlandırıldı. Oyunu tekrar başlatabilirsiniz!"
+                tx(f"Culprit mod '{self.report.culprit_file}' has been safely renamed to '{res}'. You can launch the game again!", f"Suçlu mod '{self.report.culprit_file}' güvenle '{res}' olarak adlandırıldı. Oyunu tekrar başlatabilirsiniz!")
             )
             self.mod_disabled.emit(self.report.culprit_file or "")
         else:
-            QMessageBox.warning(self, "Error" if en else "Hata", res)
+            QMessageBox.warning(self, tx("Error", "Hata"), res)
 
     def _on_upload_mclogs_clicked(self):
-        en = self.lang == "en"
         self.btn_mclogs.setEnabled(False)
-        self.btn_mclogs.setText("Uploading..." if en else "Yükleniyor...")
+        self.btn_mclogs.setText(tx("Uploading...", "Yükleniyor..."))
 
         self._upload_thread = McloGsUploadThread(self.report.raw_log, parent=self)
 
@@ -749,30 +703,25 @@ class VegaCrashDetectiveModal(QDialog):
             if success and isinstance(data_or_err, dict) and data_or_err.get("url"):
                 url = data_or_err["url"]
                 self.report.mclogs_url = url
-                self.btn_mclogs.setText("✓ Link Copied!" if en else "✓ Link Kopyalandı!")
+                self.btn_mclogs.setText(tx("✓ Link Copied!", "✓ Link Kopyalandı!"))
                 QApplication.clipboard().setText(url)
                 QMessageBox.information(
                     self,
-                    "Log Uploaded" if en else "Log Yüklendi",
-                    f"Log uploaded successfully to mclo.gs!\n\nLink copied to clipboard:\n{url}"
-                    if en else
-                    f"Log mclo.gs'e başarıyla yüklendi!\n\nLink panoya kopyalandı:\n{url}"
+                    tx("Log Uploaded", "Log Yüklendi"),
+                    tx(f"Log uploaded successfully to mclo.gs!\n\nLink copied to clipboard:\n{url}", f"Log mclo.gs'e başarıyla yüklendi!\n\nLink panoya kopyalandı:\n{url}")
                 )
             else:
-                self.btn_mclogs.setText("🌐 Upload to mclo.gs" if en else "🌐 mclo.gs'e Yükle ve Link Al")
+                self.btn_mclogs.setText(tx("🌐 Upload to mclo.gs", "🌐 mclo.gs'e Yükle ve Link Al"))
                 QMessageBox.warning(
                     self,
-                    "Upload Failed" if en else "Yükleme Başarısız",
-                    "Could not upload log to mclo.gs. Check your internet connection."
-                    if en else
-                    "Log mclo.gs'e yüklenemedi. İnternet bağlantınızı kontrol edin."
+                    tx("Upload Failed", "Yükleme Başarısız"),
+                    tx("Could not upload log to mclo.gs. Check your internet connection.", "Log mclo.gs'e yüklenemedi. İnternet bağlantınızı kontrol edin.")
                 )
 
         self._upload_thread.upload_finished.connect(_on_done)
         self._upload_thread.start()
 
     def _on_copy_clicked(self):
-        en = self.lang == "en"
         txt = (
             f"=== VEGA CRASH REPORT ===\n"
             f"Title: {self.report.title}\n"
@@ -789,7 +738,7 @@ class VegaCrashDetectiveModal(QDialog):
             SoundManager.get_instance().play_pop()
         except Exception:
             pass
-        QMessageBox.information(self, "Copied" if en else "Kopyalandı", "Report copied to clipboard!" if en else "Rapor panoya kopyalandı!")
+        QMessageBox.information(self, tx("Copied", "Kopyalandı"), tx("Report copied to clipboard!", "Rapor panoya kopyalandı!"))
 
     def _on_open_folder_clicked(self):
         if self.report.log_file_path and os.path.exists(self.report.log_file_path):

@@ -1,5 +1,6 @@
 from PySide6.QtCore import QThread, Signal
 from runtime_provisioner import RuntimeProvisioner, RuntimeSpec, DEFAULT_PROVISIONER
+from i18n import tx
 
 
 class DownloadVanillaThread(QThread):
@@ -26,8 +27,7 @@ class DownloadVanillaThread(QThread):
         self._is_cancelled = True
 
     def run(self):
-        en = self.lang == "en"
-        cancel_msg = "Download cancelled by user." if en else "İndirme kullanıcı tarafından iptal edildi."
+        cancel_msg = tx("Download cancelled by user.", "İndirme kullanıcı tarafından iptal edildi.", self.lang)
         try:
             if self._is_cancelled:
                 self.task_finished.emit(False, cancel_msg)
@@ -50,6 +50,6 @@ class DownloadVanillaThread(QThread):
             if self._is_cancelled:
                 self.task_finished.emit(False, cancel_msg)
             else:
-                self.task_finished.emit(True, "Installation successful." if en else "Kurulum başarılı.")
+                self.task_finished.emit(True, tx("Installation successful.", "Kurulum başarılı.", self.lang))
         except Exception as e:
             self.task_finished.emit(False, str(e))
