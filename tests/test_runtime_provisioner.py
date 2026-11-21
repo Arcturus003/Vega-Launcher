@@ -802,3 +802,28 @@ class TestEngineRecovery(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 
+
+
+class TestGuessMcVersionFromMods(unittest.TestCase):
+    def _mods(self, names):
+        d = tempfile.mkdtemp(prefix="vega_guess_")
+        self.addCleanup(shutil.rmtree, d, True)
+        for n in names:
+            open(os.path.join(d, n), "wb").close()
+        return d
+
+    def test_majority_version_wins(self):
+        d = self._mods(["create-1.21.1-6.0.jar", "jei-1.21.1-neoforge-19.jar", "sodium-1.21.1.jar",
+                        "foo-1.20.1.jar", "plain.jar"])
+        self.assertEqual(RuntimeProvisioner.guess_mc_version_from_mods(d), "1.21.1")
+
+    def test_no_clear_majority_returns_none(self):
+        d = self._mods(["a-1.21.1.jar", "b-1.20.1.jar", "c.jar", "d.jar", "e.jar", "f.jar", "g.jar"])
+        self.assertIsNone(RuntimeProvisioner.guess_mc_version_from_mods(d))
+
+    def test_ignores_non_jars_and_mod_versions(self):
+        d = self._mods(["x-1.21.1.jar.disabled", "readme-1.21.1.txt", "lib-2.1.0.jar"])
+        self.assertIsNone(RuntimeProvisioner.guess_mc_version_from_mods(d))
+
+    def test_missing_dir_returns_none(self):
+        self.assertIsNone(RuntimeProvisioner.guess_mc_version_from_mods(os.path.join(tempfile.gettempdir(), "nope_vega_x")))
