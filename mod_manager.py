@@ -1390,9 +1390,27 @@ def find_mod_updates(mods_dir: str, filenames: list[str], loader: str, mc_versio
         files = (ver or {}).get("files") or []
         if not files or h not in hash_to_name:
             continue
+        # Re-check Modrinth's filter locally: an update the profile can't run is no update.
+        if mc_version not in (ver.get("game_versions") or []) or not set(loaders) & set(ver.get("loaders") or []):
+            continue
         primary = next((f for f in files if f.get("primary")), files[0])
         new_sha1 = (primary.get("hashes") or {}).get("sha1")
-        version = str(ver.get("version_number") or "")
+        version = _short_version(str(ver.get("version_number") or ""), ver.get("game_versions") or [])
         if new_sha1 and new_sha1 != h and version:  # no version text → no badge, so don't count it either
             updates[hash_to_name[h]] = version
     return updates
+
+
+_LOADER_WORDS = {"forge", "neoforge", "fabric", "quilt"}
+
+
+def _short_version(version: str, game_versions: list[str]) -> str:
+    """'1.5.5+1.20.4-forge' -> '1.5.5': drop MC-version and loader tokens so the badge doesn't look incompatible."""
+    mc = {g.lower() for g in game_versions}
+
+    def is_mc(token: str) -> bool:  # "1.20.1", "mc1.20", or "1.20" for a 1.20.1-tagged version
+        t = token.lower().removeprefix("mc")
+        return t in mc or any(g.startswith(t + ".") for g in mc)
+
+    kept = [t for t in re.split(r"[-+_\s]+", version) if t and t.lower() not in _LOADER_WORDS and not is_mc(t)]
+    return "-".join(kept) or version

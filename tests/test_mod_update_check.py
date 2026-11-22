@@ -36,8 +36,10 @@ class TestFindModUpdates(unittest.TestCase):
     def test_reports_changed_primary_sha1(self):
         a, b = sha1_of(os.path.join(self.d, "a.jar")), sha1_of(os.path.join(self.d, "b.jar"))
         api = FakeApi({
-            a: {"version_number": "2.0", "files": [{"primary": True, "hashes": {"sha1": "zzz"}}]},
-            b: {"version_number": "1.0", "files": [{"primary": True, "hashes": {"sha1": b}}]},
+            a: {"version_number": "2.0", "game_versions": ["1.21.1"], "loaders": ["neoforge"],
+                "files": [{"primary": True, "hashes": {"sha1": "zzz"}}]},
+            b: {"version_number": "1.0", "game_versions": ["1.21.1"], "loaders": ["neoforge"],
+                "files": [{"primary": True, "hashes": {"sha1": b}}]},
         })
         self.assertEqual(find_mod_updates(self.d, ["a.jar", "b.jar"], "neoforge", "1.21.1", api=api), {"a.jar": "2.0"})
         self.assertEqual(api.calls[0]["loaders"], ["neoforge"])
@@ -47,8 +49,40 @@ class TestFindModUpdates(unittest.TestCase):
     def test_disabled_file_keyed_without_suffix(self):
         os.rename(os.path.join(self.d, "a.jar"), os.path.join(self.d, "a.jar.disabled"))
         a = sha1_of(os.path.join(self.d, "a.jar.disabled"))
-        api = FakeApi({a: {"version_number": "2.0", "files": [{"primary": True, "hashes": {"sha1": "zzz"}}]}})
+        api = FakeApi({a: {"version_number": "2.0", "game_versions": ["1.21.1"], "loaders": ["fabric"],
+                           "files": [{"primary": True, "hashes": {"sha1": "zzz"}}]}})
         self.assertEqual(find_mod_updates(self.d, ["a.jar.disabled"], "fabric", "1.21.1", api=api), {"a.jar": "2.0"})
+
+    def _one_update(self, **ver):
+        a = sha1_of(os.path.join(self.d, "a.jar"))
+        base = {"version_number": "2.0", "game_versions": ["1.20.1"], "loaders": ["forge"],
+                "files": [{"primary": True, "hashes": {"sha1": "zzz"}}]}
+        base.update(ver)
+        return find_mod_updates(self.d, ["a.jar"], "forge", "1.20.1", api=FakeApi({a: base}))
+
+    def test_wrong_game_version_is_not_an_update(self):
+        self.assertEqual(self._one_update(game_versions=["1.21.1"]), {})
+
+    def test_wrong_loader_is_not_an_update(self):
+        self.assertEqual(self._one_update(loaders=["fabric"]), {})
+
+    def test_badge_text_drops_mc_version_and_loader(self):
+        cases = {
+            "1.5.5+1.20.4-forge": "1.5.5",
+            "build.58+mc1.20": "build.58",
+            "1.20-2.16.39-forge": "2.16.39",
+            "2.5.2-1.20+Forge": "2.5.2",
+            "2001.6.5-build.26+forge": "2001.6.5-build.26",
+            "v1.6.6": "v1.6.6",
+            "1.20.1": "1.20.1",  # nothing left after stripping: keep the original
+        }
+        for raw, shown in cases.items():
+            with self.subTest(raw=raw):
+                got = self._one_update(version_number=raw, game_versions=["1.20", "1.20.1", "1.20.4"])
+                self.assertEqual(got, {"a.jar": shown})
+
+    def test_badge_drops_short_mc_prefix_of_tagged_version(self):
+        self.assertEqual(self._one_update(version_number="1.20-2.16.39"), {"a.jar": "2.16.39"})
 
     def test_quilt_also_queries_fabric(self):
         api = FakeApi({})
