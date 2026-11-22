@@ -388,14 +388,19 @@ class ElidedLabel(QLabel):
     def full_text(self):
         return self._full
 
-    def _elide(self):
+    def setText(self, text):
+        self.set_full_text(text)
+
+    def _elide(self, width=None):
         self.ensurePolished()  # stylesheet font size must be applied before measuring
-        width = self.width() if self.isVisible() and self.width() > 0 else self.FALLBACK_WIDTH
+        if width is None:
+            width = self.width() if self.isVisible() and self.width() > 0 else self.FALLBACK_WIDTH
         super().setText(self.fontMetrics().elidedText(self._full, Qt.ElideRight, width))
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self._elide()
+        # İlk gösterimde isVisible() henüz False olabilir; olayın verdiği genişlik doğrudur.
+        self._elide(event.size().width())
 
 
 class MirrorProgressBar(QProgressBar):
@@ -491,25 +496,26 @@ class ActionBar(QFrame):
         
         # Left Capsule (Profile info & badges)
         self.info_layout = QVBoxLayout()
-        self.info_layout.setSpacing(2)
+        self.info_layout.setSpacing(1)
         self.info_layout.setAlignment(Qt.AlignVCenter)
         
-        self.pack_name = QLabel("Seçili Profil Yok")
+        # Uzun profil adları çubuğu taşırmasın: genişliğe göre '…' ile kısalır, tam ad tooltip'te.
+        self.pack_name = ElidedLabel()
         self.pack_name.setStyleSheet("font-size: 15px; font-weight: 800; color: #F8FAFC; background: transparent;")
-        self.pack_name.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.pack_name.setText("Seçili Profil Yok")
         
         self.badge_row = QHBoxLayout()
         self.badge_row.setSpacing(6)
         self.badge_row.setAlignment(Qt.AlignVCenter)
         
         self.badge_ver = QLabel("v --")
-        self.badge_ver.setStyleSheet("background: rgba(139, 92, 246, 0.22); color: #D8B4FE; border: 1px solid rgba(168, 85, 247, 0.38); border-radius: 5px; padding: 2px 7px; font-size: 11px; font-weight: 700;")
+        self.badge_ver.setStyleSheet("background: rgba(139, 92, 246, 0.22); color: #D8B4FE; border: 1px solid rgba(168, 85, 247, 0.38); border-radius: 5px; padding: 0px 6px; font-size: 11px; font-weight: 700;")
         
         self.badge_sep1 = QLabel("·")
         self.badge_sep1.setStyleSheet("color: #475569; font-weight: bold; font-size: 12px; background: transparent;")
 
         self.badge_loader = QLabel("Vanilla")
-        self.badge_loader.setStyleSheet("background: rgba(6, 182, 212, 0.15); color: #A5F3FC; border: 1px solid rgba(6, 182, 212, 0.3); border-radius: 5px; padding: 2px 7px; font-size: 11px; font-weight: 600;")
+        self.badge_loader.setStyleSheet("background: rgba(6, 182, 212, 0.15); color: #A5F3FC; border: 1px solid rgba(6, 182, 212, 0.3); border-radius: 5px; padding: 0px 6px; font-size: 11px; font-weight: 600;")
         
         self.badge_sep2 = QLabel("·")
         self.badge_sep2.setStyleSheet("color: #475569; font-weight: bold; font-size: 12px; background: transparent;")
@@ -648,8 +654,8 @@ class ActionBar(QFrame):
             bevel_top = t.get("bevel_top", primary)
             sec_r, sec_g, sec_b = t.get("secondary_rgb", (6, 182, 212))
             sec_light = t.get("secondary_light", "#A5F3FC")
-            self.badge_ver.setStyleSheet(f"background: rgba({r}, {g}, {b}, 0.22); color: {glow}; border: 1px solid rgba({r}, {g}, {b}, 0.38); border-radius: 5px; padding: 2px 7px; font-size: 11px; font-weight: 700;")
-            self.badge_loader.setStyleSheet(f"background: rgba({sec_r}, {sec_g}, {sec_b}, 0.15); color: {sec_light}; border: 1px solid rgba({sec_r}, {sec_g}, {sec_b}, 0.3); border-radius: 5px; padding: 2px 7px; font-size: 11px; font-weight: 600;")
+            self.badge_ver.setStyleSheet(f"background: rgba({r}, {g}, {b}, 0.22); color: {glow}; border: 1px solid rgba({r}, {g}, {b}, 0.38); border-radius: 5px; padding: 0px 6px; font-size: 11px; font-weight: 700;")
+            self.badge_loader.setStyleSheet(f"background: rgba({sec_r}, {sec_g}, {sec_b}, 0.15); color: {sec_light}; border: 1px solid rgba({sec_r}, {sec_g}, {sec_b}, 0.3); border-radius: 5px; padding: 0px 6px; font-size: 11px; font-weight: 600;")
             self.badge_ram.setStyleSheet("color: #94A3B8; font-size: 11px; font-weight: 500; background: transparent;")
             self.folder_btn.setStyleSheet(f"""
                 QPushButton {{
