@@ -20,7 +20,12 @@ def make_jar(path, files):
 
 class PanelCase(unittest.TestCase):
     def setUp(self):
+        from unittest import mock
         i18n.set_language("tr")
+        # Never reach Modrinth from tests.
+        self._net = mock.patch("mod_manager.ModrinthAPI.check_version_updates", return_value={})
+        self._net.start()
+        self.addCleanup(self._net.stop)
         self.tmp = tempfile.TemporaryDirectory()
         self.mods_dir = os.path.join(self.tmp.name, "mods")
         os.makedirs(self.mods_dir)
@@ -106,6 +111,38 @@ class TestTogglesAndFilters(PanelCase):
         _, w = self.row("1277995")
         self.assertEqual(w.del_btn.text(), "")
         self.assertFalse(w.del_btn.icon().pixmap(16, 16).isNull())
+
+
+class TestUpdateBadges(PanelCase):
+    def test_update_results_show_badge_and_chip(self):
+        self.panel._on_updates_ready(self.panel._mod_load_gen, {"1277995-9103929.jar": "6.1.0"})
+        self.assertFalse(self.panel.filter_chips["updates"].isHidden())
+        self.assertTrue(self.panel.filter_chips["updates"].text().endswith("1"))
+        _, w = self.row("1277995")
+        self.assertIn("6.1.0", w.update_badge.text())
+        self.assertFalse(w.update_badge.isHidden())
+        self.assertTrue(self.row("322506")[1].update_badge.isHidden())
+
+    def test_stale_update_results_ignored(self):
+        self.panel._on_updates_ready(self.panel._mod_load_gen - 1, {"1277995-9103929.jar": "6.1.0"})
+        self.assertTrue(self.panel.filter_chips["updates"].isHidden())
+
+    def test_network_error_keeps_chip_hidden(self):
+        from unittest import mock
+        from installed_mods import ModUpdateCheckThread
+        emitted = []
+        t = ModUpdateCheckThread(self.mods_dir, ["1277995-9103929.jar"], "neoforge", "1.21.1", self.panel._mod_load_gen)
+        t.updates_ready.connect(lambda g, d: emitted.append(d))
+        with mock.patch("mod_manager.ModrinthAPI.check_version_updates", side_effect=OSError("offline")):
+            t.run()
+        app.processEvents()
+        self.assertEqual(emitted, [])
+        self.assertTrue(self.panel.filter_chips["updates"].isHidden())
+
+    def test_panel_starts_update_check_with_profile_runtime(self):
+        t = getattr(self.panel, "_update_thread", None)
+        self.assertIsNotNone(t)
+        self.assertEqual((t.loader, t.mc_version), ("neoforge", "1.21.1"))
 
 
 if __name__ == "__main__":
