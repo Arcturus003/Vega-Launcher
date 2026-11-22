@@ -489,7 +489,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         self.hero_title.mousePressEvent = lambda e: self.open_profile_switcher() if e.button() == Qt.LeftButton else None
         hero_text_lay.addWidget(self.hero_title)
 
-        self.hero_subtitle = QLabel("")
+        self.hero_subtitle = ElidedLabel("")
         self.hero_subtitle.setStyleSheet("font-size: 13px; color: #94A3B8; background: transparent;")
         self.hero_subtitle.setVisible(False)
         hero_text_lay.addWidget(self.hero_subtitle)
@@ -741,8 +741,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         self.statusBar().messageChanged.connect(self._on_status_message)
         self.statusBar().showMessage("Vega Launcher hazır — Profil seçip OYNA'ya basın!")
         self.statusBar().hide()
-        if getattr(self, "_current_tab_key", None) == "home":
-            self.action_bar.hide()
+        self._sync_action_bar_visibility()
         self.start_update_checker()
 
     def resizeEvent(self, event):
@@ -1117,8 +1116,7 @@ oLink.Save
                 self.particle_overlay.raise_()
 
         if hasattr(self, "action_bar"):
-            # Profiller has OYNA on the card; every other screen keeps the slim bar.
-            self.action_bar.setVisible(key != "home")
+            self._sync_action_bar_visibility()
 
         if key == "home":
             # The mods panel lives under the profile card now; the side drawer stays closed here.
@@ -1177,13 +1175,17 @@ oLink.Save
             elif key == "shaders": self.shader_browser.refresh_if_needed()
 
     def on_game_changed(self, game_name):
-        self.action_bar.hide()
         self.detail_panel.hide()
         if game_name == "Minecraft: Java Edition":
-            self.action_bar.show()
             self.switch_tab("home")
         elif game_name == "Minecraft for Windows":
             self.switch_tab("bedrock_home")
+        self._sync_action_bar_visibility()  # switch_tab may early-return when the tab is unchanged
+
+    def _sync_action_bar_visibility(self):
+        # Slim Java bar: every Java screen except Profiller (OYNA lives on the card there); never in Bedrock mode.
+        java = self.nav_bar.game_selector.currentText() == "Minecraft: Java Edition"
+        self.action_bar.setVisible(java and getattr(self, "_current_tab_key", "home") not in ("home", "bedrock_home"))
 
     def on_browser_item_selected(self, data):
         prev = getattr(self.detail_panel, "current_project", None)
@@ -1392,7 +1394,7 @@ oLink.Save
                 title, subtitle = split_profile_title(pdata['name'])
                 self.hero_title.set_full_text(title)
                 self.hero_title.setToolTip(pdata['name'])
-                self.hero_subtitle.setText(subtitle)
+                self.hero_subtitle.set_full_text(subtitle)
                 self.hero_subtitle.setVisible(bool(subtitle))
                 if hasattr(self, 'hero_icon_lbl'):
                     disp_icon = pdata.get('icon') or '🎮'

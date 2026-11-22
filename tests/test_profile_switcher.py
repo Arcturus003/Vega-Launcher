@@ -82,6 +82,13 @@ class TestProfileSwitcherInLauncher(unittest.TestCase):
         self.assertEqual(L.hero_title.toolTip(), long)
         self.assertNotEqual(L.hero_title.text(), long)
 
+    def test_long_subtitle_elided(self):
+        long_sub = "Y" * 300
+        self._add_profile("Pack - " + long_sub)
+        L = self.launcher
+        self.assertNotEqual(L.hero_subtitle.text(), long_sub)
+        self.assertLess(L.hero_subtitle.minimumSizeHint().width(), 1000)
+
     def test_title_and_subtitle_split(self):
         self._add_profile("Create Ultimate Selection 2  Create Aeronautics")
         L = self.launcher
