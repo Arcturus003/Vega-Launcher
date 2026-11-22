@@ -1369,6 +1369,13 @@ def _sha1_file(path: str) -> str:
 def find_mod_updates(mods_dir: str, filenames: list[str], loader: str, mc_version: str, api=ModrinthAPI,
                      is_cancelled: Optional[Callable[[], bool]] = None) -> dict[str, str]:
     """{real_filename: newer version_number} for mods whose latest compatible Modrinth file differs (SHA-1)."""
+    found = find_mod_update_files(mods_dir, filenames, loader, mc_version, api=api, is_cancelled=is_cancelled)
+    return {k: v["version"] for k, v in found.items()}
+
+
+def find_mod_update_files(mods_dir: str, filenames: list[str], loader: str, mc_version: str, api=ModrinthAPI,
+                          is_cancelled: Optional[Callable[[], bool]] = None) -> dict[str, dict[str, str]]:
+    """{real_filename: {version, url, filename, sha1}} of the newer compatible primary Modrinth file."""
     loader = (loader or "").lower()
     if not loader or loader == "vanilla" or not mc_version:
         return {}
@@ -1385,7 +1392,7 @@ def find_mod_updates(mods_dir: str, filenames: list[str], loader: str, mc_versio
     if not hash_to_name or (is_cancelled and is_cancelled()):
         return {}
     latest = api.check_version_updates(list(hash_to_name), loaders=loaders, game_versions=[mc_version], algorithm="sha1") or {}
-    updates: dict[str, str] = {}
+    updates: dict[str, dict[str, str]] = {}
     for h, ver in latest.items():
         files = (ver or {}).get("files") or []
         if not files or h not in hash_to_name:
@@ -1397,8 +1404,51 @@ def find_mod_updates(mods_dir: str, filenames: list[str], loader: str, mc_versio
         new_sha1 = (primary.get("hashes") or {}).get("sha1")
         version = _short_version(str(ver.get("version_number") or ""), ver.get("game_versions") or [])
         if new_sha1 and new_sha1 != h and version:  # no version text → no badge, so don't count it either
-            updates[hash_to_name[h]] = version
+            updates[hash_to_name[h]] = {"version": version, "url": str(primary.get("url") or ""),
+                                        "filename": str(primary.get("filename") or ""), "sha1": new_sha1}
     return updates
+
+
+def apply_mod_updates(mods_dir: str, updates: dict[str, dict[str, str]], download=ModrinthAPI.download_file,
+                      on_progress: Optional[Callable[[int, int], None]] = None,
+                      is_cancelled: Optional[Callable[[], bool]] = None) -> tuple[list[str], list[str]]:
+    """Swap each mod for its newer file; a file is replaced only after its SHA-1 matches. Returns (updated, failed)."""
+    done: list[str] = []
+    failed: list[str] = []
+    total = len(updates)
+    for i, (real, info) in enumerate(updates.items(), 1):
+        if is_cancelled and is_cancelled():
+            break
+        tmp = None
+        try:
+            old = os.path.join(mods_dir, real)
+            if not os.path.isfile(old):
+                old += ".disabled"
+            new_name = info.get("filename") or ""
+            # Filename comes from the network: no paths, jars only.
+            if (not os.path.isfile(old) or not info.get("url") or os.path.basename(new_name) != new_name
+                    or "/" in new_name or "\\" in new_name or not new_name.lower().endswith(".jar")):
+                raise ValueError(new_name)
+            dest = os.path.join(mods_dir, new_name + (".disabled" if old.endswith(".disabled") else ""))
+            tmp = dest + ".vega-update"
+            if not download(info["url"], tmp) or _sha1_file(tmp) != info.get("sha1"):
+                raise ValueError("download or hash mismatch")
+            os.replace(tmp, dest)
+            tmp = None
+            if os.path.normcase(old) != os.path.normcase(dest):
+                os.remove(old)
+            done.append(real)
+        except Exception:
+            failed.append(real)
+        finally:
+            if tmp and os.path.exists(tmp):
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+        if on_progress:
+            on_progress(i, total)
+    return done, failed
 
 
 _LOADER_WORDS = {"forge", "neoforge", "fabric", "quilt"}
