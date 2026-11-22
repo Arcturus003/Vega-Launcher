@@ -90,5 +90,40 @@ class TestCardPlayMirror(unittest.TestCase):
         self.assertFalse(card.isEnabled())
 
 
+class TestSlimBarInLauncher(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        from main import VegaLauncher
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.launcher = VegaLauncher(data_dir=self.tmp_dir.name)
+        self.launcher.settings["sound_enabled"] = False
+        if getattr(self.launcher, "sound_mgr", None):
+            self.launcher.sound_mgr.set_enabled(False)
+
+    def tearDown(self):
+        self.launcher.close()
+        i18n.set_language("tr")
+        self.tmp_dir.cleanup()
+
+    def test_slim_bar_hidden_only_on_home(self):
+        L = self.launcher
+        L.switch_tab("packs")
+        L.switch_tab("home")
+        self.assertTrue(L.action_bar.isHidden())
+        L.switch_tab("packs")
+        self.assertFalse(L.action_bar.isHidden())
+        self.assertEqual(L.action_bar.maximumHeight(), 52)
+
+    def test_status_message_feeds_subtext_only_while_busy(self):
+        L = self.launcher
+        L.statusBar().showMessage("Aktif Profil: X")
+        self.assertEqual(L.card_play_btn.subtext(), "")
+        L.action_bar.play_btn.setEnabled(False)
+        L.action_bar.progress.setVisible(True)
+        L.statusBar().showMessage("İndiriliyor: libraries")
+        self.assertEqual(L.card_play_btn.subtext(), "İndiriliyor: libraries")
+        self.assertTrue(L.statusBar().isHidden())
+
+
 if __name__ == "__main__":
     unittest.main()

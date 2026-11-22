@@ -473,10 +473,10 @@ class ActionBar(QFrame):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("ActionBar")
-        self.setFixedHeight(68)
-        
+        self.setFixedHeight(52)  # slim bar: shown on screens other than Profiller
+
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(20, 6, 20, 6)
+        layout.setContentsMargins(16, 4, 16, 4)
         layout.setSpacing(14)
         
         # Left Capsule (Profile info & badges)
@@ -529,6 +529,8 @@ class ActionBar(QFrame):
         self.center_layout.setSpacing(2)
         
         self.play_btn = PlayButton("OYNA")
+        self.play_btn.setFixedSize(150, 36)
+        self.play_btn.setStyleSheet("#PlayButton { font-size: 13px; padding: 4px 10px; }")
         self.play_btn.clicked.connect(self.play_clicked.emit)
         self.center_layout.addWidget(self.play_btn)
         
