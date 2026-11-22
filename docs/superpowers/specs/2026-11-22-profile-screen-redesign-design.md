@@ -28,7 +28,9 @@ Referans taslaklar bu sohbette çizildi. Bileşenler aşağıda tarif ediliyor.
 8. Son açılış çöktüyse profil kartının altında kırmızı bir şerit ("Son açılış çöktü: <başlık> · Nedenini gör →").
 9. Sunucu çalışırken kenar çubuğunda "Sunucum" yanında yeşil nokta ve oyuncu sayısı (`2/8`).
 10. Profilin banner'ı yoksa modpack görseli otomatik olarak kapak yapılıyor.
-11. Kenar çubuğuna ikonlar ekleniyor. Minecraft fontu AÇIK/OYNA/başlıklardan kalkıyor.
+11. Kenar çubuğuna ikonlar ekleniyor.
+12. **Yazılar mevcut hâlinde kalıyor (kullanıcı kararı).** Font aileleri, büyük harf kullanımı ve etiket metinleri değişmiyor: Minecraft fontlu `OYNA`, `KURULU MODLAR`, `AÇIK`/`KAPALI`; büyük harfli `SEÇİLİ PROFİL`, `MODLAR`, `DÜNYALAR`, `EKRAN GÖRÜNTÜLERİ`, `LOG / ÇÖKME`; "Profillerde ara…", "+ Yeni Profil", "Zip'ten Kur" gibi metinler aynen kalıyor. Taslaklardaki küçük harfli etiketler yalnızca yer tutucu. Yeni eklenen öğeler (filtre çipleri, çökme şeridi, oyun süresi) de aynı stili kullanıyor: sekme/başlık niteliğindekiler büyük harf, açıklama metinleri normal.
+    - Bu kural yalnızca arayüz yazılarını kapsıyor. Bozuk mod adlarının temizlenmesi (Parça 2) devam ediyor, çünkü o adlar tasarlanmış metin değil, dosya adı hatası.
 
 ## Hedef dışı
 
@@ -85,11 +87,11 @@ Kullanıcı A'yı seçti.
 - OYNA: `ActionBar` artık görünmüyor. Ancak `self.action_bar.play_btn` ve `self.action_bar.progress` arayüzü korunuyor, böylece `launch_flow.py` değişmeden kalıyor. Bunun için profil karttaki yeni buton bu iki özelliğin yerini tutan bir nesne üzerinden erişilebilir olacak. `progress.valueChanged` / `setVisible`, butonun kendi dolgu çizimini sürüyor. Butonun alt satırı, meşgulken `statusBar().messageChanged` sinyalinden besleniyor. Durum çubuğu gizleniyor ama nesne ve mesajları yaşamaya devam ediyor.
 - İnce çubuk: diğer ekranlarda görünüyor, Profiller ekranında gizleniyor. İki OYNA (kart ve ince çubuk) aynı durumu gösteriyor. Bu yüzden cephe, `setText` / `setEnabled` / `progress` çağrılarını iki butona birden yansıtıyor. Böylece `launch_flow.py` tek bir buton görmeye devam ediyor.
 - `.MİNECRAFT` klasör butonu kartın `⋯` menüsüne taşınıyor.
-- Kenar çubuğuna Tabler tarzı ikonlar ekleniyor. Minecraft fontu kaldırılıyor.
+- Kenar çubuğuna Tabler tarzı ikonlar ekleniyor. Menü yazıları ve fontları aynen kalıyor.
 
 ### Parça 2: Mod listesi
 
-- `ModItemWidget`: 84px'lik metin butonu, aynı `toggle_mod` mantığını çağıran küçük bir anahtarla değişiyor. Çöp kutusu soluk görünüyor ve üzerine gelince kırmızıya dönüyor.
+- `ModItemWidget`: `AÇIK`/`KAPALI` metni ve Minecraft fontu kalıyor. Ancak buton küçülüyor ve dolgulu mor yerine çerçeveli/soluk bir stile geçiyor; böylece ekrandaki tek dolgulu mor OYNA oluyor. Taslaktaki metinsiz anahtar uygulanmıyor. `toggle_mod` mantığı aynı kalıyor. Çöp kutusu soluk görünüyor ve üzerine gelince kırmızıya dönüyor.
 - Temiz ad: yeni bir saf fonksiyon jar içinden okuma yapıyor. Sırasıyla `META-INF/neoforge.mods.toml` → `META-INF/mods.toml` (`displayName`, `version`) → `fabric.mod.json` → `quilt.mod.json` (`name`, `version`) deneniyor. Hiçbiri yoksa URL kodlaması çözülmüş `_format_mod_display_name` kullanılıyor. O da yalnızca sayısal bir ID üretiyorsa ad "Bilinmeyen mod" oluyor ve dosya adı alt satırda eş aralıklı yazılıyor. Okuma bir arka plan thread'inde yapılıyor ve sonuç `(yol, mtime, boyut)` anahtarıyla önbelleğe alınıyor.
 - Filtre çipleri: `Tümü`, `Kapalı` ve `Güncelleme var`. Mevcut aramayla birlikte çalışıyorlar.
 - Güncelleme rozeti: mod sekmesi açılınca arka plan thread'i SHA-1'leri hesaplıyor ve `get_versions_by_hashes` ile sorguluyor. Mantık `mod_manager.py`'deki yeni bir yardımcıya yazılıyor. MCP sunucusuna dokunulmuyor. Sonuç oturum boyunca önbellekte tutuluyor. Ağ yoksa çip ve rozetler sessizce gizleniyor.
