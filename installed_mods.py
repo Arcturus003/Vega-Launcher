@@ -189,9 +189,9 @@ class ModUpdateCheckThread(QThread):
         self.loader, self.mc_version, self.gen = loader, mc_version, gen
 
     def run(self):
-        from mod_manager import find_mod_updates
+        from mod_manager import find_mod_update_files
         try:
-            result = find_mod_updates(self.mods_dir, self.filenames, self.loader, self.mc_version,
+            result = find_mod_update_files(self.mods_dir, self.filenames, self.loader, self.mc_version,
                                       is_cancelled=self.isInterruptionRequested)
         except Exception:
             return  # offline or API error: the chip simply stays hidden
@@ -200,6 +200,22 @@ class ModUpdateCheckThread(QThread):
 
 
 _UPDATE_CACHE: dict = {}
+
+
+class ModUpdateApplyThread(QThread):
+    """Downloads and swaps mod jars off the UI thread (mod_manager.apply_mod_updates)."""
+    progress = Signal(int, int)
+    updates_applied = Signal(str, list, list)
+
+    def __init__(self, mods_dir, updates, parent=None):
+        super().__init__(parent)
+        self.mods_dir, self.updates = mods_dir, dict(updates)
+
+    def run(self):
+        from mod_manager import ModrinthAPI, apply_mod_updates
+        done, failed = apply_mod_updates(self.mods_dir, self.updates, download=ModrinthAPI.download_file,
+                                         on_progress=self.progress.emit, is_cancelled=self.isInterruptionRequested)
+        self.updates_applied.emit(self.mods_dir, done, failed)
 
 
 class ModItemWidget(QWidget):
@@ -520,6 +536,7 @@ class InstalledModsPanel(QWidget):
         # Filter chips: TÜMÜ / KAPALI / GÜNCELLEME VAR (the last appears once an update check returns results)
         self.mod_filter = "all"
         self._updates = {}
+        self._update_files = {}
         chips_lay = QHBoxLayout()
         chips_lay.setContentsMargins(0, 0, 0, 0)
         chips_lay.setSpacing(6)
@@ -533,6 +550,12 @@ class InstalledModsPanel(QWidget):
             self.filter_chips[key] = chip
             chips_lay.addWidget(chip)
         chips_lay.addStretch()
+        self.update_all_btn = QPushButton()
+        self.update_all_btn.setCursor(Qt.PointingHandCursor)
+        self.update_all_btn.setObjectName("ModUpdateAllBtn")
+        self.update_all_btn.clicked.connect(lambda checked=False: self._update_all_mods())
+        self.update_all_btn.hide()
+        chips_lay.addWidget(self.update_all_btn)
         self.filter_chips["all"].setChecked(True)
         self.filter_chips["updates"].hide()
         self._style_filter_chips()
@@ -796,6 +819,8 @@ class InstalledModsPanel(QWidget):
 
     def set_theme(self, theme_key: str):
         self._active_theme = theme_key
+        if hasattr(self, "filter_chips"):
+            self._style_filter_chips()  # recolors the update-all button
         self._cached_toggle_styles_theme = None
         self._cached_on_style = ""
         self._cached_off_style = ""
@@ -991,6 +1016,17 @@ class InstalledModsPanel(QWidget):
         self._filter_mods()
 
     def _style_filter_chips(self):
+        try:
+            import theme_manager
+            primary = theme_manager.get_theme(getattr(self, "_active_theme", None) or "electric_amethyst").get("primary", "#8B5CF6")
+        except Exception:
+            primary = "#8B5CF6"
+        if hasattr(self, "update_all_btn"):
+            self.update_all_btn.setStyleSheet(
+                f"QPushButton#ModUpdateAllBtn {{ background: {primary}; color: #FFFFFF; border: none; border-radius: 11px;"
+                " padding: 3px 14px; font-size: 11px; font-weight: 800; }"
+                " QPushButton#ModUpdateAllBtn:disabled { background: #334155; color: #94A3B8; }"
+            )
         for chip in self.filter_chips.values():
             chip.setStyleSheet(
                 "QPushButton#ModFilterChip { background: transparent; color: #94A3B8; border: 1px solid rgba(139, 92, 246, 0.22);"
@@ -1008,6 +1044,46 @@ class InstalledModsPanel(QWidget):
         self.filter_chips["updates"].setVisible(bool(self._updates))
         if not self._updates and self.mod_filter == "updates":
             self._set_mod_filter("all")  # the chip just vanished; don't strand the user on an empty list
+            return
+        if hasattr(self, "update_all_btn"):
+            busy = _thread_alive(getattr(self, "_apply_thread", None))
+            self.update_all_btn.setVisible(busy or (self.mod_filter == "updates" and bool(self._update_files)))
+            if not busy:
+                self.update_all_btn.setEnabled(True)
+                self.update_all_btn.setText(f"{tx('UPDATE ALL', 'HEPSİNİ GÜNCELLE')} ({len(self._update_files)})")
+
+    def _update_all_mods(self):
+        files = dict(getattr(self, "_update_files", {}))
+        if not files or not self.current_dir or _thread_alive(getattr(self, "_apply_thread", None)):
+            return
+        msg = tx(f"Download and install {len(files)} mod updates? Old files are replaced.",
+                 f"{len(files)} mod güncellemesi indirilip kurulsun mu? Eski dosyaların yerini alacak.")
+        if QMessageBox.question(self, tx("Update all", "Hepsini güncelle"), msg, QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
+            return
+        self.update_all_btn.setEnabled(False)
+        self._on_update_progress(0, len(files))
+        self._apply_thread = ModUpdateApplyThread(self.current_dir, files, parent=self)
+        # Bound methods (not lambdas) so the slots run queued on the GUI thread.
+        self._apply_thread.progress.connect(self._on_update_progress)
+        self._apply_thread.updates_applied.connect(self._on_updates_applied)
+        self._apply_thread.finished.connect(self._apply_thread.deleteLater)
+        self._apply_threads = [t for t in getattr(self, "_apply_threads", []) if _thread_alive(t)] + [self._apply_thread]
+        self._apply_thread.start()
+
+    def _on_update_progress(self, done, total):
+        self.update_all_btn.setText(f"{tx('UPDATING', 'GÜNCELLENİYOR')} {done}/{total}")
+
+    def _on_updates_applied(self, mods_dir, done, failed):
+        for key in [k for k in _UPDATE_CACHE if k[0] == mods_dir]:
+            del _UPDATE_CACHE[key]  # the folder changed; recheck instead of showing stale badges
+        self._apply_thread = None
+        if mods_dir == self.current_dir:
+            self._set_mod_filter("all")
+            self.refresh_list()
+        if failed:
+            QMessageBox.warning(self, tx("Update all", "Hepsini güncelle"), tx(
+                f"{len(done)} updated, {len(failed)} failed (old files kept). Close the game and try again.",
+                f"{len(done)} güncellendi, {len(failed)} başarısız (eski dosyalar korundu). Oyunu kapatıp tekrar dene."))
 
     def _filter_mods(self, query: str = None):
         if query is None:
@@ -1099,6 +1175,7 @@ class InstalledModsPanel(QWidget):
 
     def _start_update_check(self, mods, gen):
         self._updates = {}
+        self._update_files = {}
         pdata = getattr(self, "pdata", None)
         if not pdata:
             return  # Dungeons / no profile: nothing to check against Modrinth
@@ -1124,7 +1201,8 @@ class InstalledModsPanel(QWidget):
             return
         if getattr(self, "_update_cache_key", None):
             _UPDATE_CACHE[self._update_cache_key] = dict(updates)
-        self._updates = dict(updates)
+        self._update_files = dict(updates)
+        self._updates = {k: v["version"] for k, v in updates.items()}
         for i in range(self.mod_list.count()):
             self._apply_name_to_item(self.mod_list.item(i))
         self._filter_mods()
@@ -1138,7 +1216,10 @@ class InstalledModsPanel(QWidget):
         """Called on app quit: a QThread destroyed while running aborts the process.
         Workers check interruption per file and the HTTP call times out in ≤15 s, so an unbounded wait ends."""
         self._interrupt_workers()
-        for t in getattr(self, "_meta_threads", []) + getattr(self, "_update_threads", []):
+        for t in getattr(self, "_apply_threads", []):
+            if _thread_alive(t):
+                t.requestInterruption()  # stops between files; each swap is atomic
+        for t in getattr(self, "_meta_threads", []) + getattr(self, "_update_threads", []) + getattr(self, "_apply_threads", []):
             if _thread_alive(t):
                 t.wait()
 
