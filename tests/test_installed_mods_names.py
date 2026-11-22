@@ -112,6 +112,11 @@ class TestTogglesAndFilters(PanelCase):
         self.assertEqual(self.visible_rows(), 2)
         self.assertTrue(self.panel.filter_chips["all"].text().endswith("2"))
 
+    def test_new_controls_use_minecraft_font(self):
+        p = self.panel
+        for w in list(p.filter_chips.values()) + [p.update_all_btn, self.row("1277995")[1].update_badge]:
+            self.assertIn("Minecraft Five", w.styleSheet())
+
     def test_updates_chip_hidden_until_results(self):
         self.assertTrue(self.panel.filter_chips["updates"].isHidden())
 
