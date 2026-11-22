@@ -263,6 +263,34 @@ class TestModpackTabRedesign(unittest.TestCase):
         self.assertTrue(lines[-1].endswith("…"))
         card.hide()
 
+    def test_store_page_adapts_to_window_width(self):
+        browser = ModrinthBrowser("modpack")
+        browser.cards = [CardWidget({"title": f"Pack {i}"}, parent=browser.grid_container) for i in range(8)]
+        browser.reflow_grid()
+
+        def used_cols():
+            gl = browser.grid_layout
+            return len({gl.getItemPosition(gl.indexOf(c))[1] for c in browser.cards})
+
+        def top_row_has(cb):
+            row = browser.layout()
+            top = next(row.itemAt(i).layout() for i in range(row.count())
+                       if row.itemAt(i).layout() and row.itemAt(i).layout().indexOf(browser.search_input) >= 0)
+            return top.indexOf(cb) >= 0
+
+        browser.resize(700, 600); browser.show(); app.processEvents()
+        self.assertFalse(top_row_has(browser.sort_combo))  # dar: filtreler ikinci satırda
+        self.assertLessEqual(used_cols(), 2)
+        # Sayfa pencereyi büyütmeye zorlamamalı.
+        self.assertLessEqual(browser.minimumSizeHint().width(), 600)
+
+        browser.resize(1400, 800); app.processEvents()
+        self.assertTrue(top_row_has(browser.sort_combo))  # geniş: tek satır
+        self.assertEqual(used_cols(), 4)
+        browser.set_columns(3); app.processEvents()
+        self.assertEqual(used_cols(), 3)  # çekmece üst sınırı korunur
+        browser.hide()
+
     def test_elide_lines_helper(self):
         from card_widget import elide_lines
         fm = CardWidget({"title": "x"}).title.fontMetrics()
@@ -399,7 +427,7 @@ class TestModpackTabRedesign(unittest.TestCase):
             self.assertEqual(cb.parent(), browser)
         for _, chip in browser.category_chips:
             self.assertFalse(chip.isWindow())
-            self.assertEqual(chip.parent(), browser)
+            self.assertTrue(browser.isAncestorOf(chip))
 
         # Ensure populated CardWidget and all child elements (tags, badges, etc.) are not top-level windows
         sample_data = [{"title": "P1", "author": "A1", "categories": ["adventure", "fps"]}, {"title": "P2", "author": "A2", "categories": ["magic"]}]
