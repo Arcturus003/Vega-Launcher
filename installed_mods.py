@@ -5,7 +5,8 @@ from PySide6.QtGui import QFont
 import os
 import re
 
-from ui_components import safe_open_path, _ensure_minecraft_fonts
+from PySide6.QtCore import QSize
+from ui_components import safe_open_path, _ensure_minecraft_fonts, ui_icon
 from i18n import tx, is_en
 
 _RE_LOADER = re.compile(r'(?:[-_+](fabric|forge|neoforge|quilt)(?:[-_+]|$))', re.IGNORECASE)
@@ -136,6 +137,71 @@ class WorldScannerThread(QThread):
         self.worlds_scanned.emit(results)
 
 
+_META_CACHE: dict = {}
+
+
+def _thread_alive(t) -> bool:
+    """False once deleteLater has destroyed the C++ QThread."""
+    import shiboken6
+    return t is not None and shiboken6.isValid(t)
+
+
+def _mod_key(filename: str) -> str:
+    return filename[:-len(".disabled")] if filename.lower().endswith(".disabled") else filename
+
+
+class ModMetadataThread(QThread):
+    """Reads jar metadata off the UI thread; emits {real_filename: (title, subtitle, unknown)}."""
+    names_ready = Signal(int, dict)
+
+    def __init__(self, mods_dir, filenames, gen, parent=None):
+        super().__init__(parent)
+        self.mods_dir, self.filenames, self.gen = mods_dir, list(filenames), gen
+
+    def run(self):
+        import mod_metadata
+        out = {}
+        for fn in self.filenames:
+            if self.isInterruptionRequested():
+                return
+            path = os.path.join(self.mods_dir, fn)
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            key = (path, st.st_mtime, st.st_size)
+            if key not in _META_CACHE:
+                try:
+                    _META_CACHE[key] = mod_metadata.display_name_for(path)
+                except Exception:  # encrypted/odd jars (RuntimeError, zlib.error…) must not stop the other rows
+                    _META_CACHE[key] = mod_metadata.fast_display_name(fn)
+            out[_mod_key(fn)] = _META_CACHE[key]
+        self.names_ready.emit(self.gen, out)
+
+
+class ModUpdateCheckThread(QThread):
+    """SHA-1 lookup against Modrinth off the UI thread; emits nothing on network/API errors."""
+    updates_ready = Signal(int, dict)
+
+    def __init__(self, mods_dir, filenames, loader, mc_version, gen, parent=None):
+        super().__init__(parent)
+        self.mods_dir, self.filenames = mods_dir, list(filenames)
+        self.loader, self.mc_version, self.gen = loader, mc_version, gen
+
+    def run(self):
+        from mod_manager import find_mod_updates
+        try:
+            result = find_mod_updates(self.mods_dir, self.filenames, self.loader, self.mc_version,
+                                      is_cancelled=self.isInterruptionRequested)
+        except Exception:
+            return  # offline or API error: the chip simply stays hidden
+        if not self.isInterruptionRequested():
+            self.updates_ready.emit(self.gen, result)
+
+
+_UPDATE_CACHE: dict = {}
+
+
 class ModItemWidget(QWidget):
     def __init__(self, filepath, parent_list, lang="tr"):
         super().__init__()
@@ -153,7 +219,8 @@ class ModItemWidget(QWidget):
         
         filename = os.path.basename(self.filepath)
         display_fn = filename[:-9] if self.is_disabled else filename
-        self.title_text, self.subtitle_text = _format_mod_display_name(display_fn)
+        from mod_metadata import fast_display_name
+        self.title_text, self.subtitle_text, self.unknown = fast_display_name(display_fn)
         
         # Subtle file type icon box
         self.icon_box = QFrame()
@@ -176,7 +243,17 @@ class ModItemWidget(QWidget):
         self.name_lbl.setObjectName("ModNameLbl")
         self.name_lbl.setToolTip(f"{self.title_text}\n{filename}")
         self.name_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        text_layout.addWidget(self.name_lbl)
+        name_row = QHBoxLayout()
+        name_row.setSpacing(6)
+        name_row.addWidget(self.name_lbl, 1)
+        self.update_badge = QLabel("")
+        self.update_badge.setStyleSheet(
+            "background: rgba(6, 182, 212, 0.16); color: #67E8F9; border-radius: 5px; padding: 1px 6px;"
+            " font-size: 10px; font-weight: 700; font-family: 'JetBrains Mono', Consolas, monospace;"
+        )
+        self.update_badge.hide()
+        name_row.addWidget(self.update_badge, 0)
+        text_layout.addLayout(name_row)
         
         self.sub_lbl = QLabel(self.subtitle_text)
         self.sub_lbl.setObjectName("ModSubLbl")
@@ -185,14 +262,16 @@ class ModItemWidget(QWidget):
         layout.addLayout(text_layout, 1)
         
         self.toggle_btn = QPushButton()
-        self.toggle_btn.setFixedSize(84, 30)
+        self.toggle_btn.setFixedSize(72, 26)
         self.toggle_btn.setFont(QFont("Monocraft", 10, QFont.Bold))
         self.toggle_btn.setCursor(Qt.PointingHandCursor)
         self.toggle_btn.clicked.connect(lambda x=None: self.toggle_mod())
         layout.addWidget(self.toggle_btn)
         
-        self.del_btn = QPushButton("🗑️")
+        self.del_btn = QPushButton()
         self.del_btn.setObjectName("ModDelBtn")
+        self.del_btn.setIcon(ui_icon("actions", "trash"))
+        self.del_btn.setIconSize(QSize(16, 16))
         self.del_btn.setFixedSize(30, 30)
         self.del_btn.setCursor(Qt.PointingHandCursor)
         self.del_btn.setToolTip(tx("Delete Mod", "Modu Sil"))
@@ -223,22 +302,32 @@ class ModItemWidget(QWidget):
                 background: transparent;
             }
             #ModDelBtn {
-                background-color: #16192C;
-                color: #EF4444;
-                border: 1px solid rgba(239, 68, 68, 0.3);
-                border-top: 1.5px solid rgba(248, 113, 113, 0.4);
-                border-bottom: 2.5px solid #08090F;
+                background-color: transparent;
+                border: 1px solid transparent;
                 border-radius: 6px;
-                font-size: 13px;
                 padding: 0px;
             }
             QPushButton#ModDelBtn:hover {
                 background-color: rgba(239, 68, 68, 0.2);
-                color: #FCA5A5;
                 border: 1px solid #EF4444;
             }
         """)
         self.update_toggle_style()
+        self.apply_display_name(self.title_text, self.subtitle_text, self.unknown)
+
+    def apply_display_name(self, title, subtitle, unknown):
+        self.title_text, self.subtitle_text, self.unknown = title, subtitle, unknown
+        self.name_lbl.setText(title)
+        self.name_lbl.setToolTip(f"{title}\n{os.path.basename(self.filepath)}")
+        self.sub_lbl.setText(subtitle)
+        # Unknown mods show their raw file name in mono so it reads as a file, not a title.
+        self.sub_lbl.setStyleSheet("font-family: 'JetBrains Mono', Consolas, monospace;" if unknown else "")
+        self.update_toggle_style()
+
+    def set_update_badge(self, version):
+        self.update_badge.setText(f"↑ {version}" if version else "")
+        self.update_badge.setToolTip(tx(f"Update available: {version}", f"Güncelleme var: {version}") if version else "")
+        self.update_badge.setVisible(bool(version))
 
     def sizeHint(self):
         from PySide6.QtCore import QSize
@@ -261,7 +350,7 @@ class ModItemWidget(QWidget):
             self.toggle_btn.setToolTip(tx("Disable Mod", "Modu Devre Dışı Bırak"))
             if on_style:
                 self.toggle_btn.setStyleSheet(on_style)
-            self.name_lbl.setStyleSheet("color: #F8FAFC;")
+            self.name_lbl.setStyleSheet("color: #94A3B8;" if getattr(self, "unknown", False) else "color: #F8FAFC;")
 
     def set_language(self, lang="tr"):
         self.lang = lang
@@ -285,6 +374,8 @@ class ModItemWidget(QWidget):
                 self.filepath = new_path
                 self.is_disabled = True
             self.update_toggle_style()
+            if hasattr(self.parent_list, "_filter_mods"):
+                self.parent_list._filter_mods()  # KAPALI count and active chip filter follow the new state
             try:
                 from sound_manager import SoundManager
                 if self.is_disabled:
@@ -326,6 +417,9 @@ class InstalledModsPanel(QWidget):
         super().__init__(parent)
         self.setObjectName("InstalledModsPanel")
         self.current_dir = None
+        from PySide6.QtWidgets import QApplication
+        if QApplication.instance():
+            QApplication.instance().aboutToQuit.connect(self.stop_background_threads)
         self.pdata = None
         self.pid = None
         self.main_window = None
@@ -422,6 +516,27 @@ class InstalledModsPanel(QWidget):
         search_bar_layout.addWidget(self.mod_count_lbl, 0)
 
         m_lay.addLayout(search_bar_layout)
+
+        # Filter chips: TÜMÜ / KAPALI / GÜNCELLEME VAR (the last appears once an update check returns results)
+        self.mod_filter = "all"
+        self._updates = {}
+        chips_lay = QHBoxLayout()
+        chips_lay.setContentsMargins(0, 0, 0, 0)
+        chips_lay.setSpacing(6)
+        self.filter_chips = {}
+        for key in ("all", "disabled", "updates"):
+            chip = QPushButton()
+            chip.setCheckable(True)
+            chip.setCursor(Qt.PointingHandCursor)
+            chip.setObjectName("ModFilterChip")
+            chip.clicked.connect(lambda checked=False, k=key: self._set_mod_filter(k))
+            self.filter_chips[key] = chip
+            chips_lay.addWidget(chip)
+        chips_lay.addStretch()
+        self.filter_chips["all"].setChecked(True)
+        self.filter_chips["updates"].hide()
+        self._style_filter_chips()
+        m_lay.addLayout(chips_lay)
 
         self.mod_list = QListWidget()
         self.mod_list.setStyleSheet("QListWidget { background-color: #111322; border: 1px solid rgba(139, 92, 246, 0.2); border-radius: 8px; outline: none; } QListWidget::item { border-bottom: 1px solid rgba(139, 92, 246, 0.12); padding: 0px; } QListWidget::item:selected { background-color: #1E1A34; border: 1.5px solid #8B5CF6; }")
@@ -626,62 +741,49 @@ class InstalledModsPanel(QWidget):
         try:
             import theme_manager
             t = theme_manager.get_theme(theme_key)
-            grad_start = t.get("gradient_start", "#7C3AED")
             primary = t.get("primary", "#8B5CF6")
-            bevel_top = t.get("bevel_top", "#A78BFA")
-            bevel_bottom = t.get("bevel_bottom", "#4C1D95")
             pressed = t.get("pressed", "#6D28D9")
             glow = t.get("glow", "#C084FC")
         except Exception:
-            grad_start = "#7C3AED"
             primary = "#8B5CF6"
-            bevel_top = "#A78BFA"
-            bevel_bottom = "#4C1D95"
             pressed = "#6D28D9"
             glow = "#C084FC"
 
         self._cached_on_style = f"""
             QPushButton {{
-                background-color: {grad_start};
-                color: #FFFFFF;
-                border: 1px solid {pressed};
-                border-top: 1.5px solid {bevel_top};
-                border-left: 1px solid {primary};
-                border-right: 1px solid {pressed};
-                border-bottom: 2.5px solid {bevel_bottom};
+                background-color: transparent;
+                color: {glow};
+                border: 1px solid {primary};
                 border-radius: 6px;
                 font-family: 'Minecraft Five', 'Segoe UI', sans-serif;
                 font-weight: 700;
-                font-size: 10pt;
+                font-size: 9pt;
                 letter-spacing: 0.5px;
                 padding: 0px;
             }}
             QPushButton:hover {{
-                background-color: {primary};
-                border-top: 1.5px solid {glow};
+                background-color: rgba(139, 92, 246, 0.14);
+                color: #FFFFFF;
             }}
             QPushButton:pressed {{
                 background-color: {pressed};
-                border-top: 2.5px solid {bevel_bottom};
-                border-bottom: 1px solid {bevel_top};
             }}
         """
+        # Outlined, not filled: the only filled accent on the profile screen is OYNA.
         self._cached_off_style = """
             QPushButton {
-                background-color: #16192C;
-                color: #94A3B8;
-                border: 1px solid rgba(139, 92, 246, 0.2);
-                border-top: 1px solid rgba(139, 92, 246, 0.3);
-                border-bottom: 2px solid #08090F;
+                background-color: transparent;
+                color: #64748B;
+                border: 1px solid #334155;
                 border-radius: 6px;
                 font-family: 'Minecraft Five', 'Segoe UI', sans-serif;
                 font-weight: 700;
-                font-size: 10pt;
+                font-size: 9pt;
                 letter-spacing: 0.5px;
                 padding: 0px;
             }
             QPushButton:hover {
-                background-color: #201D38;
+                background-color: #16192C;
                 color: #CBD5E1;
                 border: 1px solid rgba(168, 85, 247, 0.45);
             }
@@ -800,6 +902,8 @@ class InstalledModsPanel(QWidget):
     def set_language(self, lang="tr"):
         self.lang = lang
         en = is_en(lang)
+        if hasattr(self, "mod_list"):
+            self._filter_mods()  # re-labels the filter chips
         tab_labels = (
             ["MODS", "WORLDS", "SCREENSHOTS", "LOGS / CRASH"]
             if en else
@@ -869,6 +973,10 @@ class InstalledModsPanel(QWidget):
             self.mod_search_input.blockSignals(True)
             self.mod_search_input.clear()
             self.mod_search_input.blockSignals(False)
+        if hasattr(self, "filter_chips"):
+            self.mod_filter = "all"
+            for k, chip in self.filter_chips.items():
+                chip.setChecked(k == "all")
         if main_window and hasattr(main_window, "settings"):
             new_lang = (main_window.settings or {}).get("language", "tr")
             if getattr(self, "lang", None) != new_lang:
@@ -876,28 +984,64 @@ class InstalledModsPanel(QWidget):
             
         self.switch_sub_tab(self.sub_stack.currentIndex())
 
+    def _set_mod_filter(self, key):
+        self.mod_filter = key
+        for k, chip in self.filter_chips.items():
+            chip.setChecked(k == key)
+        self._filter_mods()
+
+    def _style_filter_chips(self):
+        for chip in self.filter_chips.values():
+            chip.setStyleSheet(
+                "QPushButton#ModFilterChip { background: transparent; color: #94A3B8; border: 1px solid rgba(139, 92, 246, 0.22);"
+                " border-radius: 11px; padding: 3px 12px; font-size: 11px; font-weight: 700; }"
+                " QPushButton#ModFilterChip:checked { background: rgba(139, 92, 246, 0.22); color: #F8FAFC; border-color: transparent; }"
+                " QPushButton#ModFilterChip:hover { color: #F8FAFC; }"
+            )
+
+    def _refresh_filter_counts(self, total, disabled, updates):
+        if not hasattr(self, "filter_chips"):
+            return
+        self.filter_chips["all"].setText(f"{tx('ALL', 'TÜMÜ')} {total}")
+        self.filter_chips["disabled"].setText(f"{tx('DISABLED', 'KAPALI')} {disabled}")
+        self.filter_chips["updates"].setText(f"{tx('UPDATES', 'GÜNCELLEME VAR')} {updates}")
+        self.filter_chips["updates"].setVisible(bool(self._updates))
+        if not self._updates and self.mod_filter == "updates":
+            self._set_mod_filter("all")  # the chip just vanished; don't strand the user on an empty list
+
     def _filter_mods(self, query: str = None):
         if query is None:
             query = self.mod_search_input.text() if hasattr(self, "mod_search_input") else ""
         query = query.strip().lower()
+        mode = getattr(self, "mod_filter", "all")
+        updates = getattr(self, "_updates", {})
         visible_count = 0
-        total_count = 0
+        total_count = disabled_count = update_count = 0
         for i in range(self.mod_list.count()):
             item = self.mod_list.item(i)
             if item.flags() == Qt.NoItemFlags:
                 continue
             total_count += 1
+            w = self.mod_list.itemWidget(item)
+            is_disabled = bool(w and getattr(w, "is_disabled", False))
+            has_update = bool(w and _mod_key(os.path.basename(w.filepath)) in updates)
+            disabled_count += is_disabled
+            update_count += has_update
             search_str = item.data(Qt.UserRole)
             if not search_str:
-                w = self.mod_list.itemWidget(item)
                 if w and hasattr(w, "title_text"):
                     search_str = f"{w.title_text} {getattr(w, 'subtitle_text', '')} {os.path.basename(getattr(w, 'filepath', ''))}".lower()
             matches = (not query) or (query in (search_str or ""))
+            if mode == "disabled":
+                matches = matches and is_disabled
+            elif mode == "updates":
+                matches = matches and has_update
             item.setHidden(not matches)
             if matches:
                 visible_count += 1
         total_expected = len(getattr(self, "_pending_mods", [])) if getattr(self, "_pending_mods", None) else total_count
         self._update_mod_count_label(visible_count, total_expected)
+        self._refresh_filter_counts(total_expected, disabled_count, update_count)
 
     def _update_mod_count_label(self, visible_count: int, total_count: int):
         if not hasattr(self, "mod_count_lbl"):
@@ -943,7 +1087,79 @@ class InstalledModsPanel(QWidget):
         self._pending_idx = 0
         self._last_loaded_count = len(mods)
         self._is_batch_loading = True
+        self._names = {}
+        self._interrupt_workers()  # results of older runs are dropped by gen anyway; stop their disk/network work
         self._load_mod_batch(gen, initial=True)
+        self._meta_thread = ModMetadataThread(self.current_dir, mods, gen, parent=self)
+        self._meta_thread.names_ready.connect(self._on_names_ready)
+        self._meta_thread.finished.connect(self._meta_thread.deleteLater)
+        self._meta_threads = [t for t in getattr(self, "_meta_threads", []) if _thread_alive(t)] + [self._meta_thread]
+        self._meta_thread.start()
+        self._start_update_check(mods, gen)
+
+    def _start_update_check(self, mods, gen):
+        self._updates = {}
+        pdata = getattr(self, "pdata", None)
+        if not pdata:
+            return  # Dungeons / no profile: nothing to check against Modrinth
+        from mod_manager import detect_profile_loader
+        from runtime_provisioner import RuntimeProvisioner
+        loader = detect_profile_loader(pdata) or ""
+        mc_version = pdata.get("game_version") or RuntimeProvisioner.extract_base_version(pdata.get("version"), default=None) or ""
+        cache_key = (self.current_dir, getattr(self, "_last_dir_mtime", -1))
+        if cache_key in _UPDATE_CACHE:
+            self._update_cache_key = None
+            self._on_updates_ready(gen, _UPDATE_CACHE[cache_key])
+            return
+        self._update_cache_key = cache_key
+        self._update_thread = ModUpdateCheckThread(self.current_dir, mods, loader, mc_version, gen, parent=self)
+        # Bound method (not a lambda) so the slot runs queued on the GUI thread.
+        self._update_thread.updates_ready.connect(self._on_updates_ready)
+        self._update_thread.finished.connect(self._update_thread.deleteLater)
+        self._update_threads = [t for t in getattr(self, "_update_threads", []) if _thread_alive(t)] + [self._update_thread]
+        self._update_thread.start()
+
+    def _on_updates_ready(self, gen, updates):
+        if gen != getattr(self, "_mod_load_gen", 0):
+            return
+        if getattr(self, "_update_cache_key", None):
+            _UPDATE_CACHE[self._update_cache_key] = dict(updates)
+        self._updates = dict(updates)
+        for i in range(self.mod_list.count()):
+            self._apply_name_to_item(self.mod_list.item(i))
+        self._filter_mods()
+
+    def _interrupt_workers(self):
+        for t in getattr(self, "_meta_threads", []) + getattr(self, "_update_threads", []):
+            if _thread_alive(t):
+                t.requestInterruption()
+
+    def stop_background_threads(self):
+        """Called on app quit: a QThread destroyed while running aborts the process.
+        Workers check interruption per file and the HTTP call times out in ≤15 s, so an unbounded wait ends."""
+        self._interrupt_workers()
+        for t in getattr(self, "_meta_threads", []) + getattr(self, "_update_threads", []):
+            if _thread_alive(t):
+                t.wait()
+
+    def _on_names_ready(self, gen, names):
+        if gen != getattr(self, "_mod_load_gen", 0):
+            return  # results for a list that has since been reloaded
+        self._names = names
+        for i in range(self.mod_list.count()):
+            self._apply_name_to_item(self.mod_list.item(i))
+        self._filter_mods()
+
+    def _apply_name_to_item(self, item):
+        w = self.mod_list.itemWidget(item)
+        if not w or not hasattr(w, "apply_display_name"):
+            return
+        key = _mod_key(os.path.basename(w.filepath))
+        w.set_update_badge(getattr(self, "_updates", {}).get(key))
+        name = getattr(self, "_names", {}).get(key)
+        if name:
+            w.apply_display_name(*name)
+            item.setData(Qt.UserRole, f"{name[0]} {name[1]} {os.path.basename(w.filepath)}".lower())
 
     def _load_mod_batch(self, gen, initial=False):
         if getattr(self, "_mod_load_gen", 0) != gen:
@@ -964,9 +1180,10 @@ class InstalledModsPanel(QWidget):
                 item.setSizeHint(QSize(100, 54))
                 search_str = f"{widget.title_text} {widget.subtitle_text} {mod}".lower()
                 item.setData(Qt.UserRole, search_str)
-                if query and query not in search_str:
-                    item.setHidden(True)
                 self.mod_list.setItemWidget(item, widget)
+                self._apply_name_to_item(item)  # metadata may already be in from the background thread
+                if query and query not in (item.data(Qt.UserRole) or ""):
+                    item.setHidden(True)
         finally:
             self.mod_list.blockSignals(False)
             self.mod_list.setUpdatesEnabled(True)
@@ -975,8 +1192,7 @@ class InstalledModsPanel(QWidget):
         total = len(self._pending_mods)
         self._last_loaded_count = total
         self._is_batch_loading = self._pending_idx < total
-        current_count = self.mod_list.count()
-        self._update_mod_count_label(current_count, total)
+        self._filter_mods()  # applies search + chip filter to the new rows and refreshes counts
         
         if self._pending_idx < total:
             QTimer.singleShot(16, lambda: self._load_mod_batch(gen))
