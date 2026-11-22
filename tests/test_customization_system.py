@@ -377,6 +377,26 @@ class TestCustomizationSystem(unittest.TestCase):
             self.assertEqual(overlay.get_preset(), preset)
             self.assertTrue(len(overlay._active_sprites) > 0, f"Preset {preset} should have loaded sprites")
 
+    def test_window_size_never_exceeds_available_screen(self):
+        import unittest.mock as mock
+        from main import VegaLauncher
+        with tempfile.TemporaryDirectory() as tmp_dir, \
+             mock.patch("main.ProjectDetailsThread"), \
+             mock.patch("main.ModrinthSearchThread"):
+            launcher = VegaLauncher(data_dir=tmp_dir)
+            try:
+                avail = QApplication.primaryScreen().availableGeometry()
+                for mode, extra in (("remember", {"last_width": avail.width() + 400, "last_height": avail.height() + 300}),
+                                    ("1440x810", {}), ("auto", {})):
+                    launcher.settings.update({"window_size": mode, **extra})
+                    launcher.apply_window_size_setting()
+                    geo = launcher.frameGeometry()
+                    self.assertLessEqual(geo.width(), avail.width(), mode)
+                    self.assertLessEqual(geo.height(), avail.height(), mode)
+                    self.assertTrue(avail.contains(geo.topLeft()), mode)
+            finally:
+                launcher.close()
+
     def test_settings_persistence_and_defaults(self):
         import unittest.mock as mock
         from main import VegaLauncher, DEFAULT_SETTINGS

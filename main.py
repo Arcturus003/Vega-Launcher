@@ -320,8 +320,16 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         screen = QApplication.primaryScreen()
         if screen:
             avail = screen.availableGeometry()
+            # Seçilen/hatırlanan boyut ekrandan büyük olamaz (görev çubuğu dahil kullanılabilir alan).
+            frame_w = self.frameGeometry().width() - self.width()
+            frame_h = self.frameGeometry().height() - self.height()
+            fit_w = min(self.width(), avail.width() - frame_w)
+            fit_h = min(self.height(), avail.height() - frame_h)
+            if (fit_w, fit_h) != (self.width(), self.height()):
+                self.resize(fit_w, fit_h)
             geo = self.frameGeometry()
             geo.moveCenter(avail.center())
+            geo.moveTopLeft(QPoint(max(geo.left(), avail.left()), max(geo.top(), avail.top())))
             self.move(geo.topLeft())
 
     @staticmethod
