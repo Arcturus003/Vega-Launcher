@@ -360,6 +360,34 @@ class PlayButton(QPushButton):
             m.setEnabled(enabled)
 
 
+class ElidedLabel(QLabel):
+    """Single-line label that shortens with '…' to its width and keeps the full text in the tooltip."""
+    FALLBACK_WIDTH = 420  # used before the widget is laid out/shown
+
+    def __init__(self, text="", parent=None):
+        super().__init__(parent)
+        self._full = ""
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.set_full_text(text)
+
+    def set_full_text(self, text):
+        self._full = text or ""
+        self.setToolTip(self._full)
+        self._elide()
+
+    def full_text(self):
+        return self._full
+
+    def _elide(self):
+        self.ensurePolished()  # stylesheet font size must be applied before measuring
+        width = self.width() if self.isVisible() and self.width() > 0 else self.FALLBACK_WIDTH
+        super().setText(self.fontMetrics().elidedText(self._full, Qt.ElideRight, width))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._elide()
+
+
 class MirrorProgressBar(QProgressBar):
     visibility_changed = Signal(bool)
 
