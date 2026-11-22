@@ -90,6 +90,20 @@ class TestCardPlayMirror(unittest.TestCase):
         self.assertFalse(card.isEnabled())
 
 
+class TestNavIcons(unittest.TestCase):
+    def test_nav_buttons_have_icons_and_original_labels(self):
+        from ui_components import NavBar
+        nav = NavBar()
+        try:
+            for key in ("home", "packs", "mods", "shaders", "server"):
+                self.assertFalse(nav.btns[key].icon().pixmap(18, 18).isNull(), key)  # file actually loaded
+            self.assertEqual(nav.btns["home"].text(), "Profiller")
+            self.assertEqual(nav.btns["server"].text(), "Sunucum")
+        finally:
+            import shiboken6
+            shiboken6.delete(nav)
+
+
 class TestSlimBarInLauncher(unittest.TestCase):
     def setUp(self):
         import tempfile
