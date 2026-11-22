@@ -19,6 +19,17 @@ unprotect_token = AuthenticationVault.decrypt_secret
 needs_rebind_token = AuthenticationVault.needs_rebind
 
 
+def sort_profiles_by_recent(profiles: dict[str, dict]) -> list[str]:
+    """Profile ids, most recently played first; ones never played keep their order at the end."""
+    played = sorted(
+        (pid for pid, p in profiles.items() if (p or {}).get("last_played")),
+        key=lambda pid: profiles[pid]["last_played"],
+        reverse=True,
+    )
+    seen = set(played)
+    return played + [pid for pid in profiles if pid not in seen]
+
+
 DEFAULT_SETTINGS: dict[str, Any] = {
 
     "language": "tr",
@@ -568,7 +579,7 @@ class ProfileAndConfigStore:
         self.update_profile(
             profiles,
             profile_id,
-            {"playtime": new_total},
+            {"playtime": new_total, "last_played": int(time.time())},
             ms_login=ms_login,
             settings=settings,
             sync_standard=sync_standard,
@@ -736,7 +747,7 @@ class ProfileSessionManager:
         new_total = cur + seconds
         self.update_profile(
             profile_id,
-            {"playtime": new_total},
+            {"playtime": new_total, "last_played": int(time.time())},
             ms_login=ms_login,
             settings=settings,
             sync_standard=sync_standard,
