@@ -10,10 +10,10 @@ _TITLE_SPLIT = re.compile(r"\s{2,}|\s+-\s+")
 
 
 def split_profile_title(name: str) -> tuple[str, str]:
-    """'Pack  Subtitle' or 'Pack - Subtitle' -> ('Pack', 'Subtitle'); otherwise (name, '')."""
-    parts = _TITLE_SPLIT.split((name or "").strip(), maxsplit=1)
-    if len(parts) == 2 and parts[0] and parts[1]:
-        return parts[0].strip(), parts[1].strip()
+    """'Pack  A  B' or 'Pack - A - B' -> ('Pack', 'A · B'); otherwise (name, '')."""
+    parts = [p.strip() for p in _TITLE_SPLIT.split((name or "").strip()) if p.strip()]
+    if len(parts) >= 2:
+        return parts[0], " · ".join(parts[1:])
     return (name or "").strip(), ""
 
 

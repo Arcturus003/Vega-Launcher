@@ -43,7 +43,7 @@ from mod_manager import (
     DEFAULT_CURSEFORGE_CATALOG,
 )
 from curseforge_api import CurseForgeAPI
-from ui_components import NavBar, ActionBar, CardPlayButton, ElidedLabel, safe_open_path
+from ui_components import NavBar, ActionBar, CardPlayButton, ElidedLabel, safe_open_path, ui_icon
 from profile_switcher import ProfileSwitcherPopup, split_profile_title
 from installed_mods import InstalledModsPanel
 from card_widget import CardWidget, ImageLoaderThread, format_number, _ICON_CACHE
@@ -544,21 +544,25 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         icons_lay.setSpacing(6)
         icons_lay.addStretch()
 
-        self.hero_edit_btn = QPushButton("✏️")
+        self.hero_edit_btn = QPushButton()
         self.hero_edit_btn.setToolTip("Profili Düzenle")
         self.hero_edit_btn.clicked.connect(self.edit_profile)
 
-        self.hero_open_folder = QPushButton("📂")
+        self.hero_open_folder = QPushButton()
         self.hero_open_folder.setToolTip("Klasörü Aç")
         self.hero_open_folder.clicked.connect(self.open_profile_folder)
 
-        self.hero_more_btn = QPushButton("⋯")
+        self.hero_more_btn = QPushButton()
+        self.hero_more_btn.setToolTip("Diğer")
         self.hero_more_btn.clicked.connect(lambda checked=False: self._show_hero_more_menu())
 
-        for b in (self.hero_edit_btn, self.hero_open_folder, self.hero_more_btn):
+        for b, icon_name in ((self.hero_edit_btn, "edit"), (self.hero_open_folder, "folder"), (self.hero_more_btn, "more")):
             b.setObjectName("HeroActionBtn")
             b.setCursor(Qt.PointingHandCursor)
-            b.setFixedSize(36, 32)
+            b.setFixedSize(40, 34)
+            b.setIcon(ui_icon("actions", icon_name))
+            b.setIconSize(QSize(18, 18))
+            b.setStyleSheet("QPushButton#HeroActionBtn { padding: 0; }")
             icons_lay.addWidget(b)
         icons_lay.addStretch()
         hero_actions_lay.addLayout(icons_lay)
@@ -705,6 +709,8 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
 
         self.installed_mods_panel = InstalledModsPanel()
         self.installed_mods_panel.setVisible(False)
+        # Embedded under the card: align its edges with the card instead of its old drawer padding.
+        self.installed_mods_panel.layout().setContentsMargins(0, 0, 0, 0)
         profile_layout.addWidget(self.installed_mods_panel, 1)
 
         self.splitter.addWidget(self.right_stack)
@@ -788,6 +794,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
             self.hero_edit_btn.setToolTip(tx("Edit Profile", "Profili Düzenle"))
             self.hero_shortcut_btn.setText(tx("Desktop Shortcut", "Masaüstü Kısayolu"))
             self.hero_open_folder.setToolTip(tx("Open Folder", "Klasörü Aç"))
+            self.hero_more_btn.setToolTip(tx("More", "Diğer"))
             self.add_profile_btn.setText(tx("+ New Profile", "+ Yeni Profil"))
             self.install_file_btn.setText(tx("Install Zip", "Zip'ten Kur"))
             self.profile_search.setPlaceholderText(tx("Search profiles...", "Profillerde ara..."))
