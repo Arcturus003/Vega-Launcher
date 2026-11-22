@@ -1,7 +1,7 @@
 from PySide6.QtWidgets import (QPushButton, QLabel, QProgressBar, QSpacerItem, QSizePolicy, QFrame, QComboBox,
                                QHBoxLayout, QVBoxLayout, QMenu)
-from PySide6.QtCore import Qt, Signal, QPoint
-from PySide6.QtGui import QFontDatabase, QColor, QFont, QPainter, QPainterPath
+from PySide6.QtCore import Qt, Signal, QPoint, QSize
+from PySide6.QtGui import QFontDatabase, QColor, QFont, QIcon, QPainter, QPainterPath
 import os
 import time
 from i18n import tx
@@ -218,8 +218,14 @@ class NavBar(QFrame):
             "server": "Sunucum"
         }
         
+        icon_files = {"home": "profiles", "packs": "packs", "mods": "mods", "shaders": "shaders", "server": "server"}
+        from particle_overlay import get_particles_dir
+        icons_dir = os.path.join(os.path.dirname(get_particles_dir()), "icons", "nav")
         for key, text in tabs.items():
             btn = NavButton(text)
+            if key in icon_files:
+                btn.setIcon(QIcon(os.path.join(icons_dir, f"{icon_files[key]}.svg")))
+                btn.setIconSize(QSize(18, 18))
             btn.clicked.connect(lambda checked=False, k=key: self.on_nav_click(k))
             self.btns[key] = btn
             layout.addWidget(btn)
