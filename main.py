@@ -736,9 +736,13 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         self.particle_overlay.resize(self.size())
         self.particle_overlay.raise_()
 
-        # Durum çubuğu
+        # Durum çubuğu: hidden; its messages feed the card OYNA's status line while a launch is busy.
         self.statusBar().setStyleSheet("")
+        self.statusBar().messageChanged.connect(self._on_status_message)
         self.statusBar().showMessage("Vega Launcher hazır — Profil seçip OYNA'ya basın!")
+        self.statusBar().hide()
+        if getattr(self, "_current_tab_key", None) == "home":
+            self.action_bar.hide()
         self.start_update_checker()
 
     def resizeEvent(self, event):
@@ -1112,6 +1116,10 @@ oLink.Save
                 self.particle_overlay.resume()
                 self.particle_overlay.raise_()
 
+        if hasattr(self, "action_bar"):
+            # Profiller has OYNA on the card; every other screen keeps the slim bar.
+            self.action_bar.setVisible(key != "home")
+
         if key == "home":
             # The mods panel lives under the profile card now; the side drawer stays closed here.
             self.right_stack.hide()
@@ -1320,6 +1328,10 @@ oLink.Save
             """)
         else:
             self.hero_card.setStyleSheet("")
+
+    def _on_status_message(self, text):
+        busy = not self.action_bar.progress.isHidden() or not self.action_bar.play_btn.isEnabled()
+        self.card_play_btn.set_subtext(text if busy else "")
 
     def open_profile_switcher(self):
         self.profile_switcher.open_below(self.hero_switch_btn)
