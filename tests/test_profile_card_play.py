@@ -36,6 +36,11 @@ class TestCardPlayMirror(unittest.TestCase):
 
     def tearDown(self):
         i18n.set_language("tr")
+        # Unparented widgets left for interpreter shutdown crash PySide on exit; delete them while Qt is alive.
+        import shiboken6
+        for w in (self.card, self.bar):
+            if shiboken6.isValid(w):
+                shiboken6.delete(w)
 
     def test_text_and_enabled_mirror(self):
         self.bar.play_btn.setText("İndiriliyor...")
