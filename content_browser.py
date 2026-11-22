@@ -635,6 +635,7 @@ class ModrinthBrowser(QWidget):
         
         self.search_input = QLineEdit()
         self.search_input.setFixedHeight(38)
+        self.search_input.setMinimumWidth(220)
         self.search_input.setPlaceholderText(f"{project_type.capitalize()} ara... (Yazmaya başlayın)")
         self.search_input.textChanged.connect(self.on_text_changed)
         top_row.addWidget(self.search_input, 1)
@@ -721,7 +722,8 @@ class ModrinthBrowser(QWidget):
         # Uzun seçenek metinleri pencereyi genişletmesin; açılır liste yine tam metni gösterir.
         for cb in (self.sort_combo, self.version_combo, self.loader_combo):
             cb.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-            cb.setMinimumContentsLength(12)
+            cb.setMinimumContentsLength(20)
+            cb.setMinimumWidth(140)  # çekmece açıkken daralabilsin, arama kutusu ezilmesin
             cb.view().setMinimumWidth(cb.view().sizeHintForColumn(0) + 24)
 
         # For modpacks, default to "all" so catalog isn't constrained to the active profile's version/loader
