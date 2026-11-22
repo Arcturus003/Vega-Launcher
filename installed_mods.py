@@ -170,6 +170,28 @@ class ModMetadataThread(QThread):
         self.names_ready.emit(self.gen, out)
 
 
+class ModUpdateCheckThread(QThread):
+    """SHA-1 lookup against Modrinth off the UI thread; emits nothing on network/API errors."""
+    updates_ready = Signal(int, dict)
+
+    def __init__(self, mods_dir, filenames, loader, mc_version, gen, parent=None):
+        super().__init__(parent)
+        self.mods_dir, self.filenames = mods_dir, list(filenames)
+        self.loader, self.mc_version, self.gen = loader, mc_version, gen
+
+    def run(self):
+        from mod_manager import find_mod_updates
+        try:
+            result = find_mod_updates(self.mods_dir, self.filenames, self.loader, self.mc_version)
+        except Exception:
+            return  # offline or API error: the chip simply stays hidden
+        if not self.isInterruptionRequested():
+            self.updates_ready.emit(self.gen, result)
+
+
+_UPDATE_CACHE: dict = {}
+
+
 class ModItemWidget(QWidget):
     def __init__(self, filepath, parent_list, lang="tr"):
         super().__init__()
@@ -211,7 +233,17 @@ class ModItemWidget(QWidget):
         self.name_lbl.setObjectName("ModNameLbl")
         self.name_lbl.setToolTip(f"{self.title_text}\n{filename}")
         self.name_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        text_layout.addWidget(self.name_lbl)
+        name_row = QHBoxLayout()
+        name_row.setSpacing(6)
+        name_row.addWidget(self.name_lbl, 1)
+        self.update_badge = QLabel("")
+        self.update_badge.setStyleSheet(
+            "background: rgba(6, 182, 212, 0.16); color: #67E8F9; border-radius: 5px; padding: 1px 6px;"
+            " font-size: 10px; font-weight: 700; font-family: 'JetBrains Mono', Consolas, monospace;"
+        )
+        self.update_badge.hide()
+        name_row.addWidget(self.update_badge, 0)
+        text_layout.addLayout(name_row)
         
         self.sub_lbl = QLabel(self.subtitle_text)
         self.sub_lbl.setObjectName("ModSubLbl")
@@ -281,6 +313,11 @@ class ModItemWidget(QWidget):
         # Unknown mods show their raw file name in mono so it reads as a file, not a title.
         self.sub_lbl.setStyleSheet("font-family: 'JetBrains Mono', Consolas, monospace;" if unknown else "")
         self.update_toggle_style()
+
+    def set_update_badge(self, version):
+        self.update_badge.setText(f"↑ {version}" if version else "")
+        self.update_badge.setToolTip(tx(f"Update available: {version}", f"Güncelleme var: {version}") if version else "")
+        self.update_badge.setVisible(bool(version))
 
     def sizeHint(self):
         from PySide6.QtCore import QSize
@@ -1040,6 +1077,38 @@ class InstalledModsPanel(QWidget):
         self._meta_thread.names_ready.connect(self._on_names_ready)
         self._meta_threads = [t for t in getattr(self, "_meta_threads", []) if t.isRunning()] + [self._meta_thread]
         self._meta_thread.start()
+        self._start_update_check(mods, gen)
+
+    def _start_update_check(self, mods, gen):
+        self._updates = {}
+        pdata = getattr(self, "pdata", None)
+        if not pdata:
+            return  # Dungeons / no profile: nothing to check against Modrinth
+        from mod_manager import detect_profile_loader
+        from runtime_provisioner import RuntimeProvisioner
+        loader = detect_profile_loader(pdata) or ""
+        mc_version = pdata.get("game_version") or RuntimeProvisioner.extract_base_version(pdata.get("version"), default=None) or ""
+        cache_key = (self.current_dir, getattr(self, "_last_dir_mtime", -1))
+        if cache_key in _UPDATE_CACHE:
+            self._update_cache_key = None
+            self._on_updates_ready(gen, _UPDATE_CACHE[cache_key])
+            return
+        self._update_cache_key = cache_key
+        self._update_thread = ModUpdateCheckThread(self.current_dir, mods, loader, mc_version, gen, parent=self)
+        # Bound method (not a lambda) so the slot runs queued on the GUI thread.
+        self._update_thread.updates_ready.connect(self._on_updates_ready)
+        self._update_threads = [t for t in getattr(self, "_update_threads", []) if t.isRunning()] + [self._update_thread]
+        self._update_thread.start()
+
+    def _on_updates_ready(self, gen, updates):
+        if gen != getattr(self, "_mod_load_gen", 0):
+            return
+        if getattr(self, "_update_cache_key", None):
+            _UPDATE_CACHE[self._update_cache_key] = dict(updates)
+        self._updates = dict(updates)
+        for i in range(self.mod_list.count()):
+            self._apply_name_to_item(self.mod_list.item(i))
+        self._filter_mods()
 
     def stop_background_threads(self):
         """Called on app quit: a QThread destroyed while running aborts the process."""
@@ -1060,7 +1129,9 @@ class InstalledModsPanel(QWidget):
         w = self.mod_list.itemWidget(item)
         if not w or not hasattr(w, "apply_display_name"):
             return
-        name = getattr(self, "_names", {}).get(_mod_key(os.path.basename(w.filepath)))
+        key = _mod_key(os.path.basename(w.filepath))
+        w.set_update_badge(getattr(self, "_updates", {}).get(key))
+        name = getattr(self, "_names", {}).get(key)
         if name:
             w.apply_display_name(*name)
             item.setData(Qt.UserRole, f"{name[0]} {name[1]} {os.path.basename(w.filepath)}".lower())

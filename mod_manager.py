@@ -242,6 +242,18 @@ class ModrinthAPI:
         return response.json()
 
     @staticmethod
+    def check_version_updates(file_hashes, loaders=None, game_versions=None, algorithm="sha1"):
+        """{hash: latest compatible version} via /version_files/update. Raises on network/API errors."""
+        payload = {"hashes": list(file_hashes), "algorithm": algorithm}
+        if loaders:
+            payload["loaders"] = list(loaders)
+        if game_versions:
+            payload["game_versions"] = list(game_versions)
+        response = ModrinthAPI._post(f"{ModrinthAPI.BASE_URL}/version_files/update", json=payload, timeout=30)
+        response.raise_for_status()
+        return response.json()
+
+    @staticmethod
     def search_projects(query, project_type="mod", index="relevance", limit=12, version=None, loader=None, category=None):
         url = f"{ModrinthAPI.BASE_URL}/search"
         facets = [[f"project_type:{project_type}"]]
@@ -1342,3 +1354,40 @@ class UpdateCheckerThread(QThread):
                 self.update_available.emit(profile_id, art.version_id, art.url)
         except Exception as e:
             print(f"UpdateCheckerThread Hatası: {e}")
+
+
+def _sha1_file(path: str) -> str:
+    import hashlib
+    h = hashlib.sha1()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def find_mod_updates(mods_dir: str, filenames: list[str], loader: str, mc_version: str, api=ModrinthAPI) -> dict[str, str]:
+    """{real_filename: newer version_number} for mods whose latest compatible Modrinth file differs (SHA-1)."""
+    loader = (loader or "").lower()
+    if not loader or loader == "vanilla" or not mc_version:
+        return {}
+    loaders = ["quilt", "fabric"] if loader == "quilt" else [loader]
+    hash_to_name: dict[str, str] = {}
+    for fn in filenames:
+        path = os.path.join(mods_dir, fn)
+        if not os.path.isfile(path):
+            continue
+        real = fn[: -len(".disabled")] if fn.lower().endswith(".disabled") else fn
+        hash_to_name[_sha1_file(path)] = real
+    if not hash_to_name:
+        return {}
+    latest = api.check_version_updates(list(hash_to_name), loaders=loaders, game_versions=[mc_version], algorithm="sha1") or {}
+    updates: dict[str, str] = {}
+    for h, ver in latest.items():
+        files = (ver or {}).get("files") or []
+        if not files or h not in hash_to_name:
+            continue
+        primary = next((f for f in files if f.get("primary")), files[0])
+        new_sha1 = (primary.get("hashes") or {}).get("sha1")
+        if new_sha1 and new_sha1 != h:
+            updates[hash_to_name[h]] = str(ver.get("version_number") or "")
+    return updates
