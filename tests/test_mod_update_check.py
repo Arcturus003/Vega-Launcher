@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from mod_manager import ModrinthAPI, find_mod_updates
+from mod_manager import ModrinthAPI, apply_mod_updates, find_mod_update_files, find_mod_updates
 
 
 def sha1_of(path):
@@ -104,6 +104,76 @@ class TestFindModUpdates(unittest.TestCase):
         self.assertEqual(post.call_args.kwargs["json"],
                          {"hashes": ["h"], "algorithm": "sha1", "loaders": ["fabric"], "game_versions": ["1.21.1"]})
         resp.raise_for_status.assert_called_once()
+
+
+class TestApplyModUpdates(unittest.TestCase):
+    NEW = b"new jar bytes"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = self.tmp.name
+        for name in ("a-1.0.jar", "b-1.0.jar.disabled"):
+            with open(os.path.join(self.d, name), "wb") as f:
+                f.write(b"old")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def info(self, filename, data=NEW):
+        return {"version": "2.0", "url": "https://cdn.modrinth.com/x/" + filename, "filename": filename,
+                "sha1": hashlib.sha1(data).hexdigest()}
+
+    def fake_download(self, data=NEW, ok=True):
+        def dl(url, dest):
+            if ok:
+                with open(dest, "wb") as f:
+                    f.write(data)
+            return ok
+        return dl
+
+    def test_details_carry_url_filename_and_sha1(self):
+        a = sha1_of(os.path.join(self.d, "a-1.0.jar"))
+        api = FakeApi({a: {"version_number": "2.0", "game_versions": ["1.21.1"], "loaders": ["fabric"],
+                           "files": [{"primary": True, "url": "https://cdn/a-2.0.jar", "filename": "a-2.0.jar",
+                                      "hashes": {"sha1": "zzz"}}]}})
+        self.assertEqual(find_mod_update_files(self.d, ["a-1.0.jar"], "fabric", "1.21.1", api=api),
+                         {"a-1.0.jar": {"version": "2.0", "url": "https://cdn/a-2.0.jar", "filename": "a-2.0.jar", "sha1": "zzz"}})
+
+    def test_replaces_old_jar_with_verified_new_one(self):
+        ok, failed = apply_mod_updates(self.d, {"a-1.0.jar": self.info("a-2.0.jar")}, download=self.fake_download())
+        self.assertEqual((ok, failed), (["a-1.0.jar"], []))
+        self.assertEqual(sorted(os.listdir(self.d)), ["a-2.0.jar", "b-1.0.jar.disabled"])
+
+    def test_disabled_mod_stays_disabled(self):
+        apply_mod_updates(self.d, {"b-1.0.jar": self.info("b-2.0.jar")}, download=self.fake_download())
+        self.assertEqual(sorted(os.listdir(self.d)), ["a-1.0.jar", "b-2.0.jar.disabled"])
+
+    def test_hash_mismatch_keeps_old_file(self):
+        ok, failed = apply_mod_updates(self.d, {"a-1.0.jar": self.info("a-2.0.jar")},
+                                       download=self.fake_download(data=b"tampered"))
+        self.assertEqual((ok, failed), ([], ["a-1.0.jar"]))
+        self.assertEqual(sorted(os.listdir(self.d)), ["a-1.0.jar", "b-1.0.jar.disabled"])
+
+    def test_failed_download_keeps_old_file(self):
+        ok, failed = apply_mod_updates(self.d, {"a-1.0.jar": self.info("a-2.0.jar")}, download=self.fake_download(ok=False))
+        self.assertEqual(failed, ["a-1.0.jar"])
+        self.assertEqual(sorted(os.listdir(self.d)), ["a-1.0.jar", "b-1.0.jar.disabled"])
+
+    def test_unsafe_filename_rejected(self):
+        for bad in ("../evil.jar", "evil.exe", "sub/evil.jar"):
+            with self.subTest(bad=bad):
+                ok, failed = apply_mod_updates(self.d, {"a-1.0.jar": self.info(bad)}, download=self.fake_download())
+                self.assertEqual(failed, ["a-1.0.jar"])
+        self.assertEqual(sorted(os.listdir(self.d)), ["a-1.0.jar", "b-1.0.jar.disabled"])
+        self.assertFalse(os.path.exists(os.path.join(os.path.dirname(self.d), "evil.jar")))
+
+    def test_progress_and_cancel(self):
+        seen = []
+        ok, failed = apply_mod_updates(self.d, {"a-1.0.jar": self.info("a-2.0.jar"), "b-1.0.jar": self.info("b-2.0.jar")},
+                                       download=self.fake_download(), on_progress=lambda i, n: seen.append((i, n)),
+                                       is_cancelled=lambda: len(seen) >= 1)
+        self.assertEqual(ok, ["a-1.0.jar"])
+        self.assertEqual(seen, [(1, 2)])
 
 
 if __name__ == "__main__":

@@ -18,6 +18,15 @@ def make_jar(path, files):
             z.writestr(arc, text)
 
 
+NEW_JAR = b"create 6.1.0 bytes"
+
+
+def upd(version="6.1.0", filename="create-6.1.0.jar"):
+    import hashlib
+    return {"1277995-9103929.jar": {"version": version, "url": "https://cdn.modrinth.com/data/x/" + filename,
+                                    "filename": filename, "sha1": hashlib.sha1(NEW_JAR).hexdigest()}}
+
+
 class PanelCase(unittest.TestCase):
     def setUp(self):
         from unittest import mock
@@ -114,7 +123,7 @@ class TestTogglesAndFilters(PanelCase):
 
 class TestUpdateBadges(PanelCase):
     def test_update_results_show_badge_and_chip(self):
-        self.panel._on_updates_ready(self.panel._mod_load_gen, {"1277995-9103929.jar": "6.1.0"})
+        self.panel._on_updates_ready(self.panel._mod_load_gen, upd("6.1.0"))
         self.assertFalse(self.panel.filter_chips["updates"].isHidden())
         self.assertTrue(self.panel.filter_chips["updates"].text().endswith("1"))
         _, w = self.row("1277995")
@@ -123,7 +132,7 @@ class TestUpdateBadges(PanelCase):
         self.assertTrue(self.row("322506")[1].update_badge.isHidden())
 
     def test_stale_update_results_ignored(self):
-        self.panel._on_updates_ready(self.panel._mod_load_gen - 1, {"1277995-9103929.jar": "6.1.0"})
+        self.panel._on_updates_ready(self.panel._mod_load_gen - 1, upd("6.1.0"))
         self.assertTrue(self.panel.filter_chips["updates"].isHidden())
 
     def test_network_error_keeps_chip_hidden(self):
@@ -168,7 +177,7 @@ class TestReviewFixes(PanelCase):
 
     def test_updates_filter_falls_back_when_updates_disappear(self):
         p = self.panel
-        p._on_updates_ready(p._mod_load_gen, {"1277995-9103929.jar": "6.1.0"})
+        p._on_updates_ready(p._mod_load_gen, upd("6.1.0"))
         p.filter_chips["updates"].click()
         p._on_updates_ready(p._mod_load_gen, {})
         self.assertEqual(p.mod_filter, "all")
@@ -225,6 +234,52 @@ class TestReviewFixes(PanelCase):
         self.assertEqual(find_mod_updates(self.mods_dir, sorted(os.listdir(self.mods_dir)), "neoforge", "1.21.1",
                                           api=api, is_cancelled=lambda: True), {})
         api.check_version_updates.assert_not_called()
+
+
+class TestUpdateAll(PanelCase):
+    def run_update_all(self, answer):
+        from unittest import mock
+        from PySide6.QtWidgets import QMessageBox
+
+        def fake_download(url, dest):
+            with open(dest, "wb") as f:
+                f.write(NEW_JAR)
+            return True
+
+        p = self.panel
+        p._on_updates_ready(p._mod_load_gen, upd())
+        p.filter_chips["updates"].click()
+        with mock.patch("installed_mods.QMessageBox.question", return_value=answer),                 mock.patch("mod_manager.ModrinthAPI.download_file", side_effect=fake_download),                 mock.patch("installed_mods.QMessageBox.warning"):
+            p.update_all_btn.click()
+            t = getattr(p, "_apply_thread", None)
+            if t is not None:
+                t.wait(5000)
+            app.processEvents()
+            self.drain()
+        return sorted(os.listdir(self.mods_dir))
+
+    def test_button_only_in_updates_filter(self):
+        p = self.panel
+        p._on_updates_ready(p._mod_load_gen, upd())
+        self.assertTrue(p.update_all_btn.isHidden())
+        p.filter_chips["updates"].click()
+        self.assertFalse(p.update_all_btn.isHidden())
+        self.assertIn("GÜNCELLE", p.update_all_btn.text())
+        p.filter_chips["all"].click()
+        self.assertTrue(p.update_all_btn.isHidden())
+
+    def test_update_all_replaces_jars_and_clears_badges(self):
+        from PySide6.QtWidgets import QMessageBox
+        files = self.run_update_all(QMessageBox.Yes)
+        self.assertEqual(files, ["322506-7588844.jar", "create-6.1.0.jar"])
+        self.assertEqual(self.panel.mod_list.count(), 2)
+        self.assertNotIn("create-6.1.0.jar", self.panel._updates)
+        self.assertEqual(self.panel.mod_filter, "all")
+
+    def test_declining_confirmation_changes_nothing(self):
+        from PySide6.QtWidgets import QMessageBox
+        files = self.run_update_all(QMessageBox.No)
+        self.assertEqual(files, ["1277995-9103929.jar", "322506-7588844.jar"])
 
 
 if __name__ == "__main__":
