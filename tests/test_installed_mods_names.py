@@ -71,5 +71,42 @@ class TestModNames(PanelCase):
         self.assertNotEqual(self.row("1277995")[1].name_lbl.text(), "Wrong")
 
 
+class TestTogglesAndFilters(PanelCase):
+    def visible_rows(self):
+        return sum(1 for i in range(self.panel.mod_list.count()) if not self.panel.mod_list.item(i).isHidden())
+
+    def test_toggle_styles_are_outlined_not_filled(self):
+        import theme_manager
+        on, off = self.panel._get_toggle_styles()
+        base = on.split("QPushButton:hover")[0]
+        self.assertIn("background-color: transparent", base)
+        self.assertNotIn(theme_manager.get_theme("electric_amethyst")["gradient_start"], base)
+
+    def test_toggle_keeps_original_text(self):
+        _, w = self.row("1277995")
+        self.assertEqual(w.toggle_btn.text(), "AÇIK")
+        w.toggle_mod()
+        self.assertEqual(w.toggle_btn.text(), "KAPALI")
+
+    def test_filter_disabled_and_counts_update_on_toggle(self):
+        _, w = self.row("1277995")
+        w.toggle_mod()
+        self.panel.filter_chips["disabled"].click()
+        self.assertEqual(self.visible_rows(), 1)
+        self.assertTrue(self.panel.filter_chips["disabled"].text().endswith("1"))
+        self.assertEqual(self.row("1277995")[1].name_lbl.text(), "Create")
+        self.panel.filter_chips["all"].click()
+        self.assertEqual(self.visible_rows(), 2)
+        self.assertTrue(self.panel.filter_chips["all"].text().endswith("2"))
+
+    def test_updates_chip_hidden_until_results(self):
+        self.assertTrue(self.panel.filter_chips["updates"].isHidden())
+
+    def test_delete_button_is_icon(self):
+        _, w = self.row("1277995")
+        self.assertEqual(w.del_btn.text(), "")
+        self.assertFalse(w.del_btn.icon().pixmap(16, 16).isNull())
+
+
 if __name__ == "__main__":
     unittest.main()
