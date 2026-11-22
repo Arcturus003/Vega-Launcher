@@ -1,8 +1,29 @@
 from PySide6.QtWidgets import (QVBoxLayout, QHBoxLayout, QLabel, QFrame, QPushButton, QSizePolicy)
-from PySide6.QtCore import Qt, Signal, QThread
+from PySide6.QtCore import Qt, Signal, QThread, QEvent
 from PySide6.QtGui import QPixmap
 import requests
 from i18n import tx
+
+
+def elide_lines(text, fm, width, max_lines=2):
+    """Metni kelime sınırlarından en fazla max_lines satıra böler; taşan son satır '…' ile biter."""
+    words = (text or "").split()
+    if not words or width <= 0:
+        return text or ""
+    lines, cur = [], ""
+    for i, word in enumerate(words):
+        cand = f"{cur} {word}" if cur else word
+        if not cur or fm.horizontalAdvance(cand) <= width:
+            cur = cand
+            continue
+        lines.append(fm.elidedText(cur, Qt.ElideRight, width))
+        cur = word
+        if len(lines) == max_lines - 1:
+            rest = " ".join([cur] + words[i + 1:])
+            lines.append(fm.elidedText(rest, Qt.ElideRight, width))
+            return "\n".join(lines)
+    lines.append(fm.elidedText(cur, Qt.ElideRight, width))
+    return "\n".join(lines)
 
 def format_number(val):
     if not val:
@@ -179,15 +200,16 @@ class CardWidget(QFrame):
         title_box.setAlignment(Qt.AlignVCenter)
         
         raw_title = data.get("title", tx("Untitled", "İsimsiz")) or ""
-        disp_title = raw_title
-        if len(disp_title) > 48:
-            disp_title = disp_title[:45].rsplit(" ", 1)[0] + "..."
+        self._raw_title = raw_title
 
-        self.title = QLabel(disp_title, self)
+        self.title = QLabel(raw_title, self)
         self.title.setWindowFlags(Qt.Widget)
         self.title.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self.title.setObjectName("CardTitle")
-        self.title.setWordWrap(True)
+        # Satırları elide_lines koyar (genişliğe göre); etiket kendi genişliğini dayatmasın.
+        self.title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.title.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.title.installEventFilter(self)
         self.title.setStyleSheet("""
             font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
             font-size: 13px;
@@ -197,7 +219,8 @@ class CardWidget(QFrame):
             border: none;
             line-height: 1.25;
         """)
-        self.title.setToolTip(raw_title)
+        # Başlık fare olaylarına şeffaf; tam başlık kartın tooltip'inde.
+        self.setToolTip(raw_title)
         self.title.ensurePolished()
         # 2 satırlık başlık glifleri alttan kesilmesin.
         self.title.setMaximumHeight(2 * self.title.fontMetrics().lineSpacing() + 2)
@@ -320,7 +343,16 @@ class CardWidget(QFrame):
         if hasattr(self, "update_btn"):
             self.update_btn.setText(tx("Update", "Güncelle", lang))
         if hasattr(self, "title") and not self.data.get("title"):
-            self.title.setText(tx("Untitled", "İsimsiz", lang))
+            self._raw_title = tx("Untitled", "İsimsiz", lang)
+            self._relayout_title()
+
+    def _relayout_title(self):
+        self.title.setText(elide_lines(self._raw_title, self.title.fontMetrics(), self.title.width()))
+
+    def eventFilter(self, obj, event):
+        if obj is getattr(self, "title", None) and event.type() == QEvent.Resize:
+            self._relayout_title()
+        return super().eventFilter(obj, event)
 
     def _update_style(self):
         if self.is_selected:
