@@ -37,19 +37,18 @@ class PanelCase(unittest.TestCase):
         self.drain()
 
     def tearDown(self):
-        for t in (getattr(self.panel, "_meta_thread", None), getattr(self.panel, "_update_thread", None)):
-            if t is not None:
-                t.wait(5000)
         import shiboken6
+        self.panel.stop_background_threads()
         shiboken6.delete(self.panel)
         self.tmp.cleanup()
 
     def drain(self):
+        from installed_mods import _thread_alive
         while getattr(self.panel, "_is_batch_loading", False):
             self.panel._load_mod_batch(self.panel._mod_load_gen)
-        t = getattr(self.panel, "_meta_thread", None)
-        if t is not None:
-            t.wait(5000)
+        for t in (getattr(self.panel, "_meta_thread", None), getattr(self.panel, "_update_thread", None)):
+            if _thread_alive(t):
+                t.wait(5000)
         app.processEvents()
 
     def row(self, prefix):
@@ -143,6 +142,89 @@ class TestUpdateBadges(PanelCase):
         t = getattr(self.panel, "_update_thread", None)
         self.assertIsNotNone(t)
         self.assertEqual((t.loader, t.mc_version), ("neoforge", "1.21.1"))
+
+
+class TestReviewFixes(PanelCase):
+    def test_one_unreadable_jar_does_not_stop_name_loading(self):
+        from unittest import mock
+        import mod_metadata
+        from installed_mods import ModMetadataThread, _META_CACHE
+        _META_CACHE.clear()
+        real = mod_metadata.display_name_for
+
+        def flaky(path):
+            if "322506" in path:
+                raise RuntimeError("File is encrypted, password required")
+            return real(path)
+
+        got = []
+        t = ModMetadataThread(self.mods_dir, sorted(os.listdir(self.mods_dir)), 7)
+        t.names_ready.connect(lambda g, d: got.append(d))
+        with mock.patch("mod_metadata.display_name_for", side_effect=flaky):
+            t.run()
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["1277995-9103929.jar"][0], "Create")
+        self.assertEqual(got[0]["322506-7588844.jar"][0], "Bilinmeyen mod")
+
+    def test_updates_filter_falls_back_when_updates_disappear(self):
+        p = self.panel
+        p._on_updates_ready(p._mod_load_gen, {"1277995-9103929.jar": "6.1.0"})
+        p.filter_chips["updates"].click()
+        p._on_updates_ready(p._mod_load_gen, {})
+        self.assertEqual(p.mod_filter, "all")
+        self.assertTrue(p.filter_chips["all"].isChecked())
+
+    def test_reload_resets_filter(self):
+        p = self.panel
+        p.filter_chips["disabled"].click()
+        p.load_mods(self.mods_dir, {"version": "1.21.1", "loader": "neoforge"}, "other", None)
+        self.assertEqual(p.mod_filter, "all")
+
+    def test_reload_interrupts_previous_workers(self):
+        import time
+        from installed_mods import ModMetadataThread, ModUpdateCheckThread
+
+        def busy_until_interrupted(thread):
+            deadline = time.time() + 5
+            while not thread.isInterruptionRequested() and time.time() < deadline:
+                time.sleep(0.01)
+
+        class BusyMeta(ModMetadataThread):
+            def run(self):
+                busy_until_interrupted(self)
+
+        class BusyUpdate(ModUpdateCheckThread):
+            def run(self):
+                busy_until_interrupted(self)
+
+        p = self.panel
+        # Workers still busy from a previous load.
+        old_meta = BusyMeta(self.mods_dir, [], 0)
+        old_upd = BusyUpdate(self.mods_dir, [], "neoforge", "1.21.1", 0)
+        old_meta.start()
+        old_upd.start()
+        p._meta_threads.append(old_meta)
+        p._update_threads.append(old_upd)
+        started = time.time()
+        p.refresh_list()
+        self.assertTrue(old_meta.wait(2000) and old_upd.wait(2000))
+        self.assertLess(time.time() - started, 2)
+
+    def test_empty_version_number_not_counted(self):
+        from unittest import mock
+        from mod_manager import find_mod_updates
+        api = mock.Mock()
+        api.check_version_updates.side_effect = lambda hashes, **k: {
+            h: {"version_number": "", "files": [{"primary": True, "hashes": {"sha1": "zzz"}}]} for h in hashes}
+        self.assertEqual(find_mod_updates(self.mods_dir, ["1277995-9103929.jar"], "neoforge", "1.21.1", api=api), {})
+
+    def test_find_mod_updates_stops_when_cancelled(self):
+        from unittest import mock
+        from mod_manager import find_mod_updates
+        api = mock.Mock()
+        self.assertEqual(find_mod_updates(self.mods_dir, sorted(os.listdir(self.mods_dir)), "neoforge", "1.21.1",
+                                          api=api, is_cancelled=lambda: True), {})
+        api.check_version_updates.assert_not_called()
 
 
 if __name__ == "__main__":
