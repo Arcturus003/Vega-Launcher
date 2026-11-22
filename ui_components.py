@@ -1,7 +1,7 @@
 from PySide6.QtWidgets import (QPushButton, QLabel, QProgressBar, QSpacerItem, QSizePolicy, QFrame, QComboBox,
                                QHBoxLayout, QVBoxLayout, QMenu)
 from PySide6.QtCore import Qt, Signal, QPoint
-from PySide6.QtGui import QFontDatabase
+from PySide6.QtGui import QFontDatabase, QColor, QFont, QPainter, QPainterPath
 import os
 import time
 from i18n import tx
@@ -337,10 +337,106 @@ class PlayButton(QPushButton):
     3D beveled physical Mojang gaming button with pressed-state translation.
     """
     def __init__(self, text="OYNA", parent=None):
+        self._mirrors = []
         super().__init__(text, parent)
         self.setObjectName("PlayButton")
         self.setCursor(Qt.PointingHandCursor)
         self.setFixedSize(180, 44)
+
+    def add_mirror(self, target):
+        """launch_flow talks only to this button; mirrors (the profile card's OYNA) follow its text and state."""
+        self._mirrors.append(target)
+        target.setText(self.text())
+        target.setEnabled(self.isEnabled())
+
+    def setText(self, text):
+        super().setText(text)
+        for m in getattr(self, "_mirrors", ()):
+            m.setText(text)
+
+    def setEnabled(self, enabled):
+        super().setEnabled(enabled)
+        for m in getattr(self, "_mirrors", ()):
+            m.setEnabled(enabled)
+
+
+class MirrorProgressBar(QProgressBar):
+    visibility_changed = Signal(bool)
+
+    def setVisible(self, visible):
+        super().setVisible(visible)
+        self.visibility_changed.emit(bool(visible))
+
+
+class CardPlayButton(QPushButton):
+    """Large OYNA on the profile card: fills left-to-right with progress and shows a status line under the label."""
+
+    def __init__(self, text="OYNA", parent=None):
+        super().__init__(text, parent)
+        self.setObjectName("CardPlayButton")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFixedSize(190, 52)
+        self._progress = None
+        self._subtext = ""
+        self._fill_color = QColor("#8B5CF6")
+        self._track_color = QColor("#2A1F4A")
+        self.setStyleSheet("QPushButton#CardPlayButton { background: transparent; border: none; }")
+
+    def set_progress(self, value):
+        self._progress = None if value is None else max(0, min(100, int(value)))
+        self.update()
+
+    def progress_value(self):
+        return self._progress
+
+    def set_subtext(self, text):
+        self._subtext = text or ""
+        self.update()
+
+    def subtext(self):
+        return self._subtext
+
+    def set_theme(self, theme_key: str):
+        import theme_manager
+        t = theme_manager.get_theme(theme_key)
+        self._fill_color = QColor(t.get("primary", "#8B5CF6"))
+        self._track_color = self._fill_color.darker(260)
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        rect = self.rect().adjusted(1, 1, -1, -1)
+        path = QPainterPath()
+        path.addRoundedRect(rect, 10, 10)
+        if not self.isEnabled() and self._progress is None:
+            p.fillPath(path, QColor("#1A1A24"))
+        else:
+            p.fillPath(path, self._track_color)
+            fill = self._fill_color.lighter(115) if self.underMouse() and self.isEnabled() else self._fill_color
+            if self._progress is None:
+                p.fillPath(path, fill)
+            else:
+                p.save()
+                p.setClipRect(rect.x(), rect.y(), int(rect.width() * self._progress / 100), rect.height())
+                p.fillPath(path, fill)
+                p.restore()
+        p.setPen(QColor("#FFFFFF") if self.isEnabled() or self._progress is not None else QColor("#64748B"))
+        sub = " · ".join(s for s in (f"%{self._progress}" if self._progress is not None else "", self._subtext) if s)
+        main_font = QFont("Minecraft Five", 12 if sub else 15)
+        main_font.setBold(True)
+        p.setFont(main_font)
+        if sub:
+            top = rect.adjusted(8, 4, -8, -rect.height() // 2 + 2)
+            p.drawText(top, Qt.AlignHCenter | Qt.AlignBottom, self.text())
+            p.setFont(QFont("Segoe UI", 8))
+            p.setPen(QColor("#E9D5FF"))
+            bottom = rect.adjusted(8, rect.height() // 2 + 1, -8, -4)
+            elided = p.fontMetrics().elidedText(sub, Qt.ElideRight, bottom.width())
+            p.drawText(bottom, Qt.AlignHCenter | Qt.AlignTop, elided)
+        else:
+            p.drawText(rect, Qt.AlignCenter, self.text())
+        p.end()
 
 
 class ActionBar(QFrame):
@@ -408,7 +504,7 @@ class ActionBar(QFrame):
         self.play_btn.clicked.connect(self.play_clicked.emit)
         self.center_layout.addWidget(self.play_btn)
         
-        self.progress = QProgressBar()
+        self.progress = MirrorProgressBar()
         self.progress.setFixedSize(180, 4)
         self.progress.setVisible(False)
         self.center_layout.addWidget(self.progress)
@@ -449,6 +545,21 @@ class ActionBar(QFrame):
         self.folder_btn.setCursor(Qt.PointingHandCursor)
         right_layout.addWidget(self.folder_btn)
         layout.addLayout(right_layout)
+
+    def attach_card_button(self, card):
+        self.play_btn.add_mirror(card)
+        self.progress.valueChanged.connect(card.set_progress)
+
+        def _on_visibility(visible):
+            if visible:
+                card.set_progress(self.progress.value())
+            else:
+                card.set_progress(None)
+                card.set_subtext("")
+
+        self.progress.visibility_changed.connect(_on_visibility)
+        if not self.progress.isHidden():
+            card.set_progress(self.progress.value())
 
     def set_profile_badges(self, version_str, loader_str, ram_mb):
         disp_v = str(version_str).replace("fabric-loader-", "fabric-") if version_str else "--"
