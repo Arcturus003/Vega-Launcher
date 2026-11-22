@@ -161,6 +161,12 @@ class UserCard(QFrame):
         menu.exec(self.mapToGlobal(QPoint(0, self.height() + 4)))
 
 
+def ui_icon(group: str, name: str) -> QIcon:
+    """SVG from assets/icons/<group>/<name>.svg, resolved like the particle sprites (dev, PyInstaller, installer)."""
+    from particle_overlay import get_particles_dir
+    return QIcon(os.path.join(os.path.dirname(get_particles_dir()), "icons", group, f"{name}.svg"))
+
+
 class NavButton(QPushButton):
     def __init__(self, icon_text, parent=None):
         super().__init__(icon_text, parent)
@@ -219,12 +225,10 @@ class NavBar(QFrame):
         }
         
         icon_files = {"home": "profiles", "packs": "packs", "mods": "mods", "shaders": "shaders", "server": "server"}
-        from particle_overlay import get_particles_dir
-        icons_dir = os.path.join(os.path.dirname(get_particles_dir()), "icons", "nav")
         for key, text in tabs.items():
             btn = NavButton(text)
             if key in icon_files:
-                btn.setIcon(QIcon(os.path.join(icons_dir, f"{icon_files[key]}.svg")))
+                btn.setIcon(ui_icon("nav", icon_files[key]))
                 btn.setIconSize(QSize(18, 18))
             btn.clicked.connect(lambda checked=False, k=key: self.on_nav_click(k))
             self.btns[key] = btn

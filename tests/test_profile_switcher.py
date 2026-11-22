@@ -24,6 +24,10 @@ class TestSortProfilesByRecent(unittest.TestCase):
         self.assertEqual(split_profile_title("DeceasedCraft - Urban Zombie Apocalypse"),
                          ("DeceasedCraft", "Urban Zombie Apocalypse"))
         self.assertEqual(split_profile_title("Vanilla"), ("Vanilla", ""))
+        self.assertEqual(
+            split_profile_title("Create Ultimate Selection 2  Create Aeronautics  Create Addons  Aeronautics Addons"),
+            ("Create Ultimate Selection 2", "Create Aeronautics · Create Addons · Aeronautics Addons"),
+        )
 
 
 class TestProfileSwitcherInLauncher(unittest.TestCase):
@@ -108,6 +112,17 @@ class TestProfileSwitcherInLauncher(unittest.TestCase):
         with mock.patch.object(QMessageBox, "question", side_effect=fake_question):
             L.delete_profile()
         self.assertEqual(seen, {"visible": False})
+
+    def test_hero_action_buttons_use_icons(self):
+        L = self.launcher
+        for b in (L.hero_edit_btn, L.hero_open_folder, L.hero_more_btn):
+            self.assertEqual(b.text(), "")
+            self.assertFalse(b.icon().pixmap(16, 16).isNull())
+        self.assertEqual(L.hero_more_btn.toolTip(), "Diğer")
+
+    def test_mods_panel_aligned_with_card(self):
+        m = self.launcher.installed_mods_panel.layout().contentsMargins()
+        self.assertEqual((m.left(), m.top(), m.right()), (0, 0, 0))
 
     def test_return_plays_with_switcher_closed(self):
         L = self.launcher
