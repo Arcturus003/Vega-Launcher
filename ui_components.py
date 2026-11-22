@@ -551,6 +551,9 @@ class ActionBar(QFrame):
         self.progress.valueChanged.connect(card.set_progress)
 
         def _on_visibility(visible):
+            import shiboken6
+            if not shiboken6.isValid(card):  # card may be torn down first on window close
+                return
             if visible:
                 card.set_progress(self.progress.value())
             else:
