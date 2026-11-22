@@ -46,9 +46,13 @@ class TestModpackTabRedesign(unittest.TestCase):
         self.assertEqual(card.title.text(), "Fabulously Optimized")
         self.assertEqual(card.author_lbl.text(), "by Robotkoer")
         self.assertFalse(card.author_lbl.isHidden())
-        self.assertEqual(card.downloads_lbl.text(), "4.2M")
+        self.assertEqual(card.downloads_lbl.text(), "⬇ 4.2M")
         self.assertEqual(card.follows_lbl.text(), "15.8K")
-        self.assertIn("v 1.21.1", card.version.text())
+        self.assertFalse(card.follows_lbl.isHidden())
+        self.assertEqual(card.version_lbl.text(), "1.21.1")
+        self.assertFalse(hasattr(card, "version"))
+        self.assertFalse(hasattr(card, "source_badge"))
+        self.assertEqual(card.height(), 148)
         
         # Test selection toggle
         self.assertFalse(card.is_selected)
@@ -225,10 +229,22 @@ class TestModpackTabRedesign(unittest.TestCase):
             "versions": None
         }
         card = CardWidget(data)
-        self.assertEqual(card.downloads_lbl.text(), "0")
-        self.assertEqual(card.follows_lbl.text(), "0")
-        self.assertEqual(card.version.text(), "v Unknown")
+        self.assertEqual(card.downloads_lbl.text(), "⬇ 0")
+        self.assertTrue(card.follows_lbl.isHidden())
+        self.assertTrue(card.version_lbl.isHidden())
         self.assertTrue(card.author_lbl.isHidden())
+
+    def test_card_long_title_fits_two_lines(self):
+        title = "Cobblemon SMP - The #1 Legendary Pokemon Adventure With Friends Edition"
+        card = CardWidget({"title": title, "source": "curseforge", "versions": ["1.21.1"]})
+        fm = card.title.fontMetrics()
+        self.assertGreaterEqual(card.title.maximumHeight(), 2 * fm.lineSpacing())
+        self.assertEqual(card.title.toolTip(), title)
+
+    def test_card_set_theme_after_badge_removal(self):
+        card = CardWidget({"title": "X", "categories": ["adventure"], "versions": ["1.20.1"]})
+        card.set_theme("electric_amethyst")
+        self.assertIn("rgba(", card.cat_pills[0].styleSheet())
 
     def test_card_widget_selection_hover_style(self):
         card = CardWidget({"title": "Test Pack"})
