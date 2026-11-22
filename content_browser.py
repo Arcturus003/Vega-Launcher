@@ -212,7 +212,7 @@ class DetailPanel(QWidget):
         
         self.version_combo = QComboBox(self.modpack_settings_widget)
         self.version_combo.setWindowFlags(Qt.Widget)
-        self.version_combo.setFixedHeight(38)
+        self.version_combo.setFixedHeight(36)
         self.modpack_settings_layout.addWidget(self.version_combo)
         
         self.lbl_ram_header = QLabel("Önerilen Bellek (RAM):", self.modpack_settings_widget)
@@ -635,7 +635,7 @@ class ModrinthBrowser(QWidget):
         
         self.search_input = QLineEdit()
         self.search_input.setFixedHeight(38)
-        self.search_input.setMinimumWidth(220)
+        self.search_input.setMinimumWidth(160)
         self.search_input.setPlaceholderText(f"{project_type.capitalize()} ara... (Yazmaya başlayın)")
         self.search_input.textChanged.connect(self.on_text_changed)
         top_row.addWidget(self.search_input, 1)
@@ -701,7 +701,7 @@ class ModrinthBrowser(QWidget):
         
         self.version_combo = QComboBox(self)
         self.version_combo.setWindowFlags(Qt.Widget)
-        self.version_combo.setFixedHeight(36)
+        self.version_combo.setFixedHeight(38)
         self.version_combo.addItem("Sürüm: Otomatik (Aktif Profil)", "detect")
         self.version_combo.addItem("Sürüm: Tüm Sürümler", "all")
         for v in ["1.21.4", "1.21.3", "1.21.2", "1.21.1", "1.21", "1.20.6", "1.20.4", "1.20.2", "1.20.1", "1.20", "1.19.4", "1.19.2", "1.18.2", "1.16.5", "1.12.2", "1.7.10"]:
@@ -723,7 +723,7 @@ class ModrinthBrowser(QWidget):
         for cb in (self.sort_combo, self.version_combo, self.loader_combo):
             cb.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
             cb.setMinimumContentsLength(20)
-            cb.setMinimumWidth(140)  # çekmece açıkken daralabilsin, arama kutusu ezilmesin
+            cb.setMinimumWidth(110)  # çekmece açıkken daralabilsin, pencereye büyük alt sınır dayatmasın
             cb.view().setMinimumWidth(cb.view().sizeHintForColumn(0) + 24)
 
         # For modpacks, default to "all" so catalog isn't constrained to the active profile's version/loader

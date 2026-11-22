@@ -251,7 +251,34 @@ class TestModpackTabRedesign(unittest.TestCase):
         card = CardWidget({"title": title, "source": "curseforge", "versions": ["1.21.1"]})
         fm = card.title.fontMetrics()
         self.assertGreaterEqual(card.title.maximumHeight(), 2 * fm.lineSpacing())
-        self.assertEqual(card.title.toolTip(), title)
+        # Tooltip kartın kendisinde olmalı: başlık fare olaylarına şeffaf.
+        self.assertEqual(card.toolTip(), title)
+        # Dar kartta (3 sütun / çekmece açık) başlık 2 satıra piksel bazında kısaltılır.
+        card.resize(230, 148)
+        card.show(); app.processEvents()
+        lines = card.title.text().splitlines()
+        self.assertLessEqual(len(lines), 2)
+        for line in lines:
+            self.assertLessEqual(fm.horizontalAdvance(line), card.title.width())
+        self.assertTrue(lines[-1].endswith("…"))
+        card.hide()
+
+    def test_elide_lines_helper(self):
+        from card_widget import elide_lines
+        fm = CardWidget({"title": "x"}).title.fontMetrics()
+        self.assertEqual(elide_lines("Short", fm, 300), "Short")
+        out = elide_lines("alpha beta gamma delta epsilon zeta eta theta", fm, fm.horizontalAdvance("alpha beta gamma"))
+        self.assertEqual(len(out.splitlines()), 2)
+        self.assertTrue(out.endswith("…"))
+        self.assertEqual(elide_lines("", fm, 100), "")
+
+    def test_filter_row_min_width_and_heights(self):
+        browser = ModrinthBrowser("modpack")
+        # Arama satırı pencereye büyük bir alt sınır dayatmamalı (laptop + çekmece).
+        self.assertLessEqual(browser.minimumSizeHint().width(), 800)
+        for cb in (browser.sort_combo, browser.version_combo, browser.loader_combo):
+            self.assertEqual(cb.maximumHeight(), 38)
+        self.assertEqual(DetailPanel().version_combo.maximumHeight(), 36)
 
     def test_card_set_theme_after_badge_removal(self):
         card = CardWidget({"title": "X", "categories": ["adventure"], "versions": ["1.20.1"]})
