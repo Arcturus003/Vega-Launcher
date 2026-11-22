@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
                                QHBoxLayout, QPushButton, QLabel, QLineEdit,
                                QStackedWidget, QSplitter, QMessageBox, QDialog, QListWidget, QListWidgetItem, QProgressDialog,
                                QFrame, QFileDialog, QMenu)
-from PySide6.QtCore import Qt, QTimer, QSize, QUrl
+from PySide6.QtCore import Qt, QTimer, QSize, QUrl, QPoint
 from PySide6.QtGui import QIcon, QPixmap, QPainter, QPainterPath, QPen, QShortcut, QKeySequence
 
 from mod_manager import (
@@ -43,7 +43,8 @@ from mod_manager import (
     DEFAULT_CURSEFORGE_CATALOG,
 )
 from curseforge_api import CurseForgeAPI
-from ui_components import NavBar, ActionBar, safe_open_path
+from ui_components import NavBar, ActionBar, CardPlayButton, ElidedLabel, safe_open_path
+from profile_switcher import ProfileSwitcherPopup, split_profile_title
 from installed_mods import InstalledModsPanel
 from card_widget import CardWidget, ImageLoaderThread, format_number, _ICON_CACHE
 from settings_page import SettingsPageMixin
@@ -250,6 +251,14 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         if hasattr(self, "action_bar") and self.action_bar and hasattr(self.action_bar, "set_theme"):
             self.action_bar.set_theme(theme_key)
 
+        if hasattr(self, "card_play_btn"):
+            self.card_play_btn.set_theme(theme_key)
+        if hasattr(self, "profile_switcher"):
+            r, g, b = t_data["rgb"]
+            self.profile_switcher.setStyleSheet(
+                f"QFrame#ProfileSwitcher {{ background: #0E101C; border: 1px solid rgba({r}, {g}, {b}, 0.35); border-radius: 12px; }}"
+            )
+
         if hasattr(self, "server_page") and self.server_page and hasattr(self.server_page, "set_theme"):
             self.server_page.set_theme(theme_key)
 
@@ -451,15 +460,39 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         hero_text_lay = QVBoxLayout()
         hero_text_lay.setSpacing(6)
 
+        # Eyebrow doubles as the profile switcher trigger: "SEÇİLİ PROFİL ▾"
+        self.hero_switch_btn = QPushButton()
+        self.hero_switch_btn.setObjectName("HeroSwitchBtn")
+        self.hero_switch_btn.setCursor(Qt.PointingHandCursor)
+        self.hero_switch_btn.setFlat(True)
+        self.hero_switch_btn.setStyleSheet("QPushButton#HeroSwitchBtn { background: transparent; border: none; padding: 0; text-align: left; }")
+        switch_lay = QHBoxLayout(self.hero_switch_btn)
+        switch_lay.setContentsMargins(0, 0, 0, 0)
+        switch_lay.setSpacing(6)
         self.hero_eyebrow = QLabel("SEÇİLİ PROFİL")
         self.hero_eyebrow.setStyleSheet("font-family: 'Plus Jakarta Sans', 'Segoe UI', sans-serif; font-size: 11px; font-weight: 700; color: #C084FC; letter-spacing: 1.5px; background: transparent;")
         self.hero_eyebrow.setVisible(True)
-        hero_text_lay.addWidget(self.hero_eyebrow)
+        self.hero_eyebrow.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.hero_switch_caret = QLabel("▾")
+        self.hero_switch_caret.setStyleSheet("font-size: 13px; color: #C084FC; background: transparent;")
+        self.hero_switch_caret.setAttribute(Qt.WA_TransparentForMouseEvents)
+        switch_lay.addWidget(self.hero_eyebrow)
+        switch_lay.addWidget(self.hero_switch_caret)
+        switch_lay.addStretch()
+        self.hero_switch_btn.setFixedHeight(18)
+        self.hero_switch_btn.clicked.connect(lambda checked=False: self.open_profile_switcher())
+        hero_text_lay.addWidget(self.hero_switch_btn)
 
-        self.hero_title = QLabel("Profil Seçilmedi")
+        self.hero_title = ElidedLabel("Profil Seçilmedi")
         self.hero_title.setStyleSheet("font-size: 22px; font-weight: 800; color: #F8FAFC; background: transparent;")
-        self.hero_title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.hero_title.setCursor(Qt.PointingHandCursor)
+        self.hero_title.mousePressEvent = lambda e: self.open_profile_switcher() if e.button() == Qt.LeftButton else None
         hero_text_lay.addWidget(self.hero_title)
+
+        self.hero_subtitle = QLabel("")
+        self.hero_subtitle.setStyleSheet("font-size: 13px; color: #94A3B8; background: transparent;")
+        self.hero_subtitle.setVisible(False)
+        hero_text_lay.addWidget(self.hero_subtitle)
 
         hero_badges_lay = QHBoxLayout()
         hero_badges_lay.setSpacing(6)
@@ -498,53 +531,61 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         hero_text_lay.addLayout(hero_badges_lay)
         hero_layout.addLayout(hero_text_lay, 1)
 
+        # Right side: big OYNA, then icon actions (original labels live on as tooltips / menu items)
         hero_actions_lay = QVBoxLayout()
-        hero_actions_lay.setSpacing(6)
+        hero_actions_lay.setSpacing(8)
         hero_actions_lay.setAlignment(Qt.AlignVCenter)
 
-        self.hero_edit_btn = QPushButton("Profili Düzenle")
-        self.hero_edit_btn.setObjectName("HeroActionBtn")
-        self.hero_edit_btn.setCursor(Qt.PointingHandCursor)
+        self.card_play_btn = CardPlayButton("OYNA")
+        self.card_play_btn.clicked.connect(lambda checked=False: self.on_play())
+        hero_actions_lay.addWidget(self.card_play_btn)
+
+        icons_lay = QHBoxLayout()
+        icons_lay.setSpacing(6)
+        icons_lay.addStretch()
+
+        self.hero_edit_btn = QPushButton("✏️")
+        self.hero_edit_btn.setToolTip("Profili Düzenle")
         self.hero_edit_btn.clicked.connect(self.edit_profile)
 
-        self.hero_shortcut_btn = QPushButton("Masaüstü Kısayolu")
-        self.hero_shortcut_btn.setObjectName("HeroActionBtn")
-        self.hero_shortcut_btn.setCursor(Qt.PointingHandCursor)
-        self.hero_shortcut_btn.clicked.connect(self.create_profile_shortcut)
-
-        self.hero_open_folder = QPushButton("Klasörü Aç")
-        self.hero_open_folder.setObjectName("HeroActionBtn")
-        self.hero_open_folder.setCursor(Qt.PointingHandCursor)
+        self.hero_open_folder = QPushButton("📂")
+        self.hero_open_folder.setToolTip("Klasörü Aç")
         self.hero_open_folder.clicked.connect(self.open_profile_folder)
 
-        hero_actions_lay.addWidget(self.hero_edit_btn)
-        hero_actions_lay.addWidget(self.hero_shortcut_btn)
-        hero_actions_lay.addWidget(self.hero_open_folder)
+        self.hero_more_btn = QPushButton("⋯")
+        self.hero_more_btn.clicked.connect(lambda checked=False: self._show_hero_more_menu())
+
+        for b in (self.hero_edit_btn, self.hero_open_folder, self.hero_more_btn):
+            b.setObjectName("HeroActionBtn")
+            b.setCursor(Qt.PointingHandCursor)
+            b.setFixedSize(36, 32)
+            icons_lay.addWidget(b)
+        icons_lay.addStretch()
+        hero_actions_lay.addLayout(icons_lay)
         hero_layout.addLayout(hero_actions_lay)
+
+        # Kept as the "⋯" menu action's target and label source; not placed in a layout.
+        self.hero_shortcut_btn = QPushButton("Masaüstü Kısayolu", self.hero_card)
+        self.hero_shortcut_btn.clicked.connect(self.create_profile_shortcut)
+        self.hero_shortcut_btn.hide()
 
         profile_layout.addWidget(self.hero_card)
 
-        # PROFiL EKLE TUŞLARI
-        btn_layout = QHBoxLayout()
+        # Profile switcher contents: buttons, search and list move into a popup (texts unchanged)
         self.add_profile_btn = QPushButton("+ YENİ PROFİL")
         self.add_profile_btn.setObjectName("AddProfileBtn")
         self.add_profile_btn.setCursor(Qt.PointingHandCursor)
-        self.add_profile_btn.clicked.connect(self.add_profile)
-        btn_layout.addWidget(self.add_profile_btn)
+        self.add_profile_btn.clicked.connect(lambda checked=False: (self.profile_switcher.hide(), self.add_profile()))
 
         self.install_file_btn = QPushButton("ZİP'TEN KUR")
         self.install_file_btn.setObjectName("InstallFileBtn")
         self.install_file_btn.setCursor(Qt.PointingHandCursor)
-        self.install_file_btn.clicked.connect(self.install_from_file)
-        btn_layout.addWidget(self.install_file_btn)
-        profile_layout.addLayout(btn_layout)
+        self.install_file_btn.clicked.connect(lambda checked=False: (self.profile_switcher.hide(), self.install_from_file()))
 
-        # ARAMA ÇUBUĞU
         self.profile_search = QLineEdit()
         self.profile_search.setObjectName("ProfileSearch")
         self.profile_search.setPlaceholderText("Profillerde ara...")
         self.profile_search.textChanged.connect(self.filter_profiles)
-        profile_layout.addWidget(self.profile_search)
 
         from PySide6.QtGui import QShortcut, QKeySequence
 
@@ -556,17 +597,20 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         self.profile_list.customContextMenuRequested.connect(self.show_profile_context_menu)
         self.refresh_profile_list()
 
-        # Klavye kısayolları (Enter -> Oyna, Delete -> Sil)
-        self.shortcut_play = QShortcut(QKeySequence("Return"), self.profile_list)
-        self.shortcut_play.activated.connect(self.on_play)
+        self.profile_switcher = ProfileSwitcherPopup(
+            self.profile_search, self.profile_list, self.add_profile_btn, self.install_file_btn, self.profile_page
+        )
+
+        # Klavye kısayolları (Enter -> Oyna anywhere on the profile screen, Delete -> Sil inside the switcher)
+        self.shortcut_play = QShortcut(QKeySequence("Return"), self.profile_page)
+        self.shortcut_play.setContext(Qt.WidgetWithChildrenShortcut)
+        self.shortcut_play.activated.connect(self._on_return_shortcut)
         self.shortcut_del = QShortcut(QKeySequence("Delete"), self.profile_list)
         self.shortcut_del.activated.connect(self.delete_profile)
 
         # İlk profili otomatik seç
         if self.profile_list.count() > 0:
             self.profile_list.setCurrentRow(0)
-
-        profile_layout.addWidget(self.profile_list, 1)
 
         self.pack_browser = ModrinthBrowser("modpack", parent=self.stack)
         self.pack_browser.item_selected.connect(self.on_browser_item_selected)
@@ -660,7 +704,8 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         self.right_stack.addWidget(self.detail_panel)
 
         self.installed_mods_panel = InstalledModsPanel()
-        self.right_stack.addWidget(self.installed_mods_panel)
+        self.installed_mods_panel.setVisible(False)
+        profile_layout.addWidget(self.installed_mods_panel, 1)
 
         self.splitter.addWidget(self.right_stack)
         self.splitter.setSizes([620, 600])
@@ -669,6 +714,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         content_layout.addWidget(self.splitter)
 
         self.action_bar = ActionBar()
+        self.action_bar.attach_card_button(self.card_play_btn)
         self.action_bar.play_clicked.connect(self.on_play)
         self.action_bar.folder_btn.clicked.connect(lambda x=None: safe_open_path(self.mc_dir))
         content_layout.addWidget(self.action_bar)
@@ -736,9 +782,9 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
             self.hero_icon_box.setToolTip(tx("Edit Profile / Change Icon", "Profili Düzenle / Simgeyi Değiştir"))
         if hasattr(self, "hero_eyebrow"):
             self.hero_eyebrow.setText(tx("SELECTED PROFILE", "SEÇİLİ PROFİL"))
-            self.hero_edit_btn.setText(tx("Edit Profile", "Profili Düzenle"))
+            self.hero_edit_btn.setToolTip(tx("Edit Profile", "Profili Düzenle"))
             self.hero_shortcut_btn.setText(tx("Desktop Shortcut", "Masaüstü Kısayolu"))
-            self.hero_open_folder.setText(tx("Open Folder", "Klasörü Aç"))
+            self.hero_open_folder.setToolTip(tx("Open Folder", "Klasörü Aç"))
             self.add_profile_btn.setText(tx("+ New Profile", "+ Yeni Profil"))
             self.install_file_btn.setText(tx("Install Zip", "Zip'ten Kur"))
             self.profile_search.setPlaceholderText(tx("Search profiles...", "Profillerde ara..."))
@@ -1067,12 +1113,8 @@ oLink.Save
                 self.particle_overlay.raise_()
 
         if key == "home":
-            # If a profile is selected, show its mod panel, else hide
-            if self.profile_list.currentItem():
-                self.right_stack.setCurrentWidget(self.installed_mods_panel)
-                self.right_stack.show()
-            else:
-                self.right_stack.hide()
+            # The mods panel lives under the profile card now; the side drawer stays closed here.
+            self.right_stack.hide()
         elif key == "packs":
             # Modpack tab: drawer is closed unless a card is actively selected for the open detail_panel
             sel_card = getattr(self.pack_browser, 'selected_card', None)
@@ -1279,6 +1321,27 @@ oLink.Save
         else:
             self.hero_card.setStyleSheet("")
 
+    def open_profile_switcher(self):
+        self.profile_switcher.open_below(self.hero_switch_btn)
+
+    def _on_return_shortcut(self):
+        # Typing in a search box (mods panel or switcher) must not launch the game.
+        if isinstance(QApplication.focusWidget(), QLineEdit):
+            return
+        self.profile_switcher.hide()
+        self.on_play()
+
+    def _show_hero_more_menu(self):
+        menu = QMenu(self)
+        shortcut_action = menu.addAction(self.hero_shortcut_btn.text())
+        mc_action = menu.addAction(".MİNECRAFT")
+        shortcut_action.setEnabled(self.hero_shortcut_btn.isEnabled())
+        action = menu.exec(self.hero_more_btn.mapToGlobal(QPoint(0, self.hero_more_btn.height())))
+        if action == shortcut_action:
+            self.hero_shortcut_btn.click()
+        elif action == mc_action:
+            safe_open_path(self.mc_dir)
+
     def _on_profile_item_clicked(self, item=None):
         clicked_pid = item.data(Qt.UserRole) if item is not None else self.get_selected_profile()[0]
         if clicked_pid is not None and clicked_pid == getattr(self, "_active_selected_profile_id", None):
@@ -1314,7 +1377,11 @@ oLink.Save
 
             # Update Hero Showcase Card
             if hasattr(self, 'hero_title'):
-                self.hero_title.setText(pdata['name'])
+                title, subtitle = split_profile_title(pdata['name'])
+                self.hero_title.set_full_text(title)
+                self.hero_title.setToolTip(pdata['name'])
+                self.hero_subtitle.setText(subtitle)
+                self.hero_subtitle.setVisible(bool(subtitle))
                 if hasattr(self, 'hero_icon_lbl'):
                     disp_icon = pdata.get('icon') or '🎮'
                     self.hero_icon_lbl.setText(disp_icon)
@@ -1341,8 +1408,7 @@ oLink.Save
             # Mod yöneticisini yükle ve göster
             mods_dir = os.path.join(pdata["path"], "mods")
             self.installed_mods_panel.load_mods(mods_dir, pdata, pid, self)
-            self.right_stack.setCurrentWidget(self.installed_mods_panel)
-            self.right_stack.show()
+            self.installed_mods_panel.setVisible(True)
 
             if hasattr(self, "profile_list"):
                 curr_row = self.profile_list.currentRow()
@@ -1366,7 +1432,8 @@ oLink.Save
             if hasattr(self.action_bar, 'set_profile_badges'):
                 self.action_bar.set_profile_badges("", "", "")
             if hasattr(self, 'hero_title'):
-                self.hero_title.setText(no_prof_txt)
+                self.hero_title.set_full_text(no_prof_txt)
+                self.hero_subtitle.setVisible(False)
                 if hasattr(self, 'hero_icon_lbl'):
                     self.hero_icon_lbl.setText("")
                 self.hero_badge_ver.setText("v --")
@@ -1381,7 +1448,7 @@ oLink.Save
                 self.hero_shortcut_btn.setEnabled(False)
                 self.hero_open_folder.setEnabled(False)
             self.statusBar().showMessage(tx("No profile selected", "Profil seçilmedi"))
-            self.right_stack.hide()
+            self.installed_mods_panel.setVisible(False)
 
     @staticmethod
     def resolve_dungeons_mods_dir(custom_path=None) -> str:
@@ -1421,9 +1488,9 @@ oLink.Save
             return
 
         os.makedirs(dun_mods_dir, exist_ok=True)
+        self.switch_tab("home")
         self.installed_mods_panel.load_mods(dun_mods_dir, main_window=self)
-        self.right_stack.setCurrentWidget(self.installed_mods_panel)
-        self.right_stack.show()
+        self.installed_mods_panel.setVisible(True)
 
     def show_profile_context_menu(self, pos):
         item = self.profile_list.itemAt(pos)
@@ -1490,6 +1557,8 @@ oLink.Save
         del_action = menu.addAction(tx("Delete Profile", "Sil"))
 
         action = menu.exec(self.profile_list.mapToGlobal(pos))
+        if action is not None:
+            self.profile_switcher.hide()  # dialogs from these actions would otherwise close with the popup
 
         if action == play_action:
             self.on_play()
@@ -1667,6 +1736,8 @@ oLink.Save
             self.install_engine_for_profile(profile_id, base_mc_version, loader_type)
 
     def delete_profile(self, confirmed=False):
+        if hasattr(self, "profile_switcher"):
+            self.profile_switcher.hide()
         pid, pdata = self.get_selected_profile()
         if not pid or not pdata: return
         if not confirmed:
