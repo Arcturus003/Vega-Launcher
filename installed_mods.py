@@ -265,7 +265,7 @@ class ModItemWidget(QWidget):
         self.update_badge = QLabel("")
         self.update_badge.setStyleSheet(
             "background: rgba(6, 182, 212, 0.16); color: #67E8F9; border-radius: 5px; padding: 1px 6px;"
-            " font-size: 10px; font-weight: 700; font-family: 'JetBrains Mono', Consolas, monospace;"
+            " font-size: 8pt; font-family: 'Minecraft Five', 'Segoe UI', sans-serif;"
         )
         self.update_badge.hide()
         name_row.addWidget(self.update_badge, 0)
@@ -1024,13 +1024,13 @@ class InstalledModsPanel(QWidget):
         if hasattr(self, "update_all_btn"):
             self.update_all_btn.setStyleSheet(
                 f"QPushButton#ModUpdateAllBtn {{ background: {primary}; color: #FFFFFF; border: none; border-radius: 11px;"
-                " padding: 3px 14px; font-size: 11px; font-weight: 800; }"
+                " padding: 4px 14px; font-size: 9pt; font-family: 'Minecraft Five', 'Segoe UI', sans-serif; }"
                 " QPushButton#ModUpdateAllBtn:disabled { background: #334155; color: #94A3B8; }"
             )
         for chip in self.filter_chips.values():
             chip.setStyleSheet(
                 "QPushButton#ModFilterChip { background: transparent; color: #94A3B8; border: 1px solid rgba(139, 92, 246, 0.22);"
-                " border-radius: 11px; padding: 3px 12px; font-size: 11px; font-weight: 700; }"
+                " border-radius: 11px; padding: 4px 12px; font-size: 9pt; font-family: 'Minecraft Five', 'Segoe UI', sans-serif; }"
                 " QPushButton#ModFilterChip:checked { background: rgba(139, 92, 246, 0.22); color: #F8FAFC; border-color: transparent; }"
                 " QPushButton#ModFilterChip:hover { color: #F8FAFC; }"
             )
