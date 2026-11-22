@@ -212,7 +212,7 @@ class DetailPanel(QWidget):
         
         self.version_combo = QComboBox(self.modpack_settings_widget)
         self.version_combo.setWindowFlags(Qt.Widget)
-        self.version_combo.setFixedHeight(36)
+        self.version_combo.setFixedHeight(38)
         self.modpack_settings_layout.addWidget(self.version_combo)
         
         self.lbl_ram_header = QLabel("Önerilen Bellek (RAM):", self.modpack_settings_widget)
@@ -670,15 +670,7 @@ class ModrinthBrowser(QWidget):
             chips_layout.setSpacing(8)
             self.category_chips = []
             
-            categories_def = [
-                ("TÜMÜ", None),
-                ("FPS / PERFORMANS", "optimization"),
-                ("MACERA RPG", "adventure"),
-                ("TEKNOLOJİ", "technology"),
-                ("VANILLA+", "lightweight")
-            ]
-            
-            for label, cat_id in categories_def:
+            for cat_id, label in self._chip_labels().items():
                 btn = QPushButton(label, self)
                 btn.setWindowFlags(Qt.Widget)
                 btn.setAttribute(Qt.WA_NativeWindow, False)
@@ -692,19 +684,19 @@ class ModrinthBrowser(QWidget):
             layout.addLayout(chips_layout)
             self.update_chip_styles()
             
-        # Filters Row
-        filter_layout = QHBoxLayout()
-        filter_layout.setSpacing(10)
+        # Filtreler arama satırında, kaynak seçicinin solunda.
+        def _add_filter(cb):
+            top_row.insertWidget(top_row.indexOf(self.source_container), cb)
         
         self.sort_combo = QComboBox(self)
         self.sort_combo.setWindowFlags(Qt.Widget)
-        self.sort_combo.setFixedHeight(36)
+        self.sort_combo.setFixedHeight(38)
         self.sort_combo.addItem("Sıralama: İlgiliye Göre", "relevance")
         self.sort_combo.addItem("Sıralama: İndirme Sayısı", "downloads")
         self.sort_combo.addItem("Sıralama: En Yeni", "newest")
         self.sort_combo.addItem("Sıralama: Son Güncellenen", "updated")
         self.sort_combo.currentIndexChanged.connect(lambda x=None: self.search())
-        filter_layout.addWidget(self.sort_combo)
+        _add_filter(self.sort_combo)
         
         self.version_combo = QComboBox(self)
         self.version_combo.setWindowFlags(Qt.Widget)
@@ -714,17 +706,17 @@ class ModrinthBrowser(QWidget):
         for v in ["1.21.4", "1.21.3", "1.21.2", "1.21.1", "1.21", "1.20.6", "1.20.4", "1.20.2", "1.20.1", "1.20", "1.19.4", "1.19.2", "1.18.2", "1.16.5", "1.12.2", "1.7.10"]:
             self.version_combo.addItem(f"Sürüm: {v}", v)
         self.version_combo.currentIndexChanged.connect(lambda x=None: self.search())
-        filter_layout.addWidget(self.version_combo)
+        _add_filter(self.version_combo)
         
         self.loader_combo = QComboBox(self)
         self.loader_combo.setWindowFlags(Qt.Widget)
-        self.loader_combo.setFixedHeight(36)
+        self.loader_combo.setFixedHeight(38)
         self.loader_combo.addItem("Yükleyici: Otomatik (Aktif Profil)", "detect")
         self.loader_combo.addItem("Yükleyici: Tümü", "all")
         for l in ["Forge", "NeoForge", "Fabric", "Quilt"]:
             self.loader_combo.addItem(f"Yükleyici: {l}", l.lower())
         self.loader_combo.currentIndexChanged.connect(lambda x=None: self.search())
-        filter_layout.addWidget(self.loader_combo)
+        _add_filter(self.loader_combo)
 
         # Uzun seçenek metinleri pencereyi genişletmesin; açılır liste yine tam metni gösterir.
         for cb in (self.sort_combo, self.version_combo, self.loader_combo):
@@ -741,7 +733,6 @@ class ModrinthBrowser(QWidget):
             self.version_combo.blockSignals(False)
             self.loader_combo.blockSignals(False)
         
-        layout.addLayout(filter_layout)
         
         self.search_timer = QTimer()
         self.search_timer.setSingleShot(True)
@@ -854,8 +845,8 @@ class ModrinthBrowser(QWidget):
                     QPushButton {
                         background: #8B5CF6;
                         color: #FFFFFF;
-                        font-family: 'Minecraft Five', 'Segoe UI', sans-serif;
-                        font-size: 11px;
+                        font-family: 'Segoe UI', sans-serif;
+                        font-size: 12px;
                         font-weight: bold;
                         border: 1px solid #A855F7;
                         border-top: 1.5px solid #C084FC;
@@ -869,8 +860,8 @@ class ModrinthBrowser(QWidget):
                     QPushButton {
                         background-color: #111322;
                         color: #94A3B8;
-                        font-family: 'Minecraft Five', 'Segoe UI', sans-serif;
-                        font-size: 11px;
+                        font-family: 'Segoe UI', sans-serif;
+                        font-size: 12px;
                         font-weight: 600;
                         border: 1px solid rgba(139, 92, 246, 0.2);
                         border-radius: 6px;
@@ -915,6 +906,16 @@ class ModrinthBrowser(QWidget):
         payload["filter_loader"] = self.get_active_loader()
         self.item_selected.emit(payload)
 
+    @staticmethod
+    def _chip_labels(lang=None):
+        return {
+            None: tx("All", "Tümü", lang),
+            "optimization": tx("FPS / Performance", "FPS / Performans", lang),
+            "adventure": tx("Adventure & RPG", "Macera & RPG", lang),
+            "technology": tx("Technology", "Teknoloji", lang),
+            "lightweight": "Vanilla+",
+        }
+
     def set_language(self, lang="tr"):
         self.lang = lang
         en = is_en(lang)
@@ -922,13 +923,7 @@ class ModrinthBrowser(QWidget):
             tx(f"Search {self.project_type}... (Start typing)", f"{self.project_type.capitalize()} ara... (Yazmaya başlayın)", lang)
         )
         if hasattr(self, "category_chips"):
-            chip_map = {
-                None: tx("All", "Tümü", lang),
-                "optimization": tx("FPS / Performance", "FPS / Performans", lang),
-                "adventure": tx("Adventure & RPG", "Macera & RPG", lang),
-                "technology": tx("Technology", "Teknoloji", lang),
-                "lightweight": "Vanilla+",
-            }
+            chip_map = self._chip_labels(lang)
             for cat_id, btn in self.category_chips:
                 if cat_id in chip_map:
                     btn.setText(chip_map[cat_id])

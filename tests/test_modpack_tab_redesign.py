@@ -234,6 +234,18 @@ class TestModpackTabRedesign(unittest.TestCase):
         self.assertTrue(card.version_lbl.isHidden())
         self.assertTrue(card.author_lbl.isHidden())
 
+    def test_filters_share_search_row(self):
+        browser = ModrinthBrowser("modpack")
+        row = browser.layout()
+        top = next(row.itemAt(i).layout() for i in range(row.count())
+                   if row.itemAt(i).layout() and row.itemAt(i).layout().indexOf(browser.search_input) >= 0)
+        for cb in (browser.sort_combo, browser.version_combo, browser.loader_combo):
+            self.assertGreaterEqual(top.indexOf(cb), 0)
+        self.assertLess(top.indexOf(browser.loader_combo), top.indexOf(browser.source_container))
+        for _, chip in browser.category_chips:
+            self.assertNotIn("Minecraft", chip.styleSheet())
+            self.assertNotEqual(chip.text(), chip.text().upper())
+
     def test_card_long_title_fits_two_lines(self):
         title = "Cobblemon SMP - The #1 Legendary Pokemon Adventure With Friends Edition"
         card = CardWidget({"title": title, "source": "curseforge", "versions": ["1.21.1"]})
