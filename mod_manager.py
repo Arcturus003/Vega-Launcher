@@ -249,7 +249,8 @@ class ModrinthAPI:
             payload["loaders"] = list(loaders)
         if game_versions:
             payload["game_versions"] = list(game_versions)
-        response = ModrinthAPI._post(f"{ModrinthAPI.BASE_URL}/version_files/update", json=payload, timeout=30)
+        # Short timeouts: this runs in a worker the app waits for on quit.
+        response = ModrinthAPI._post(f"{ModrinthAPI.BASE_URL}/version_files/update", json=payload, timeout=(5, 10))
         response.raise_for_status()
         return response.json()
 
@@ -1365,7 +1366,8 @@ def _sha1_file(path: str) -> str:
     return h.hexdigest()
 
 
-def find_mod_updates(mods_dir: str, filenames: list[str], loader: str, mc_version: str, api=ModrinthAPI) -> dict[str, str]:
+def find_mod_updates(mods_dir: str, filenames: list[str], loader: str, mc_version: str, api=ModrinthAPI,
+                     is_cancelled: Optional[Callable[[], bool]] = None) -> dict[str, str]:
     """{real_filename: newer version_number} for mods whose latest compatible Modrinth file differs (SHA-1)."""
     loader = (loader or "").lower()
     if not loader or loader == "vanilla" or not mc_version:
@@ -1373,12 +1375,14 @@ def find_mod_updates(mods_dir: str, filenames: list[str], loader: str, mc_versio
     loaders = ["quilt", "fabric"] if loader == "quilt" else [loader]
     hash_to_name: dict[str, str] = {}
     for fn in filenames:
+        if is_cancelled and is_cancelled():
+            return {}
         path = os.path.join(mods_dir, fn)
         if not os.path.isfile(path):
             continue
         real = fn[: -len(".disabled")] if fn.lower().endswith(".disabled") else fn
         hash_to_name[_sha1_file(path)] = real
-    if not hash_to_name:
+    if not hash_to_name or (is_cancelled and is_cancelled()):
         return {}
     latest = api.check_version_updates(list(hash_to_name), loaders=loaders, game_versions=[mc_version], algorithm="sha1") or {}
     updates: dict[str, str] = {}
@@ -1388,6 +1392,7 @@ def find_mod_updates(mods_dir: str, filenames: list[str], loader: str, mc_versio
             continue
         primary = next((f for f in files if f.get("primary")), files[0])
         new_sha1 = (primary.get("hashes") or {}).get("sha1")
-        if new_sha1 and new_sha1 != h:
-            updates[hash_to_name[h]] = str(ver.get("version_number") or "")
+        version = str(ver.get("version_number") or "")
+        if new_sha1 and new_sha1 != h and version:  # no version text → no badge, so don't count it either
+            updates[hash_to_name[h]] = version
     return updates

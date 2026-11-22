@@ -140,6 +140,12 @@ class WorldScannerThread(QThread):
 _META_CACHE: dict = {}
 
 
+def _thread_alive(t) -> bool:
+    """False once deleteLater has destroyed the C++ QThread."""
+    import shiboken6
+    return t is not None and shiboken6.isValid(t)
+
+
 def _mod_key(filename: str) -> str:
     return filename[:-len(".disabled")] if filename.lower().endswith(".disabled") else filename
 
@@ -153,7 +159,7 @@ class ModMetadataThread(QThread):
         self.mods_dir, self.filenames, self.gen = mods_dir, list(filenames), gen
 
     def run(self):
-        from mod_metadata import display_name_for
+        import mod_metadata
         out = {}
         for fn in self.filenames:
             if self.isInterruptionRequested():
@@ -165,7 +171,10 @@ class ModMetadataThread(QThread):
                 continue
             key = (path, st.st_mtime, st.st_size)
             if key not in _META_CACHE:
-                _META_CACHE[key] = display_name_for(path)
+                try:
+                    _META_CACHE[key] = mod_metadata.display_name_for(path)
+                except Exception:  # encrypted/odd jars (RuntimeError, zlib.error…) must not stop the other rows
+                    _META_CACHE[key] = mod_metadata.fast_display_name(fn)
             out[_mod_key(fn)] = _META_CACHE[key]
         self.names_ready.emit(self.gen, out)
 
@@ -182,7 +191,8 @@ class ModUpdateCheckThread(QThread):
     def run(self):
         from mod_manager import find_mod_updates
         try:
-            result = find_mod_updates(self.mods_dir, self.filenames, self.loader, self.mc_version)
+            result = find_mod_updates(self.mods_dir, self.filenames, self.loader, self.mc_version,
+                                      is_cancelled=self.isInterruptionRequested)
         except Exception:
             return  # offline or API error: the chip simply stays hidden
         if not self.isInterruptionRequested():
@@ -963,6 +973,10 @@ class InstalledModsPanel(QWidget):
             self.mod_search_input.blockSignals(True)
             self.mod_search_input.clear()
             self.mod_search_input.blockSignals(False)
+        if hasattr(self, "filter_chips"):
+            self.mod_filter = "all"
+            for k, chip in self.filter_chips.items():
+                chip.setChecked(k == "all")
         if main_window and hasattr(main_window, "settings"):
             new_lang = (main_window.settings or {}).get("language", "tr")
             if getattr(self, "lang", None) != new_lang:
@@ -992,6 +1006,8 @@ class InstalledModsPanel(QWidget):
         self.filter_chips["disabled"].setText(f"{tx('DISABLED', 'KAPALI')} {disabled}")
         self.filter_chips["updates"].setText(f"{tx('UPDATES', 'GÜNCELLEME VAR')} {updates}")
         self.filter_chips["updates"].setVisible(bool(self._updates))
+        if not self._updates and self.mod_filter == "updates":
+            self._set_mod_filter("all")  # the chip just vanished; don't strand the user on an empty list
 
     def _filter_mods(self, query: str = None):
         if query is None:
@@ -1072,10 +1088,12 @@ class InstalledModsPanel(QWidget):
         self._last_loaded_count = len(mods)
         self._is_batch_loading = True
         self._names = {}
+        self._interrupt_workers()  # results of older runs are dropped by gen anyway; stop their disk/network work
         self._load_mod_batch(gen, initial=True)
         self._meta_thread = ModMetadataThread(self.current_dir, mods, gen, parent=self)
         self._meta_thread.names_ready.connect(self._on_names_ready)
-        self._meta_threads = [t for t in getattr(self, "_meta_threads", []) if t.isRunning()] + [self._meta_thread]
+        self._meta_thread.finished.connect(self._meta_thread.deleteLater)
+        self._meta_threads = [t for t in getattr(self, "_meta_threads", []) if _thread_alive(t)] + [self._meta_thread]
         self._meta_thread.start()
         self._start_update_check(mods, gen)
 
@@ -1097,7 +1115,8 @@ class InstalledModsPanel(QWidget):
         self._update_thread = ModUpdateCheckThread(self.current_dir, mods, loader, mc_version, gen, parent=self)
         # Bound method (not a lambda) so the slot runs queued on the GUI thread.
         self._update_thread.updates_ready.connect(self._on_updates_ready)
-        self._update_threads = [t for t in getattr(self, "_update_threads", []) if t.isRunning()] + [self._update_thread]
+        self._update_thread.finished.connect(self._update_thread.deleteLater)
+        self._update_threads = [t for t in getattr(self, "_update_threads", []) if _thread_alive(t)] + [self._update_thread]
         self._update_thread.start()
 
     def _on_updates_ready(self, gen, updates):
@@ -1110,12 +1129,18 @@ class InstalledModsPanel(QWidget):
             self._apply_name_to_item(self.mod_list.item(i))
         self._filter_mods()
 
-    def stop_background_threads(self):
-        """Called on app quit: a QThread destroyed while running aborts the process."""
+    def _interrupt_workers(self):
         for t in getattr(self, "_meta_threads", []) + getattr(self, "_update_threads", []):
-            if t.isRunning():
+            if _thread_alive(t):
                 t.requestInterruption()
-                t.wait(3000)
+
+    def stop_background_threads(self):
+        """Called on app quit: a QThread destroyed while running aborts the process.
+        Workers check interruption per file and the HTTP call times out in ≤15 s, so an unbounded wait ends."""
+        self._interrupt_workers()
+        for t in getattr(self, "_meta_threads", []) + getattr(self, "_update_threads", []):
+            if _thread_alive(t):
+                t.wait()
 
     def _on_names_ready(self, gen, names):
         if gen != getattr(self, "_mod_load_gen", 0):
