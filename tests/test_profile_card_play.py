@@ -58,6 +58,13 @@ class TestCardPlayMirror(unittest.TestCase):
         self.assertIsNone(self.card.progress_value())
         self.assertEqual(self.card.subtext(), "")
 
+    def test_late_progress_value_after_hide_leaves_card_idle(self):
+        self.bar.progress.setVisible(True)
+        self.bar.progress.setValue(30)
+        self.bar.progress.setVisible(False)
+        self.bar.progress.setValue(70)  # queued progress_val arriving after the download finished
+        self.assertIsNone(self.card.progress_value())
+
     def test_language_switch_mirrors(self):
         self.bar.play_btn.setText("İndiriliyor...")
         self.bar.set_language("en")
@@ -127,6 +134,19 @@ class TestSlimBarInLauncher(unittest.TestCase):
         L.switch_tab("packs")
         self.assertFalse(L.action_bar.isHidden())
         self.assertEqual(L.action_bar.maximumHeight(), 52)
+
+    def test_back_to_java_keeps_bar_hidden_on_profiles(self):
+        L = self.launcher
+        L.nav_bar.game_selector.setCurrentText("Minecraft for Windows")
+        L.nav_bar.game_selector.setCurrentText("Minecraft: Java Edition")
+        self.assertEqual(L._current_tab_key, "home")
+        self.assertTrue(L.action_bar.isHidden())
+
+    def test_bedrock_mode_never_shows_java_bar(self):
+        L = self.launcher
+        L.nav_bar.game_selector.setCurrentText("Minecraft for Windows")
+        L.switch_tab("settings")
+        self.assertTrue(L.action_bar.isHidden())
 
     def test_status_message_feeds_subtext_only_while_busy(self):
         L = self.launcher

@@ -584,7 +584,8 @@ class ActionBar(QFrame):
 
     def attach_card_button(self, card):
         self.play_btn.add_mirror(card)
-        self.progress.valueChanged.connect(card.set_progress)
+        # A queued progress value can land after the bar was hidden; it must not refill an idle card.
+        self.progress.valueChanged.connect(lambda v: None if self.progress.isHidden() else card.set_progress(v))
 
         def _on_visibility(visible):
             import shiboken6
