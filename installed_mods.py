@@ -136,6 +136,39 @@ class WorldScannerThread(QThread):
         self.worlds_scanned.emit(results)
 
 
+_META_CACHE: dict = {}
+
+
+def _mod_key(filename: str) -> str:
+    return filename[:-len(".disabled")] if filename.lower().endswith(".disabled") else filename
+
+
+class ModMetadataThread(QThread):
+    """Reads jar metadata off the UI thread; emits {real_filename: (title, subtitle, unknown)}."""
+    names_ready = Signal(int, dict)
+
+    def __init__(self, mods_dir, filenames, gen, parent=None):
+        super().__init__(parent)
+        self.mods_dir, self.filenames, self.gen = mods_dir, list(filenames), gen
+
+    def run(self):
+        from mod_metadata import display_name_for
+        out = {}
+        for fn in self.filenames:
+            if self.isInterruptionRequested():
+                return
+            path = os.path.join(self.mods_dir, fn)
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            key = (path, st.st_mtime, st.st_size)
+            if key not in _META_CACHE:
+                _META_CACHE[key] = display_name_for(path)
+            out[_mod_key(fn)] = _META_CACHE[key]
+        self.names_ready.emit(self.gen, out)
+
+
 class ModItemWidget(QWidget):
     def __init__(self, filepath, parent_list, lang="tr"):
         super().__init__()
@@ -153,7 +186,8 @@ class ModItemWidget(QWidget):
         
         filename = os.path.basename(self.filepath)
         display_fn = filename[:-9] if self.is_disabled else filename
-        self.title_text, self.subtitle_text = _format_mod_display_name(display_fn)
+        from mod_metadata import fast_display_name
+        self.title_text, self.subtitle_text, self.unknown = fast_display_name(display_fn)
         
         # Subtle file type icon box
         self.icon_box = QFrame()
@@ -239,6 +273,16 @@ class ModItemWidget(QWidget):
             }
         """)
         self.update_toggle_style()
+        self.apply_display_name(self.title_text, self.subtitle_text, self.unknown)
+
+    def apply_display_name(self, title, subtitle, unknown):
+        self.title_text, self.subtitle_text, self.unknown = title, subtitle, unknown
+        self.name_lbl.setText(title)
+        self.name_lbl.setToolTip(f"{title}\n{os.path.basename(self.filepath)}")
+        self.sub_lbl.setText(subtitle)
+        # Unknown mods show their raw file name in mono so it reads as a file, not a title.
+        self.sub_lbl.setStyleSheet("font-family: 'JetBrains Mono', Consolas, monospace;" if unknown else "")
+        self.update_toggle_style()
 
     def sizeHint(self):
         from PySide6.QtCore import QSize
@@ -261,7 +305,7 @@ class ModItemWidget(QWidget):
             self.toggle_btn.setToolTip(tx("Disable Mod", "Modu Devre Dışı Bırak"))
             if on_style:
                 self.toggle_btn.setStyleSheet(on_style)
-            self.name_lbl.setStyleSheet("color: #F8FAFC;")
+            self.name_lbl.setStyleSheet("color: #94A3B8;" if getattr(self, "unknown", False) else "color: #F8FAFC;")
 
     def set_language(self, lang="tr"):
         self.lang = lang
@@ -326,6 +370,9 @@ class InstalledModsPanel(QWidget):
         super().__init__(parent)
         self.setObjectName("InstalledModsPanel")
         self.current_dir = None
+        from PySide6.QtWidgets import QApplication
+        if QApplication.instance():
+            QApplication.instance().aboutToQuit.connect(self.stop_background_threads)
         self.pdata = None
         self.pid = None
         self.main_window = None
@@ -943,7 +990,36 @@ class InstalledModsPanel(QWidget):
         self._pending_idx = 0
         self._last_loaded_count = len(mods)
         self._is_batch_loading = True
+        self._names = {}
         self._load_mod_batch(gen, initial=True)
+        self._meta_thread = ModMetadataThread(self.current_dir, mods, gen, parent=self)
+        self._meta_thread.names_ready.connect(self._on_names_ready)
+        self._meta_threads = [t for t in getattr(self, "_meta_threads", []) if t.isRunning()] + [self._meta_thread]
+        self._meta_thread.start()
+
+    def stop_background_threads(self):
+        """Called on app quit: a QThread destroyed while running aborts the process."""
+        for t in getattr(self, "_meta_threads", []) + getattr(self, "_update_threads", []):
+            if t.isRunning():
+                t.requestInterruption()
+                t.wait(3000)
+
+    def _on_names_ready(self, gen, names):
+        if gen != getattr(self, "_mod_load_gen", 0):
+            return  # results for a list that has since been reloaded
+        self._names = names
+        for i in range(self.mod_list.count()):
+            self._apply_name_to_item(self.mod_list.item(i))
+        self._filter_mods()
+
+    def _apply_name_to_item(self, item):
+        w = self.mod_list.itemWidget(item)
+        if not w or not hasattr(w, "apply_display_name"):
+            return
+        name = getattr(self, "_names", {}).get(_mod_key(os.path.basename(w.filepath)))
+        if name:
+            w.apply_display_name(*name)
+            item.setData(Qt.UserRole, f"{name[0]} {name[1]} {os.path.basename(w.filepath)}".lower())
 
     def _load_mod_batch(self, gen, initial=False):
         if getattr(self, "_mod_load_gen", 0) != gen:
@@ -964,9 +1040,10 @@ class InstalledModsPanel(QWidget):
                 item.setSizeHint(QSize(100, 54))
                 search_str = f"{widget.title_text} {widget.subtitle_text} {mod}".lower()
                 item.setData(Qt.UserRole, search_str)
-                if query and query not in search_str:
-                    item.setHidden(True)
                 self.mod_list.setItemWidget(item, widget)
+                self._apply_name_to_item(item)  # metadata may already be in from the background thread
+                if query and query not in (item.data(Qt.UserRole) or ""):
+                    item.setHidden(True)
         finally:
             self.mod_list.blockSignals(False)
             self.mod_list.setUpdatesEnabled(True)
