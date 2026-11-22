@@ -1,0 +1,75 @@
+import os
+import tempfile
+import unittest
+import zipfile
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication
+
+app = QApplication.instance() or QApplication([])
+
+import i18n
+from installed_mods import InstalledModsPanel
+
+
+def make_jar(path, files):
+    with zipfile.ZipFile(path, "w") as z:
+        for arc, text in files.items():
+            z.writestr(arc, text)
+
+
+class PanelCase(unittest.TestCase):
+    def setUp(self):
+        i18n.set_language("tr")
+        self.tmp = tempfile.TemporaryDirectory()
+        self.mods_dir = os.path.join(self.tmp.name, "mods")
+        os.makedirs(self.mods_dir)
+        make_jar(os.path.join(self.mods_dir, "1277995-9103929.jar"),
+                 {"META-INF/neoforge.mods.toml": '[[mods]]\ndisplayName="Create"\nversion="6.0.4"\n'})
+        make_jar(os.path.join(self.mods_dir, "322506-7588844.jar"), {"x.txt": "no metadata"})
+        self.panel = InstalledModsPanel()
+        self.panel.load_mods(self.mods_dir, {"version": "1.21.1", "loader": "neoforge"}, "p", None)
+        self.drain()
+
+    def tearDown(self):
+        for t in (getattr(self.panel, "_meta_thread", None), getattr(self.panel, "_update_thread", None)):
+            if t is not None:
+                t.wait(5000)
+        import shiboken6
+        shiboken6.delete(self.panel)
+        self.tmp.cleanup()
+
+    def drain(self):
+        while getattr(self.panel, "_is_batch_loading", False):
+            self.panel._load_mod_batch(self.panel._mod_load_gen)
+        t = getattr(self.panel, "_meta_thread", None)
+        if t is not None:
+            t.wait(5000)
+        app.processEvents()
+
+    def row(self, prefix):
+        for i in range(self.panel.mod_list.count()):
+            w = self.panel.mod_list.itemWidget(self.panel.mod_list.item(i))
+            if w and os.path.basename(w.filepath).startswith(prefix):
+                return i, w
+        raise AssertionError(prefix)
+
+
+class TestModNames(PanelCase):
+    def test_rows_get_jar_names_after_thread(self):
+        i, w = self.row("1277995")
+        self.assertEqual(w.name_lbl.text(), "Create")
+        self.assertIn("create", self.panel.mod_list.item(i).data(Qt.UserRole))
+
+    def test_unreadable_numeric_jar_is_unknown(self):
+        _, w = self.row("322506")
+        self.assertEqual(w.name_lbl.text(), "Bilinmeyen mod")
+        self.assertEqual(w.sub_lbl.text(), "322506-7588844.jar")
+
+    def test_stale_generation_ignored(self):
+        self.panel._on_names_ready(self.panel._mod_load_gen - 1, {"1277995-9103929.jar": ("Wrong", "", False)})
+        self.assertNotEqual(self.row("1277995")[1].name_lbl.text(), "Wrong")
+
+
+if __name__ == "__main__":
+    unittest.main()
