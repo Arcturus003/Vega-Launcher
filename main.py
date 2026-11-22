@@ -1183,7 +1183,9 @@ oLink.Save
         self._active_selected_profile_id = None
         self._last_selected_profile_row = -1
         self.profile_list.clear()
-        for pid, pdata in self.profiles.items():
+        from profile_store import sort_profiles_by_recent
+        for pid in sort_profiles_by_recent(self.profiles):
+            pdata = self.profiles[pid]
             item = QListWidgetItem()
             item.setData(Qt.UserRole, pid)
 
@@ -1640,7 +1642,8 @@ oLink.Save
                 "loader": loader_type,
                 "ram": data['ram'],
                 "path": profile_path,
-                "icon": ""
+                "icon": "",
+                "last_played": int(time.time()),
             }
             if hasattr(self, "profile_session"):
                 self.profile_session.create_profile(
@@ -2039,7 +2042,8 @@ oLink.Save
                         "version": new_version_id if new_version_id else "1.20.1",
                         "ram": selected_ram if selected_ram else 4096,
                         "path": pack_path,
-                        "icon": ""
+                        "icon": "",
+                        "last_played": int(time.time()),
                     }
                     if proj_id and ver_id:
                         new_prof["project_id"] = proj_id
