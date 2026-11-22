@@ -5,7 +5,8 @@ from PySide6.QtGui import QFont
 import os
 import re
 
-from ui_components import safe_open_path, _ensure_minecraft_fonts
+from PySide6.QtCore import QSize
+from ui_components import safe_open_path, _ensure_minecraft_fonts, ui_icon
 from i18n import tx, is_en
 
 _RE_LOADER = re.compile(r'(?:[-_+](fabric|forge|neoforge|quilt)(?:[-_+]|$))', re.IGNORECASE)
@@ -219,14 +220,16 @@ class ModItemWidget(QWidget):
         layout.addLayout(text_layout, 1)
         
         self.toggle_btn = QPushButton()
-        self.toggle_btn.setFixedSize(84, 30)
+        self.toggle_btn.setFixedSize(72, 26)
         self.toggle_btn.setFont(QFont("Monocraft", 10, QFont.Bold))
         self.toggle_btn.setCursor(Qt.PointingHandCursor)
         self.toggle_btn.clicked.connect(lambda x=None: self.toggle_mod())
         layout.addWidget(self.toggle_btn)
         
-        self.del_btn = QPushButton("🗑️")
+        self.del_btn = QPushButton()
         self.del_btn.setObjectName("ModDelBtn")
+        self.del_btn.setIcon(ui_icon("actions", "trash"))
+        self.del_btn.setIconSize(QSize(16, 16))
         self.del_btn.setFixedSize(30, 30)
         self.del_btn.setCursor(Qt.PointingHandCursor)
         self.del_btn.setToolTip(tx("Delete Mod", "Modu Sil"))
@@ -257,18 +260,13 @@ class ModItemWidget(QWidget):
                 background: transparent;
             }
             #ModDelBtn {
-                background-color: #16192C;
-                color: #EF4444;
-                border: 1px solid rgba(239, 68, 68, 0.3);
-                border-top: 1.5px solid rgba(248, 113, 113, 0.4);
-                border-bottom: 2.5px solid #08090F;
+                background-color: transparent;
+                border: 1px solid transparent;
                 border-radius: 6px;
-                font-size: 13px;
                 padding: 0px;
             }
             QPushButton#ModDelBtn:hover {
                 background-color: rgba(239, 68, 68, 0.2);
-                color: #FCA5A5;
                 border: 1px solid #EF4444;
             }
         """)
@@ -329,6 +327,8 @@ class ModItemWidget(QWidget):
                 self.filepath = new_path
                 self.is_disabled = True
             self.update_toggle_style()
+            if hasattr(self.parent_list, "_filter_mods"):
+                self.parent_list._filter_mods()  # KAPALI count and active chip filter follow the new state
             try:
                 from sound_manager import SoundManager
                 if self.is_disabled:
@@ -469,6 +469,27 @@ class InstalledModsPanel(QWidget):
         search_bar_layout.addWidget(self.mod_count_lbl, 0)
 
         m_lay.addLayout(search_bar_layout)
+
+        # Filter chips: TÜMÜ / KAPALI / GÜNCELLEME VAR (the last appears once an update check returns results)
+        self.mod_filter = "all"
+        self._updates = {}
+        chips_lay = QHBoxLayout()
+        chips_lay.setContentsMargins(0, 0, 0, 0)
+        chips_lay.setSpacing(6)
+        self.filter_chips = {}
+        for key in ("all", "disabled", "updates"):
+            chip = QPushButton()
+            chip.setCheckable(True)
+            chip.setCursor(Qt.PointingHandCursor)
+            chip.setObjectName("ModFilterChip")
+            chip.clicked.connect(lambda checked=False, k=key: self._set_mod_filter(k))
+            self.filter_chips[key] = chip
+            chips_lay.addWidget(chip)
+        chips_lay.addStretch()
+        self.filter_chips["all"].setChecked(True)
+        self.filter_chips["updates"].hide()
+        self._style_filter_chips()
+        m_lay.addLayout(chips_lay)
 
         self.mod_list = QListWidget()
         self.mod_list.setStyleSheet("QListWidget { background-color: #111322; border: 1px solid rgba(139, 92, 246, 0.2); border-radius: 8px; outline: none; } QListWidget::item { border-bottom: 1px solid rgba(139, 92, 246, 0.12); padding: 0px; } QListWidget::item:selected { background-color: #1E1A34; border: 1.5px solid #8B5CF6; }")
@@ -673,62 +694,49 @@ class InstalledModsPanel(QWidget):
         try:
             import theme_manager
             t = theme_manager.get_theme(theme_key)
-            grad_start = t.get("gradient_start", "#7C3AED")
             primary = t.get("primary", "#8B5CF6")
-            bevel_top = t.get("bevel_top", "#A78BFA")
-            bevel_bottom = t.get("bevel_bottom", "#4C1D95")
             pressed = t.get("pressed", "#6D28D9")
             glow = t.get("glow", "#C084FC")
         except Exception:
-            grad_start = "#7C3AED"
             primary = "#8B5CF6"
-            bevel_top = "#A78BFA"
-            bevel_bottom = "#4C1D95"
             pressed = "#6D28D9"
             glow = "#C084FC"
 
         self._cached_on_style = f"""
             QPushButton {{
-                background-color: {grad_start};
-                color: #FFFFFF;
-                border: 1px solid {pressed};
-                border-top: 1.5px solid {bevel_top};
-                border-left: 1px solid {primary};
-                border-right: 1px solid {pressed};
-                border-bottom: 2.5px solid {bevel_bottom};
+                background-color: transparent;
+                color: {glow};
+                border: 1px solid {primary};
                 border-radius: 6px;
                 font-family: 'Minecraft Five', 'Segoe UI', sans-serif;
                 font-weight: 700;
-                font-size: 10pt;
+                font-size: 9pt;
                 letter-spacing: 0.5px;
                 padding: 0px;
             }}
             QPushButton:hover {{
-                background-color: {primary};
-                border-top: 1.5px solid {glow};
+                background-color: rgba(139, 92, 246, 0.14);
+                color: #FFFFFF;
             }}
             QPushButton:pressed {{
                 background-color: {pressed};
-                border-top: 2.5px solid {bevel_bottom};
-                border-bottom: 1px solid {bevel_top};
             }}
         """
+        # Outlined, not filled: the only filled accent on the profile screen is OYNA.
         self._cached_off_style = """
             QPushButton {
-                background-color: #16192C;
-                color: #94A3B8;
-                border: 1px solid rgba(139, 92, 246, 0.2);
-                border-top: 1px solid rgba(139, 92, 246, 0.3);
-                border-bottom: 2px solid #08090F;
+                background-color: transparent;
+                color: #64748B;
+                border: 1px solid #334155;
                 border-radius: 6px;
                 font-family: 'Minecraft Five', 'Segoe UI', sans-serif;
                 font-weight: 700;
-                font-size: 10pt;
+                font-size: 9pt;
                 letter-spacing: 0.5px;
                 padding: 0px;
             }
             QPushButton:hover {
-                background-color: #201D38;
+                background-color: #16192C;
                 color: #CBD5E1;
                 border: 1px solid rgba(168, 85, 247, 0.45);
             }
@@ -847,6 +855,8 @@ class InstalledModsPanel(QWidget):
     def set_language(self, lang="tr"):
         self.lang = lang
         en = is_en(lang)
+        if hasattr(self, "mod_list"):
+            self._filter_mods()  # re-labels the filter chips
         tab_labels = (
             ["MODS", "WORLDS", "SCREENSHOTS", "LOGS / CRASH"]
             if en else
@@ -923,28 +933,62 @@ class InstalledModsPanel(QWidget):
             
         self.switch_sub_tab(self.sub_stack.currentIndex())
 
+    def _set_mod_filter(self, key):
+        self.mod_filter = key
+        for k, chip in self.filter_chips.items():
+            chip.setChecked(k == key)
+        self._filter_mods()
+
+    def _style_filter_chips(self):
+        for chip in self.filter_chips.values():
+            chip.setStyleSheet(
+                "QPushButton#ModFilterChip { background: transparent; color: #94A3B8; border: 1px solid rgba(139, 92, 246, 0.22);"
+                " border-radius: 11px; padding: 3px 12px; font-size: 11px; font-weight: 700; }"
+                " QPushButton#ModFilterChip:checked { background: rgba(139, 92, 246, 0.22); color: #F8FAFC; border-color: transparent; }"
+                " QPushButton#ModFilterChip:hover { color: #F8FAFC; }"
+            )
+
+    def _refresh_filter_counts(self, total, disabled, updates):
+        if not hasattr(self, "filter_chips"):
+            return
+        self.filter_chips["all"].setText(f"{tx('ALL', 'TÜMÜ')} {total}")
+        self.filter_chips["disabled"].setText(f"{tx('DISABLED', 'KAPALI')} {disabled}")
+        self.filter_chips["updates"].setText(f"{tx('UPDATES', 'GÜNCELLEME VAR')} {updates}")
+        self.filter_chips["updates"].setVisible(bool(self._updates))
+
     def _filter_mods(self, query: str = None):
         if query is None:
             query = self.mod_search_input.text() if hasattr(self, "mod_search_input") else ""
         query = query.strip().lower()
+        mode = getattr(self, "mod_filter", "all")
+        updates = getattr(self, "_updates", {})
         visible_count = 0
-        total_count = 0
+        total_count = disabled_count = update_count = 0
         for i in range(self.mod_list.count()):
             item = self.mod_list.item(i)
             if item.flags() == Qt.NoItemFlags:
                 continue
             total_count += 1
+            w = self.mod_list.itemWidget(item)
+            is_disabled = bool(w and getattr(w, "is_disabled", False))
+            has_update = bool(w and _mod_key(os.path.basename(w.filepath)) in updates)
+            disabled_count += is_disabled
+            update_count += has_update
             search_str = item.data(Qt.UserRole)
             if not search_str:
-                w = self.mod_list.itemWidget(item)
                 if w and hasattr(w, "title_text"):
                     search_str = f"{w.title_text} {getattr(w, 'subtitle_text', '')} {os.path.basename(getattr(w, 'filepath', ''))}".lower()
             matches = (not query) or (query in (search_str or ""))
+            if mode == "disabled":
+                matches = matches and is_disabled
+            elif mode == "updates":
+                matches = matches and has_update
             item.setHidden(not matches)
             if matches:
                 visible_count += 1
         total_expected = len(getattr(self, "_pending_mods", [])) if getattr(self, "_pending_mods", None) else total_count
         self._update_mod_count_label(visible_count, total_expected)
+        self._refresh_filter_counts(total_expected, disabled_count, update_count)
 
     def _update_mod_count_label(self, visible_count: int, total_count: int):
         if not hasattr(self, "mod_count_lbl"):
@@ -1052,8 +1096,7 @@ class InstalledModsPanel(QWidget):
         total = len(self._pending_mods)
         self._last_loaded_count = total
         self._is_batch_loading = self._pending_idx < total
-        current_count = self.mod_list.count()
-        self._update_mod_count_label(current_count, total)
+        self._filter_mods()  # applies search + chip filter to the new rows and refreshes counts
         
         if self._pending_idx < total:
             QTimer.singleShot(16, lambda: self._load_mod_batch(gen))
