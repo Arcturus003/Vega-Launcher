@@ -206,6 +206,29 @@ class TestProfileAndConfigStore(unittest.TestCase):
             self.assertEqual(server_match["name"], "RPGPack")
             self.assertIsNone(store.find_client_profile_for_server("Other_Server"))
 
+    def _playtime_profiles(self, store, tmp_dir):
+        store.ensure_directories()
+        pack_dir = os.path.join(store.profiles_dir, "P1")
+        os.makedirs(pack_dir, exist_ok=True)
+        return {"p1": {"name": "P1", "version": "1.20.1", "path": pack_dir}}
+
+    def test_add_playtime_sets_last_played(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            store = self._make_store(tmp_dir)
+            profiles = self._playtime_profiles(store, tmp_dir)
+            with mock.patch("profile_store.time.time", return_value=1_700_000_000):
+                store.add_playtime(profiles, "p1", 120)
+            self.assertEqual(profiles["p1"]["last_played"], 1_700_000_000)
+            self.assertEqual(profiles["p1"]["playtime"], 120)
+
+    def test_add_playtime_zero_seconds_does_not_touch_last_played(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            store = self._make_store(tmp_dir)
+            profiles = self._playtime_profiles(store, tmp_dir)
+            store.add_playtime(profiles, "p1", 0)
+            self.assertNotIn("last_played", profiles["p1"])
+
     def test_cross_machine_dpapi_fallback_and_rebind(self):
         from auth_window import needs_rebind_token, protect_token, unprotect_token
 
