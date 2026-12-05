@@ -157,6 +157,17 @@ class TestCrashAnalyzerHardening(unittest.TestCase):
         self.assertTrue(hasattr(modal, "reject"))
         self.assertTrue(hasattr(modal, "closeEvent"))
 
+    def test_offline_auth_noise_is_not_the_crash_reason(self):
+        log = "\n".join([
+            "[Render thread/ERROR]: Failed to fetch user properties",
+            "com.mojang.authlib.exceptions.InvalidCredentialsException: Status: 401",
+            "java.io.IOException: Could not retrieve profile key pair",
+            "java.lang.IllegalStateException: Real failure here",
+        ])
+        report = CrashAnalyzer.analyze_text(log, 1, None, None)
+        self.assertIn("Real failure here", report.diagnosis)
+        self.assertNotIn("401", report.diagnosis)
+
 
 if __name__ == "__main__":
     unittest.main()
