@@ -120,6 +120,28 @@ def ensure_safe_natives_extraction() -> None:
         _NATIVES_PATCHED = True
     except Exception:
         pass
+    _ensure_default_http_timeout()
+
+
+_DEFAULT_HTTP_TIMEOUT = (15, 60)  # (connect, read) seconds
+
+
+def _ensure_default_http_timeout() -> None:
+    """minecraft_launcher_lib calls requests without a timeout: a stalled server (seen with
+    maven.fabricmc.net) froze engine installs and their progress bar forever. Calls that pass no
+    timeout now get one, so a stall fails with an error the user can retry."""
+    import requests
+    if getattr(requests.Session.request, "_vega_default_timeout", False):
+        return
+    orig_request = requests.Session.request
+
+    def request(self, method, url, **kwargs):
+        if kwargs.get("timeout") is None:
+            kwargs["timeout"] = _DEFAULT_HTTP_TIMEOUT
+        return orig_request(self, method, url, **kwargs)
+
+    request._vega_default_timeout = True
+    requests.Session.request = request
 
 
 class DefaultClientInstallerBackend:
@@ -725,7 +747,7 @@ class RuntimeProvisioner:
             tx(f"Downloading Mojang Java {req_major} runtime...", f"Mojang Java {req_major} çalışma ortamı indiriliyor...", lang)
         )
         if on_progress:
-            on_progress(0, 100, status_msg)
+            on_progress(0, 0, status_msg)
         if callback and "setStatus" in callback:
             callback["setStatus"](status_msg)
 
@@ -760,7 +782,11 @@ class RuntimeProvisioner:
         def _cancelled() -> bool:
             return bool(is_cancelled and is_cancelled())
 
-        max_val_holder = [0]
+        # minecraft_launcher_lib reports each stage (libraries, assets, Java runtime, loader...)
+        # with its own setMax and a count from 0. Mapping each stage to 0-100 made the bar jump
+        # back many times; instead every new stage fills 60% of what is left, so one bar only
+        # moves forward and reaches 100 when the install returns.
+        stage = {"max": 0, "base": 0.0, "span": 0.0, "shown": 0}
 
         def _set_status(txt: str):
             if _cancelled():
@@ -769,15 +795,21 @@ class RuntimeProvisioner:
                 on_progress(0, 0, txt)
 
         def _set_max(m: int):
-            max_val_holder[0] = m if m and m > 0 else 0
+            if not m or m <= 0:
+                return
+            stage["max"] = m
+            stage["base"] = float(stage["shown"])
+            stage["span"] = (99.0 - stage["base"]) * 0.6
 
         def _set_progress(p: int):
             if _cancelled():
                 raise Exception(cancel_msg)
-            if on_progress:
-                max_v = max_val_holder[0]
-                norm = int((p / max_v) * 100) if max_v > 0 else p
-                on_progress(min(100, max(0, norm)), 100, "")
+            if on_progress and stage["max"] > 0:
+                frac = min(1.0, max(0.0, p / stage["max"]))
+                pct = int(stage["base"] + stage["span"] * frac)
+                if pct > stage["shown"]:
+                    stage["shown"] = pct
+                    on_progress(pct, 100, "")
 
         cb = {
             "setStatus": _set_status,
@@ -790,13 +822,13 @@ class RuntimeProvisioner:
 
         if loader == "vanilla":
             if on_progress:
-                on_progress(0, 100, tx(f"Downloading Vanilla {mc_ver}...", f"Vanilla {mc_ver} indiriliyor...", lang))
+                on_progress(0, 0, tx(f"Downloading Vanilla {mc_ver}...", f"Vanilla {mc_ver} indiriliyor...", lang))
             self.backend.install_vanilla(mc_ver, target_mc_dir, callback=cb)
             return mc_ver
 
         if loader == "fabric":
             if on_progress:
-                on_progress(0, 100, tx(f"Installing Fabric {mc_ver}...", f"Fabric {mc_ver} kuruluyor...", lang))
+                on_progress(0, 0, tx(f"Installing Fabric {mc_ver}...", f"Fabric {mc_ver} kuruluyor...", lang))
             java_path = self.ensure_java_runtime(mc_ver, target_mc_dir, callback=cb, on_progress=on_progress, lang=lang)
             try:
                 return self.backend.install_fabric(mc_ver, target_mc_dir, loader_version=spec.loader_version, callback=cb, java=java_path)
@@ -805,7 +837,7 @@ class RuntimeProvisioner:
 
         if loader == "quilt":
             if on_progress:
-                on_progress(0, 100, tx(f"Installing Quilt {mc_ver}...", f"Quilt {mc_ver} kuruluyor...", lang))
+                on_progress(0, 0, tx(f"Installing Quilt {mc_ver}...", f"Quilt {mc_ver} kuruluyor...", lang))
             java_path = self.ensure_java_runtime(mc_ver, target_mc_dir, callback=cb, on_progress=on_progress, lang=lang)
             try:
                 return self.backend.install_quilt(mc_ver, target_mc_dir, loader_version=spec.loader_version, callback=cb, java=java_path)
@@ -814,7 +846,7 @@ class RuntimeProvisioner:
 
         if loader == "forge":
             if on_progress:
-                on_progress(0, 100, tx(f"Installing Forge {mc_ver}...", f"Forge {mc_ver} kuruluyor...", lang))
+                on_progress(0, 0, tx(f"Installing Forge {mc_ver}...", f"Forge {mc_ver} kuruluyor...", lang))
             java_path = self.ensure_java_runtime(mc_ver, target_mc_dir, callback=cb, on_progress=on_progress, lang=lang)
             try:
                 return self.backend.install_forge(mc_ver, target_mc_dir, forge_version=spec.loader_version, callback=cb, java=java_path)
@@ -823,7 +855,7 @@ class RuntimeProvisioner:
 
         if loader == "neoforge":
             if on_progress:
-                on_progress(0, 100, tx(f"Installing NeoForge {mc_ver}...", f"NeoForge {mc_ver} kuruluyor...", lang))
+                on_progress(0, 0, tx(f"Installing NeoForge {mc_ver}...", f"NeoForge {mc_ver} kuruluyor...", lang))
             java_path = self.ensure_java_runtime(mc_ver, target_mc_dir, callback=cb, on_progress=on_progress, lang=lang)
             try:
                 return self.backend.install_neoforge(mc_ver, target_mc_dir, loader_version=spec.loader_version, callback=cb, java=java_path)
@@ -1082,6 +1114,7 @@ class RuntimeInstallThread(QThread):
                 is_cancelled=lambda: self._is_cancelled,
                 lang=self.lang,
             )
+            self.progress_val.emit(100)
             self.task_finished.emit(True, installed_ver)
         except Exception as e:
             self.task_finished.emit(False, str(e))

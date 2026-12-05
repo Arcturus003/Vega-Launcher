@@ -374,6 +374,51 @@ class TestProfileEngineIntegration(unittest.TestCase):
             mock_launcher.install_engine_for_profile.assert_called_once_with(pid, "1.20.1", "neoforge")
 
 
+class TestInstallProgressIsMonotonic(unittest.TestCase):
+    def test_multi_stage_install_never_moves_the_bar_backwards(self):
+        """minecraft_launcher_lib restarts its count per stage; the user-facing bar must not."""
+        from runtime_provisioner import RuntimeProvisioner, RuntimeSpec
+
+        class StagedBackend:
+            def install_vanilla(self, version_id, mc_dir, callback=None):
+                for stage_len in (40, 3000, 120):  # libraries, assets, runtime
+                    callback["setStatus"]("stage")
+                    callback["setMax"](stage_len)
+                    for i in range(0, stage_len + 1, max(1, stage_len // 20)):
+                        callback["setProgress"](i)
+
+        events = []
+        prov = RuntimeProvisioner(installer_backend=StagedBackend(), mc_dir=tempfile.mkdtemp())
+        prov.install_client_runtime(RuntimeSpec(mc_version="1.20.1", loader="vanilla"),
+                                    on_progress=lambda c, t, m: events.append((c, t, m)))
+        values = [c for c, t, m in events if t > 0]
+        self.assertTrue(values)
+        self.assertEqual(values, sorted(values), values)
+        self.assertLessEqual(values[-1], 100)
+        self.assertGreater(values[-1], 80)
+        self.assertTrue(all(t == 0 for c, t, m in events if m), "status-only updates must not carry a value")
+
+
+class TestInstallHttpTimeout(unittest.TestCase):
+    def test_requests_without_timeout_get_a_default(self):
+        """minecraft_launcher_lib passes no timeout; a stalled server must not hang installs forever."""
+        import requests
+        import runtime_provisioner as rp
+        rp._ensure_default_http_timeout()
+        rp._ensure_default_http_timeout()  # idempotent: no double wrapping
+        sent = []
+
+        def fake_send(req, **kw):
+            sent.append(kw.get("timeout"))
+            raise requests.ConnectionError("offline")
+
+        with patch("requests.adapters.HTTPAdapter.send", side_effect=fake_send):
+            for kwargs in ({}, {"timeout": 5}):
+                with self.assertRaises(requests.ConnectionError):
+                    requests.get("https://example.invalid/x", stream=True, **kwargs)
+        self.assertEqual(sent, [rp._DEFAULT_HTTP_TIMEOUT, 5])
+
+
 class TestJavaRuntimeProvisioning(unittest.TestCase):
     def test_get_java_major_version(self):
         from runtime_provisioner import get_java_major_version
