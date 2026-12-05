@@ -1825,7 +1825,7 @@ oLink.Save
                 self.progress_dialog.setMaximum(0)
                 self.progress_dialog.setValue(0)
             else:
-                self.progress_dialog.setMaximum(total)
+                self.progress_dialog.setMaximum(abs(total))  # negative = percentage mode
                 self.progress_dialog.setValue(current)
 
     def download_project(self, project):
