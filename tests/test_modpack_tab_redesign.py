@@ -46,9 +46,13 @@ class TestModpackTabRedesign(unittest.TestCase):
         self.assertEqual(card.title.text(), "Fabulously Optimized")
         self.assertEqual(card.author_lbl.text(), "by Robotkoer")
         self.assertFalse(card.author_lbl.isHidden())
-        self.assertEqual(card.downloads_lbl.text(), "4.2M")
+        self.assertEqual(card.downloads_lbl.text(), "⬇ 4.2M")
         self.assertEqual(card.follows_lbl.text(), "15.8K")
-        self.assertIn("v 1.21.1", card.version.text())
+        self.assertFalse(card.follows_lbl.isHidden())
+        self.assertEqual(card.version_lbl.text(), "1.21.1")
+        self.assertFalse(hasattr(card, "version"))
+        self.assertFalse(hasattr(card, "source_badge"))
+        self.assertEqual(card.height(), 148)
         
         # Test selection toggle
         self.assertFalse(card.is_selected)
@@ -225,10 +229,89 @@ class TestModpackTabRedesign(unittest.TestCase):
             "versions": None
         }
         card = CardWidget(data)
-        self.assertEqual(card.downloads_lbl.text(), "0")
-        self.assertEqual(card.follows_lbl.text(), "0")
-        self.assertEqual(card.version.text(), "v Unknown")
+        self.assertEqual(card.downloads_lbl.text(), "⬇ 0")
+        self.assertTrue(card.follows_lbl.isHidden())
+        self.assertTrue(card.version_lbl.isHidden())
         self.assertTrue(card.author_lbl.isHidden())
+
+    def test_filters_share_search_row(self):
+        browser = ModrinthBrowser("modpack")
+        row = browser.layout()
+        top = next(row.itemAt(i).layout() for i in range(row.count())
+                   if row.itemAt(i).layout() and row.itemAt(i).layout().indexOf(browser.search_input) >= 0)
+        for cb in (browser.sort_combo, browser.version_combo, browser.loader_combo):
+            self.assertGreaterEqual(top.indexOf(cb), 0)
+        self.assertLess(top.indexOf(browser.loader_combo), top.indexOf(browser.source_container))
+        for _, chip in browser.category_chips:
+            self.assertNotIn("Minecraft", chip.styleSheet())
+            self.assertNotEqual(chip.text(), chip.text().upper())
+
+    def test_card_long_title_fits_two_lines(self):
+        title = "Cobblemon SMP - The #1 Legendary Pokemon Adventure With Friends Edition"
+        card = CardWidget({"title": title, "source": "curseforge", "versions": ["1.21.1"]})
+        fm = card.title.fontMetrics()
+        self.assertGreaterEqual(card.title.maximumHeight(), 2 * fm.lineSpacing())
+        # Tooltip kartın kendisinde olmalı: başlık fare olaylarına şeffaf.
+        self.assertEqual(card.toolTip(), title)
+        # Dar kartta (3 sütun / çekmece açık) başlık 2 satıra piksel bazında kısaltılır.
+        card.resize(230, 148)
+        card.show(); app.processEvents()
+        lines = card.title.text().splitlines()
+        self.assertLessEqual(len(lines), 2)
+        for line in lines:
+            self.assertLessEqual(fm.horizontalAdvance(line), card.title.width())
+        self.assertTrue(lines[-1].endswith("…"))
+        card.hide()
+
+    def test_store_page_adapts_to_window_width(self):
+        browser = ModrinthBrowser("modpack")
+        browser.cards = [CardWidget({"title": f"Pack {i}"}, parent=browser.grid_container) for i in range(8)]
+        browser.reflow_grid()
+
+        def used_cols():
+            gl = browser.grid_layout
+            return len({gl.getItemPosition(gl.indexOf(c))[1] for c in browser.cards})
+
+        def top_row_has(cb):
+            row = browser.layout()
+            top = next(row.itemAt(i).layout() for i in range(row.count())
+                       if row.itemAt(i).layout() and row.itemAt(i).layout().indexOf(browser.search_input) >= 0)
+            return top.indexOf(cb) >= 0
+
+        browser.resize(700, 600); browser.show(); app.processEvents()
+        self.assertFalse(top_row_has(browser.sort_combo))  # dar: filtreler ikinci satırda
+        self.assertLessEqual(used_cols(), 2)
+        # Sayfa pencereyi büyütmeye zorlamamalı.
+        self.assertLessEqual(browser.minimumSizeHint().width(), 600)
+
+        browser.resize(1400, 800); app.processEvents()
+        self.assertTrue(top_row_has(browser.sort_combo))  # geniş: tek satır
+        self.assertEqual(used_cols(), 4)
+        browser.set_columns(3); app.processEvents()
+        self.assertEqual(used_cols(), 3)  # çekmece üst sınırı korunur
+        browser.hide()
+
+    def test_elide_lines_helper(self):
+        from card_widget import elide_lines
+        fm = CardWidget({"title": "x"}).title.fontMetrics()
+        self.assertEqual(elide_lines("Short", fm, 300), "Short")
+        out = elide_lines("alpha beta gamma delta epsilon zeta eta theta", fm, fm.horizontalAdvance("alpha beta gamma"))
+        self.assertEqual(len(out.splitlines()), 2)
+        self.assertTrue(out.endswith("…"))
+        self.assertEqual(elide_lines("", fm, 100), "")
+
+    def test_filter_row_min_width_and_heights(self):
+        browser = ModrinthBrowser("modpack")
+        # Arama satırı pencereye büyük bir alt sınır dayatmamalı (laptop + çekmece).
+        self.assertLessEqual(browser.minimumSizeHint().width(), 800)
+        for cb in (browser.sort_combo, browser.version_combo, browser.loader_combo):
+            self.assertEqual(cb.maximumHeight(), 38)
+        self.assertEqual(DetailPanel().version_combo.maximumHeight(), 36)
+
+    def test_card_set_theme_after_badge_removal(self):
+        card = CardWidget({"title": "X", "categories": ["adventure"], "versions": ["1.20.1"]})
+        card.set_theme("electric_amethyst")
+        self.assertIn("rgba(", card.cat_pills[0].styleSheet())
 
     def test_card_widget_selection_hover_style(self):
         card = CardWidget({"title": "Test Pack"})
@@ -344,7 +427,7 @@ class TestModpackTabRedesign(unittest.TestCase):
             self.assertEqual(cb.parent(), browser)
         for _, chip in browser.category_chips:
             self.assertFalse(chip.isWindow())
-            self.assertEqual(chip.parent(), browser)
+            self.assertTrue(browser.isAncestorOf(chip))
 
         # Ensure populated CardWidget and all child elements (tags, badges, etc.) are not top-level windows
         sample_data = [{"title": "P1", "author": "A1", "categories": ["adventure", "fps"]}, {"title": "P2", "author": "A2", "categories": ["magic"]}]

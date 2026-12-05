@@ -314,6 +314,46 @@ class TestContentCatalogModpackLoaders(unittest.TestCase):
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
+    def test_modrinth_archive_download_allows_redirects_and_verifies_hash(self):
+        import hashlib
+        import tempfile
+        from mod_manager import ContentCatalog
+
+        payload = b"PK\x03\x04fakejarbytes"
+        good_sha1 = hashlib.sha1(payload).hexdigest()
+
+        class _FakeResp:
+            def __init__(self, data):
+                self._data = data
+                self.url = "https://cdn.modrinth.com/mod.jar"
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def raise_for_status(self): pass
+            def iter_content(self, chunk_size=65536):
+                yield self._data
+
+        with tempfile.TemporaryDirectory() as tmp:
+            seen_kwargs = []
+            def _fake_get(url, **kwargs):
+                seen_kwargs.append(kwargs)
+                return _FakeResp(payload)
+
+            with unittest.mock.patch("mod_manager.requests.get", side_effect=_fake_get):
+                failed_ok = ContentCatalog._download_archive_entries(
+                    [{"path": "mods/ok.jar", "downloads": ["https://cdn.modrinth.com/ok.jar"], "hashes": {"sha1": good_sha1}}],
+                    False, os.path.realpath(tmp), lambda s: None, lambda c, t: None, lambda: False, "Cancelled", "en"
+                )
+                failed_bad = ContentCatalog._download_archive_entries(
+                    [{"path": "mods/bad.jar", "downloads": ["https://cdn.modrinth.com/bad.jar"], "hashes": {"sha1": "0" * 40}}],
+                    False, os.path.realpath(tmp), lambda s: None, lambda c, t: None, lambda: False, "Cancelled", "en"
+                )
+
+            self.assertEqual(failed_ok, [])
+            self.assertEqual(len(failed_bad), 1)
+            self.assertTrue(seen_kwargs[0].get("allow_redirects"))
+            self.assertTrue(os.path.isfile(os.path.join(tmp, "mods", "ok.jar")))
+            self.assertFalse(os.path.exists(os.path.join(tmp, "mods", "bad.jar")))
+
 
 if __name__ == "__main__":
     unittest.main()

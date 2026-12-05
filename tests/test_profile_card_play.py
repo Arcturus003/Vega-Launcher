@@ -97,6 +97,28 @@ class TestCardPlayMirror(unittest.TestCase):
         self.assertFalse(card.isEnabled())
 
 
+class TestSlimBarFits(unittest.TestCase):
+    def test_long_profile_name_elides_and_rows_fit_height(self):
+        from PySide6.QtWidgets import QLabel
+        bar = ActionBar()
+        name = "Create Ultimate Selection 2  Create Aeronautics (Sky Edition)"
+        bar.pack_name.setText(name)
+        bar.set_profile_badges("1.21.1", "neoforge", 4096)
+        bar.resize(700, 52)
+        bar.show(); app.processEvents()
+        try:
+            shown = QLabel.text(bar.pack_name)
+            self.assertTrue(shown.endswith("…"))
+            self.assertLessEqual(bar.pack_name.fontMetrics().horizontalAdvance(shown), bar.pack_name.width())
+            self.assertEqual(bar.pack_name.toolTip(), name)
+            # Ad + rozet satırı 52px çubuğa (4px üst/alt boşlukla) sığmalı; üst üste binmemeli.
+            m = bar.layout().contentsMargins()
+            self.assertLessEqual(bar.info_layout.sizeHint().height(), 52 - m.top() - m.bottom())
+            self.assertLessEqual(bar.pack_name.geometry().bottom(), bar.badge_ver.geometry().top())
+        finally:
+            bar.hide()
+
+
 class TestNavIcons(unittest.TestCase):
     def test_nav_buttons_have_icons_and_original_labels(self):
         from ui_components import NavBar
