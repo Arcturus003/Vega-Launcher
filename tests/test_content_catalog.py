@@ -354,6 +354,44 @@ class TestContentCatalogModpackLoaders(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(tmp, "mods", "ok.jar")))
             self.assertFalse(os.path.exists(os.path.join(tmp, "mods", "bad.jar")))
 
+    def test_archive_download_path_check_ignores_extended_length_realpath(self):
+        # Parallel downloads made os.path.realpath return extended-length ("\\?\") paths, which failed the containment check.
+        import tempfile
+        from mod_manager import ContentCatalog
+
+        class _FakeResp:
+            url = "https://cdn.modrinth.com/x.jar"
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def raise_for_status(self): pass
+            def iter_content(self, chunk_size=65536):
+                yield b"PK"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = os.path.realpath(tmp)
+            files = [{"path": f"mods/m{i}.jar", "downloads": ["https://cdn.modrinth.com/x.jar"]} for i in range(20)]
+            extended = lambda p, *a, **k: "\\\\?\\" + os.path.abspath(p)
+            with unittest.mock.patch("mod_manager.requests.get", return_value=_FakeResp()), \
+                 unittest.mock.patch("mod_manager.os.path.realpath", side_effect=extended):
+                failed = ContentCatalog._download_archive_entries(
+                    files, False, base, lambda s: None, lambda c, t: None, lambda: False, "Cancelled", "en"
+                )
+            self.assertEqual(failed, [])
+            self.assertEqual(len(os.listdir(os.path.join(tmp, "mods"))), 20)
+
+    def test_server_plugin_download_asks_for_server_loaders(self):
+        # Unfiltered lookups picked proxy builds such as LuckPerms-Velocity for Purpur servers.
+        from mod_manager import ModrinthDownloadThread
+        catalog = unittest.mock.MagicMock()
+        catalog.transport.get_latest_version_file.return_value = {"url": "https://x/LP-Bukkit.jar", "filename": "LP-Bukkit.jar"}
+        catalog.install_artifact.return_value = unittest.mock.MagicMock(ok=True, message="ok")
+        t = ModrinthDownloadThread("luckperms", "srv", "plugin", game_version="1.20.1", catalog=catalog)
+        t.run()
+        loader = catalog.transport.get_latest_version_file.call_args.kwargs["loader"]
+        self.assertIn("paper", loader)
+        self.assertNotIn("velocity", loader)
+        self.assertEqual(catalog.install_artifact.call_args.kwargs["explicit_filename"], "LP-Bukkit.jar")
+
 
 if __name__ == "__main__":
     unittest.main()
