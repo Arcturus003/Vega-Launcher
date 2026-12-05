@@ -4,8 +4,10 @@ import base64
 import os
 import re
 import html
+import threading
 from typing import Optional, Sequence
 import requests
+from version_info import __version__
 
 _DEFAULT_CF_KEY = base64.b64decode("JDJhJDEwJHd1QUp1Tlp1dGVkM05PUlZtcGdVQy5tOHNJLnB2MXRPUEtaeUJnTEZHanhGcC9icjBsWkND").decode("ascii")
 API_KEY = os.environ.get("CURSEFORGE_API_KEY", _DEFAULT_CF_KEY)
@@ -57,18 +59,20 @@ class CurseForgeAPI:
     CurseForge Core / Eternal API client duck-typed to match ModrinthAPI interface
     for seamless pluggability into ContentCatalog and UI browser widgets.
     """
-    _session: Optional[requests.Session] = None
+    _session_local = threading.local()
 
     @classmethod
     def get_session(cls) -> requests.Session:
-        if cls._session is None:
-            cls._session = requests.Session()
-            cls._session.headers.update({
+        sess = getattr(cls._session_local, "session", None)
+        if sess is None:
+            sess = requests.Session()
+            sess.headers.update({
                 "x-api-key": API_KEY,
-                "User-Agent": "VegaLauncher/2.0.4",
+                "User-Agent": f"VegaLauncher/{__version__}",
                 "Accept": "application/json",
             })
-        return cls._session
+            cls._session_local.session = sess
+        return sess
 
     @classmethod
     def _get(cls, url: str, **kwargs) -> requests.Response:
@@ -317,7 +321,7 @@ class CurseForgeAPI:
         try:
             r = requests.get(
                 url,
-                headers={"User-Agent": "VegaLauncher/2.0.4"},
+                headers={"User-Agent": f"VegaLauncher/{__version__}"},
                 stream=True,
                 timeout=30,
                 allow_redirects=True,

@@ -343,6 +343,23 @@ class TestProfileSessionManager(unittest.TestCase):
             self.assertNotIn("p3", session.profiles)
             self.assertIsNone(session.active_profile_id)
 
+    def test_load_does_not_overwrite_corrupt_config_or_noop(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            store = ProfileAndConfigStore(
+                data_dir=os.path.join(tmp_dir, ".vega_launcher"),
+                mc_dir=os.path.join(tmp_dir, ".minecraft"),
+            )
+            store.ensure_directories()
+            os.makedirs(os.path.join(store.profiles_dir, "KeepMe"), exist_ok=True)
+            corrupt_content = "{corrupt json"
+            with open(store.config_file, "w", encoding="utf-8") as f:
+                f.write(corrupt_content)
+
+            store.load()
+            # Corrupt config file must NOT be wiped/overwritten by load()
+            with open(store.config_file, "r", encoding="utf-8") as f:
+                self.assertEqual(f.read(), corrupt_content)
+
 
 if __name__ == "__main__":
     unittest.main()

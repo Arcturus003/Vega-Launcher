@@ -185,6 +185,9 @@ class AppUpdater(QObject):
     def check(self, manual=False):
         if getattr(self, "_last_check_thread", None) and self._last_check_thread.isRunning():
             return False
+        if self._progress_dialog is not None:
+            return False
+        lang = self._lang()
         btn = getattr(self.window, "btn_check_updates", None) if self.window else None
         if btn and hasattr(btn, "setEnabled"):
             btn.setEnabled(False)
@@ -194,15 +197,15 @@ class AppUpdater(QObject):
             t.finished.connect(lambda b=btn: b.setEnabled(True))
         t.update_available.connect(self._on_update_available)
         if manual:
-            t.no_update.connect(lambda: QMessageBox.information(
+            t.no_update.connect(lambda lang=lang: QMessageBox.information(
                 self.window,
-                tx("Up to Date", "Güncel"),
-                tx(f"Vega Launcher is up to date! (Version: v{self.current_version})", f"Vega Launcher güncel! (Sürüm: v{self.current_version})")
+                tx("Up to Date", "Güncel", lang),
+                tx(f"Vega Launcher is up to date! (Version: v{self.current_version})", f"Vega Launcher güncel! (Sürüm: v{self.current_version})", lang)
             ))
-            t.check_failed.connect(lambda err: QMessageBox.warning(
+            t.check_failed.connect(lambda err, lang=lang: QMessageBox.warning(
                 self.window,
-                tx("Update Check", "Güncelleme Kontrolü"),
-                tx(f"Could not reach update server:\n{err}", f"Güncelleme sunucusuna ulaşılamadı:\n{err}")
+                tx("Update Check", "Güncelleme Kontrolü", lang),
+                tx(f"Could not reach update server:\n{err}", f"Güncelleme sunucusuna ulaşılamadı:\n{err}", lang)
             ))
         self._keep(t)
         t.start()
@@ -253,6 +256,7 @@ class AppUpdater(QObject):
             dlg.setValue(pct)
 
     def _on_download_finished(self, ok, result):
+        lang = self._lang()
         dlg, self._progress_dialog = self._progress_dialog, None
         was_canceled = dlg.wasCanceled() if dlg else False
         if dlg:
@@ -261,15 +265,15 @@ class AppUpdater(QObject):
             if not was_canceled:
                 QMessageBox.warning(
                     self.window,
-                    tx("Update", "Güncelleme"),
-                    tx(f"Could not download update:\n{result}", f"Güncelleme indirilemedi:\n{result}")
+                    tx("Update", "Güncelleme", lang),
+                    tx(f"Could not download update:\n{result}", f"Güncelleme indirilemedi:\n{result}", lang)
                 )
             return
         if not launch_installer(result):
             QMessageBox.warning(
                 self.window,
-                tx("Update", "Güncelleme"),
-                tx(f"Could not start installer. You can run it manually:\n{result}", f"Kurulum başlatılamadı. Elle çalıştırabilirsiniz:\n{result}")
+                tx("Update", "Güncelleme", lang),
+                tx(f"Could not start installer. You can run it manually:\n{result}", f"Kurulum başlatılamadı. Elle çalıştırabilirsiniz:\n{result}", lang)
             )
             return
         # Kurulum dosyalari degistirebilsin diye uygulamayi kapat.

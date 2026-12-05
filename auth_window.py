@@ -180,7 +180,8 @@ class SkinPreviewThread(QThread):
             return
         url = f"https://minotar.net/helm/{self.username}/64.png"
         try:
-            resp = requests.get(url, timeout=3, headers={"User-Agent": "VegaLauncher/2.0.4"})
+            from version_info import __version__
+            resp = requests.get(url, timeout=3, headers={"User-Agent": f"VegaLauncher/{__version__}"})
             if resp.status_code == 200 and resp.content:
                 self.preview_loaded.emit(self.username, resp.content)
         except Exception:

@@ -1021,25 +1021,17 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
             if not created:
                 try:
                     import base64
-                    ps_script = f"""
-
-$ws = New-Object -ComObject WScript.Shell
-
-$s = $ws.CreateShortcut('{shortcut_path}')
-
-$s.TargetPath = '{target_path}'
-
-$s.Arguments = '{arguments}'
-
-$s.Description = '{safe_name} - Vega Launcher'
-
-$s.IconLocation = '{icon_path}, 0'
-
-$s.WorkingDirectory = '{work_dir}'
-
-$s.Save()
-
-"""
+                    _ps = lambda s: str(s).replace("'", "''")
+                    ps_script = (
+                        "$ws = New-Object -ComObject WScript.Shell\n"
+                        f"$s = $ws.CreateShortcut('{_ps(shortcut_path)}')\n"
+                        f"$s.TargetPath = '{_ps(target_path)}'\n"
+                        f"$s.Arguments = '{_ps(arguments)}'\n"
+                        f"$s.Description = '{_ps(safe_name)} - Vega Launcher'\n"
+                        f"$s.IconLocation = '{_ps(icon_path)}, 0'\n"
+                        f"$s.WorkingDirectory = '{_ps(work_dir)}'\n"
+                        "$s.Save()\n"
+                    )
                     enc = base64.b64encode(ps_script.encode("utf-16le")).decode("ascii")
                     subprocess.run(
                         ["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", enc],

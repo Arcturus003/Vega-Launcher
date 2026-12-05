@@ -1,7 +1,7 @@
 import os
 import re
-from PySide6.QtWidgets import QComboBox, QDialog, QHBoxLayout, QInputDialog, QLabel, QListWidgetItem, QMessageBox, QProgressDialog, QPushButton, QVBoxLayout
-from PySide6.QtCore import QThread, Qt, Signal
+from PySide6.QtWidgets import QComboBox, QDialog, QHBoxLayout, QInputDialog, QLabel, QListWidgetItem, QMessageBox, QProgressDialog, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtCore import QEventLoop, QThread, Qt, Signal
 from mod_manager import ModrinthDownloadThread, ModrinthSearchThread
 from runtime_provisioner import RuntimeProvisioner
 from server_instance import ServerInstance, ServerProperties
@@ -117,6 +117,22 @@ class BackupThread(QThread):
             lang=self.lang,
         )
         self.backup_finished.emit(ok, msg)
+
+class ProfileImportThread(QThread):
+    import_finished = Signal(bool, str)
+
+    def __init__(self, server_dir, client_dir):
+        super().__init__()
+        self.server_dir = server_dir
+        self.client_dir = client_dir
+
+    def run(self):
+        try:
+            ServerInstance(self.server_dir).import_from_client_profile(self.client_dir)
+            self.import_finished.emit(True, "")
+        except Exception as e:
+            self.import_finished.emit(False, str(e))
+
 
 class RestoreThread(QThread):
     restore_finished = Signal(bool, str)
@@ -303,7 +319,39 @@ class ServerContentMixin:
             return
 
         try:
-            ServerInstance(new_dir).import_from_client_profile(client_dir)
+            # Copy client mods/configs on a worker thread while keeping the Qt event loop responsive
+            if not isinstance(getattr(self, '_api_threads', None), list):
+                self._api_threads = []
+            self._api_threads = [t for t in self._api_threads if t.isRunning()]
+            imp_thread = ProfileImportThread(new_dir, client_dir)
+            self._api_threads.append(imp_thread)
+
+            imp_result = [False, ""]
+            loop = QEventLoop()
+            prog = None
+            if isinstance(self, QWidget):
+                prog = QProgressDialog(
+                    tx(f"Importing profile '{selected_profile}'...", f"'{selected_profile}' profili aktarılıyor..."),
+                    None, 0, 0, self
+                )
+                prog.setWindowTitle(tx("Importing Profile", "Profil Aktarılıyor"))
+                prog.setWindowModality(Qt.WindowModal)
+                prog.setCancelButton(None)
+                prog.setMinimumDuration(0)
+                prog.show()
+
+            def _on_imp_done(ok, err):
+                imp_result[0], imp_result[1] = ok, err
+                loop.quit()
+
+            imp_thread.import_finished.connect(_on_imp_done)
+            imp_thread.start()
+            loop.exec()
+            imp_thread.wait(2000)
+            if prog is not None:
+                prog.close()
+            if not imp_result[0]:
+                raise RuntimeError(imp_result[1] or "Profile import failed")
 
             self.refresh_server_list(preferred_name=new_name)
 
