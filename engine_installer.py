@@ -234,7 +234,9 @@ class EngineInstallDialog(QDialog):
         self.thread.start()
         
         # Keep reference to prevent GC
-        self.main_window._api_threads = getattr(self.main_window, '_api_threads', [])
+        self.main_window._api_threads = [
+            t for t in getattr(self.main_window, '_api_threads', []) if t.isRunning()
+        ]
         self.main_window._api_threads.append(self.thread)
         
     def update_progress(self, current, total, text):

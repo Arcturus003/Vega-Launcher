@@ -107,6 +107,24 @@ class GoogleDriveBackupAdapter:
                     invalid_creds_found = True
         return None, invalid_creds_found
 
+    @staticmethod
+    def _write_protected_token(token_path: str, raw_token_json: str) -> bool:
+        protected = protect_token(raw_token_json)
+        if not protected:
+            return False
+        tmp_path = token_path + ".tmp"
+        try:
+            with open(tmp_path, "w", encoding="utf-8") as tf:
+                tf.write(protected)
+            os.replace(tmp_path, token_path)
+            return True
+        finally:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+
     def upload_archive(
         self,
         zip_path: str,
@@ -154,16 +172,14 @@ class GoogleDriveBackupAdapter:
                         creds = Credentials.from_authorized_user_info(token_info, self.SCOPES)
                         if needs_rebind_token(token_content) and sys.platform == "win32":
                             try:
-                                with open(token_path, "w", encoding="utf-8") as tf:
-                                    tf.write(protect_token(decrypted_json))
+                                self._write_protected_token(token_path, decrypted_json)
                             except Exception:
                                 pass
                     else:
                         creds = Credentials.from_authorized_user_file(token_path, self.SCOPES)
                         if creds and creds.valid and sys.platform == "win32":
                             try:
-                                with open(token_path, "w", encoding="utf-8") as tf:
-                                    tf.write(protect_token(token_content))
+                                self._write_protected_token(token_path, token_content)
                             except Exception:
                                 pass
                 except Exception:
@@ -200,9 +216,7 @@ class GoogleDriveBackupAdapter:
 
                 try:
                     token_str = creds.to_json()
-                    protected_content = protect_token(token_str)
-                    with open(token_path, "w", encoding="utf-8") as token:
-                        token.write(protected_content)
+                    self._write_protected_token(token_path, token_str)
                 except Exception as e:
                     print(f"Error saving protected token: {e}")
 

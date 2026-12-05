@@ -124,6 +124,8 @@ class ProfileAndConfigStore:
         settings = dict(DEFAULT_SETTINGS)
         profiles: dict[str, dict] = {}
         ms_login: dict[str, Any] = {}
+        load_failed = False
+        dirty = False
 
         if os.path.exists(self.config_file):
             try:
@@ -168,9 +170,13 @@ class ProfileAndConfigStore:
                             folder_name = pdata.get("name") or pid
                             if pdata.get("path"):
                                 folder_name = os.path.basename(pdata["path"])
-                            pdata["path"] = os.path.join(self.profiles_dir, folder_name)
+                            norm_path = os.path.join(self.profiles_dir, folder_name)
+                            if pdata.get("path") != norm_path:
+                                pdata["path"] = norm_path
+                                dirty = True
             except Exception as e:
                 print(e)
+                load_failed = True
                 profiles = {}
                 ms_login = {}
 
@@ -191,7 +197,10 @@ class ProfileAndConfigStore:
                         "ram": def_ram,
                         "path": full_d,
                     }
-            self.save(profiles, ms_login, settings)
+                    dirty = True
+            # Never overwrite config after a transient read/parse failure, and skip no-op writes
+            if dirty and not load_failed:
+                self.save(profiles, ms_login, settings)
 
         return profiles, ms_login, settings
 
@@ -279,30 +288,10 @@ class ProfileAndConfigStore:
 
                 data["profiles"][profile_key] = profile_entry
 
-            temp_path = file_path + ".tmp"
             try:
-                os.makedirs(os.path.dirname(os.path.abspath(file_path)), exist_ok=True)
-                with open(temp_path, "w", encoding="utf-8") as f:
-                    json.dump(data, f, indent=4)
-
-                max_retries = 5
-                for attempt in range(max_retries):
-                    try:
-                        os.replace(temp_path, file_path)
-                        break
-                    except Exception as e:
-                        if attempt < max_retries - 1:
-                            time.sleep(0.1 * (2 ** attempt))
-                        else:
-                            raise e
+                self._atomic_write_json(file_path, data)
             except Exception as e:
                 print(f"Error writing to {file_path}: {e}")
-            finally:
-                if os.path.exists(temp_path):
-                    try:
-                        os.remove(temp_path)
-                    except Exception:
-                        pass
 
     def generate_unique_profile_name(
         self,
@@ -375,12 +364,31 @@ class ProfileAndConfigStore:
         data["settings"][key] = value
         self._write_config(data)
 
+    @staticmethod
+    def _atomic_write_json(file_path: str, data: dict[str, Any], max_retries: int = 5) -> None:
+        os.makedirs(os.path.dirname(os.path.abspath(file_path)), exist_ok=True)
+        tmp_file = f"{file_path}.tmp"
+        try:
+            with open(tmp_file, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=4)
+            for attempt in range(max_retries):
+                try:
+                    os.replace(tmp_file, file_path)
+                    break
+                except PermissionError:
+                    if attempt < max_retries - 1:
+                        time.sleep(0.1 * (2 ** attempt))
+                    else:
+                        raise
+        finally:
+            if os.path.exists(tmp_file):
+                try:
+                    os.remove(tmp_file)
+                except OSError:
+                    pass
+
     def _write_config(self, data: dict[str, Any]) -> None:
-        os.makedirs(os.path.dirname(os.path.abspath(self.config_file)), exist_ok=True)
-        tmp_file = f"{self.config_file}.tmp"
-        with open(tmp_file, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=4)
-        os.replace(tmp_file, self.config_file)
+        self._atomic_write_json(self.config_file, data)
 
     def list_available_client_profiles(self) -> tuple[list[str], dict[str, dict]]:
         """

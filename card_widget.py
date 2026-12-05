@@ -1,8 +1,29 @@
 from PySide6.QtWidgets import (QVBoxLayout, QHBoxLayout, QLabel, QFrame, QPushButton, QSizePolicy)
-from PySide6.QtCore import Qt, Signal, QThread
+from PySide6.QtCore import Qt, Signal, QThread, QEvent
 from PySide6.QtGui import QPixmap
 import requests
 from i18n import tx
+
+
+def elide_lines(text, fm, width, max_lines=2):
+    """Metni kelime sınırlarından en fazla max_lines satıra böler; taşan son satır '…' ile biter."""
+    words = (text or "").split()
+    if not words or width <= 0:
+        return text or ""
+    lines, cur = [], ""
+    for i, word in enumerate(words):
+        cand = f"{cur} {word}" if cur else word
+        if not cur or fm.horizontalAdvance(cand) <= width:
+            cur = cand
+            continue
+        lines.append(fm.elidedText(cur, Qt.ElideRight, width))
+        cur = word
+        if len(lines) == max_lines - 1:
+            rest = " ".join([cur] + words[i + 1:])
+            lines.append(fm.elidedText(rest, Qt.ElideRight, width))
+            return "\n".join(lines)
+    lines.append(fm.elidedText(cur, Qt.ElideRight, width))
+    return "\n".join(lines)
 
 def format_number(val):
     if not val:
@@ -107,7 +128,8 @@ class ImageLoaderThread(QThread):
         self.url = url
     def run(self):
         try:
-            resp = requests.get(self.url, timeout=7, headers={"User-Agent": "VegaLauncher/2.0.4"})
+            from version_info import __version__
+            resp = requests.get(self.url, timeout=7, headers={"User-Agent": f"VegaLauncher/{__version__}"})
             if resp.status_code == 200:
                 self.loaded.emit(resp.content)
                 self.loaded_with_url.emit(self.url, resp.content)
@@ -138,7 +160,7 @@ class CardWidget(QFrame):
         self.lang = lang
         self.setObjectName("ModpackCard")
         self.setMinimumWidth(210)
-        self.setFixedHeight(132)
+        self.setFixedHeight(148)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setCursor(Qt.PointingHandCursor)
         self.img_thread = None
@@ -179,17 +201,16 @@ class CardWidget(QFrame):
         title_box.setAlignment(Qt.AlignVCenter)
         
         raw_title = data.get("title", tx("Untitled", "İsimsiz")) or ""
-        disp_title = raw_title
-        if len(disp_title) > 48:
-            disp_title = disp_title[:45].rsplit(" ", 1)[0] + "..."
+        self._raw_title = raw_title
 
-        self.title = QLabel(disp_title, self)
-        if raw_title != disp_title:
-            self.title.setToolTip(raw_title)
+        self.title = QLabel(raw_title, self)
         self.title.setWindowFlags(Qt.Widget)
         self.title.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self.title.setObjectName("CardTitle")
-        self.title.setWordWrap(True)
+        # Satırları elide_lines koyar (genişliğe göre); etiket kendi genişliğini dayatmasın.
+        self.title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.title.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.title.installEventFilter(self)
         self.title.setStyleSheet("""
             font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
             font-size: 13px;
@@ -199,7 +220,11 @@ class CardWidget(QFrame):
             border: none;
             line-height: 1.25;
         """)
-        self.title.setMaximumHeight(36)
+        # Başlık fare olaylarına şeffaf; tam başlık kartın tooltip'inde.
+        self.setToolTip(raw_title)
+        self.title.ensurePolished()
+        # 2 satırlık başlık glifleri alttan kesilmesin.
+        self.title.setMaximumHeight(2 * self.title.fontMetrics().lineSpacing() + 2)
         title_box.addWidget(self.title)
         
         author = data.get("author") or ""
@@ -218,17 +243,6 @@ class CardWidget(QFrame):
         title_box.addWidget(self.author_lbl)
         
         header_layout.addLayout(title_box, 1)
-
-        # Version badge on top right
-        versions = data.get("versions") or []
-        v_text = versions[-1] if versions else "Unknown"
-        self.version = QLabel(f"v {v_text}", self)
-        self.version.setWindowFlags(Qt.Widget)
-        self.version.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-        self.version.setObjectName("CardVersionBadge")
-        self.version.setStyleSheet("background: rgba(139, 92, 246, 0.22); color: #D8B4FE; border: 1px solid rgba(168, 85, 247, 0.4); border-radius: 5px; padding: 2px 7px; font-size: 10px; font-weight: 700;")
-        self.version.setAlignment(Qt.AlignCenter)
-        header_layout.addWidget(self.version)
 
         self.update_btn = QPushButton(tx("Update", "Güncelle"), self)
         self.update_btn.setWindowFlags(Qt.Widget)
@@ -251,32 +265,30 @@ class CardWidget(QFrame):
         self.desc.setMaximumHeight(28)
         layout.addWidget(self.desc)
         
-        # Stats & Tags Row (Bottom)
+        # Meta Row (Bottom): ⬇ indirme · takipçi(>0) · sürüm · kategori
         stats_row = QHBoxLayout()
         stats_row.setSpacing(8)
         stats_row.setAlignment(Qt.AlignVCenter)
-        
+
+        def _meta_label(text, color="#94A3B8"):
+            lbl = QLabel(text, self)
+            lbl.setWindowFlags(Qt.Widget)
+            lbl.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+            lbl.setStyleSheet(f"color: {color}; font-size: 11px; font-weight: 500; background: transparent; border: none;")
+            return lbl
+
         downloads = data.get("downloads") or 0
-        self.downloads_lbl = QLabel(format_number(downloads), self)
+        self.downloads_lbl = _meta_label(f"⬇ {format_number(downloads)}")
         self.downloads_lbl.setToolTip(tx("Downloads", "İndirme"))
-        self.downloads_lbl.setWindowFlags(Qt.Widget)
-        self.downloads_lbl.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-        self.downloads_lbl.setStyleSheet("color: #94A3B8; font-size: 11px; font-weight: 500; background: transparent; border: none;")
-        stats_row.addWidget(self.downloads_lbl)
 
-        sep1 = QLabel("•", self)
-        sep1.setStyleSheet("color: #475569; font-size: 10px; background: transparent; border: none;")
-        stats_row.addWidget(sep1)
-        
         follows = data.get("follows") or 0
-        self.follows_lbl = QLabel(format_number(follows), self)
+        self.follows_lbl = _meta_label(format_number(follows), "#FBBF24")
         self.follows_lbl.setToolTip(tx("Followers", "Takipçi"))
-        self.follows_lbl.setWindowFlags(Qt.Widget)
-        self.follows_lbl.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-        self.follows_lbl.setStyleSheet("color: #FBBF24; font-size: 11px; font-weight: 500; background: transparent; border: none;")
-        stats_row.addWidget(self.follows_lbl)
 
-        # Loader / Category pill
+        versions = data.get("versions") or []
+        self.version_lbl = _meta_label(str(versions[-1]) if versions else "")
+        self.version_lbl.setToolTip(tx("Minecraft version", "Minecraft sürümü"))
+
         categories = data.get("categories") or []
         cat_name = ""
         for cat in categories:
@@ -285,31 +297,28 @@ class CardWidget(QFrame):
                 break
         if not cat_name and data.get("client_side") == "required":
             cat_name = "Client"
-        if cat_name:
-            sep2 = QLabel("•", self)
-            sep2.setStyleSheet("color: #475569; font-size: 10px; background: transparent; border: none;")
-            stats_row.addWidget(sep2)
-            self.cat_pill = QLabel(cat_name, self)
-            self.cat_pill.setStyleSheet("color: #94A3B8; font-size: 11px; font-weight: 500; background: transparent; border: none;")
-            self.cat_pills.append(self.cat_pill)
-            stats_row.addWidget(self.cat_pill)
 
+        items = [self.downloads_lbl]
+        if follows > 0:
+            items.append(self.follows_lbl)
+        else:
+            self.follows_lbl.hide()
+        if versions:
+            items.append(self.version_lbl)
+        else:
+            self.version_lbl.hide()
+        if cat_name:
+            self.cat_pill = _meta_label(cat_name)
+            self.cat_pills.append(self.cat_pill)
+            items.append(self.cat_pill)
+
+        for idx, item in enumerate(items):
+            if idx:
+                sep = QLabel("·", self)
+                sep.setStyleSheet("color: #475569; font-size: 11px; background: transparent; border: none;")
+                stats_row.addWidget(sep)
+            stats_row.addWidget(item)
         stats_row.addStretch()
-        source = (data.get("source") or "modrinth").lower()
-        if source == "curseforge":
-            self.source_badge = QLabel("CurseForge", self)
-            self.source_badge.setWindowFlags(Qt.Widget)
-            self.source_badge.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-            self.source_badge.setStyleSheet("background: rgba(249, 115, 22, 0.16); color: #FB923C; border: 1px solid rgba(249, 115, 22, 0.35); border-radius: 4px; padding: 2px 6px; font-size: 9px; font-weight: 700;")
-            self.source_badge.setAlignment(Qt.AlignCenter)
-            stats_row.addWidget(self.source_badge)
-        elif source == "modrinth":
-            self.source_badge = QLabel("Modrinth", self)
-            self.source_badge.setWindowFlags(Qt.Widget)
-            self.source_badge.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-            self.source_badge.setStyleSheet("background: rgba(16, 185, 129, 0.16); color: #34D399; border: 1px solid rgba(16, 185, 129, 0.35); border-radius: 4px; padding: 2px 6px; font-size: 9px; font-weight: 700;")
-            self.source_badge.setAlignment(Qt.AlignCenter)
-            stats_row.addWidget(self.source_badge)
         layout.addLayout(stats_row)
         
         # Load Icon
@@ -335,7 +344,16 @@ class CardWidget(QFrame):
         if hasattr(self, "update_btn"):
             self.update_btn.setText(tx("Update", "Güncelle", lang))
         if hasattr(self, "title") and not self.data.get("title"):
-            self.title.setText(tx("Untitled", "İsimsiz", lang))
+            self._raw_title = tx("Untitled", "İsimsiz", lang)
+            self._relayout_title()
+
+    def _relayout_title(self):
+        self.title.setText(elide_lines(self._raw_title, self.title.fontMetrics(), self.title.width()))
+
+    def eventFilter(self, obj, event):
+        if obj is getattr(self, "title", None) and event.type() == QEvent.Resize:
+            self._relayout_title()
+        return super().eventFilter(obj, event)
 
     def _update_style(self):
         if self.is_selected:
@@ -402,8 +420,6 @@ class CardWidget(QFrame):
             prim_light = t["primary_light"]
             if hasattr(self, "icon_lbl") and self.icon_lbl:
                 self.icon_lbl.setStyleSheet(f"background-color: rgba({r}, {g}, {b}, 0.15); border: 1px solid rgba({r}, {g}, {b}, 0.25); border-radius: 10px;")
-            if hasattr(self, "version") and self.version:
-                self.version.setStyleSheet(f"background: rgba({r}, {g}, {b}, 0.18); color: {glow}; border: 1px solid rgba({r}, {g}, {b}, 0.3); border-radius: 6px; padding: 2px 8px; font-size: 11px; font-weight: 700;")
             if hasattr(self, "cat_pills") and self.cat_pills:
                 for pill in self.cat_pills:
                     pill.setStyleSheet(f"color: {prim_light}; font-size: 10px; font-weight: 600; background: rgba({r}, {g}, {b}, 0.15); border: 1px solid rgba({r}, {g}, {b}, 0.25); border-radius: 5px; padding: 1px 5px;")

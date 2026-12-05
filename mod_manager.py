@@ -18,6 +18,7 @@ import requests
 from PySide6.QtCore import QThread, Signal
 from curseforge_api import CurseForgeAPI
 from i18n import tx, is_en
+from version_info import __version__
 
 
 def detect_profile_loader(pdata: Optional[dict]) -> Optional[str]:
@@ -208,15 +209,17 @@ class DefaultLoaderInstallerAdapter:
 
 class ModrinthAPI:
     BASE_URL = "https://api.modrinth.com/v2"
-    HEADERS = {"User-Agent": "VegaLauncher/2.0.4 (https://github.com/Arcturus003/Vega-Launcher)"}
-    _session = None
+    HEADERS = {"User-Agent": f"VegaLauncher/{__version__} (https://github.com/Arcturus003/Vega-Launcher)"}
+    _session_local = threading.local()
 
     @classmethod
     def get_session(cls):
-        if cls._session is None:
-            cls._session = requests.Session()
-            cls._session.headers.update(cls.HEADERS)
-        return cls._session
+        sess = getattr(cls._session_local, "session", None)
+        if sess is None:
+            sess = requests.Session()
+            sess.headers.update(cls.HEADERS)
+            cls._session_local.session = sess
+        return sess
 
     @classmethod
     def _get(cls, url, **kwargs):
@@ -665,27 +668,55 @@ class ContentCatalog:
             for _attempt in range(3):
                 if _cancelled():
                     return False, cancel_item_msg
+                part_path = None
                 try:
                     cf_url = dl_url
-                    fr = requests.get(cf_url, headers=ModrinthAPI.HEADERS, timeout=20, allow_redirects=is_cf)
-                    fr.raise_for_status()
+                    with requests.get(
+                        cf_url,
+                        headers=ModrinthAPI.HEADERS,
+                        timeout=20,
+                        allow_redirects=True,
+                        stream=True,
+                    ) as fr:
+                        fr.raise_for_status()
 
-                    if is_cf:
-                        parsed_url = urllib.parse.urlparse(fr.url)
-                        parsed_name = os.path.basename(parsed_url.path)
-                        if parsed_name and parsed_name.lower().endswith(".jar"):
-                            file_basename = parsed_name
-                        target_path = os.path.realpath(os.path.join(base_prof, "mods", file_basename))
-                    else:
-                        target_path = os.path.realpath(os.path.join(base_prof, file_info.get("path", "")))
+                        if is_cf:
+                            parsed_url = urllib.parse.urlparse(fr.url)
+                            parsed_name = os.path.basename(parsed_url.path)
+                            if parsed_name and parsed_name.lower().endswith(".jar"):
+                                file_basename = parsed_name
+                            target_path = os.path.realpath(os.path.join(base_prof, "mods", file_basename))
+                        else:
+                            target_path = os.path.realpath(os.path.join(base_prof, file_info.get("path", "")))
 
-                    if not target_path.startswith(base_prof + os.sep):
-                        err_label = f"Project ID: {file_info.get('projectID')}" if is_cf else file_basename
-                        return False, tx(f"{err_label} (Invalid file path)", f"{err_label} (Geçersiz dosya yolu)", lang)
-                    os.makedirs(os.path.dirname(target_path), exist_ok=True)
+                        if not target_path.startswith(base_prof + os.sep):
+                            err_label = f"Project ID: {file_info.get('projectID')}" if is_cf else file_basename
+                            return False, tx(f"{err_label} (Invalid file path)", f"{err_label} (Geçersiz dosya yolu)", lang)
+                        os.makedirs(os.path.dirname(target_path), exist_ok=True)
 
-                    with open(target_path, "wb") as f_out:
-                        f_out.write(fr.content)
+                        hashes = file_info.get("hashes") if isinstance(file_info.get("hashes"), dict) else {}
+                        hash_algo = "sha512" if hashes.get("sha512") else ("sha1" if hashes.get("sha1") else None)
+                        expected_hash = str(hashes.get(hash_algo) or "").lower() if hash_algo else ""
+                        hasher = None
+                        if hash_algo:
+                            import hashlib
+                            hasher = hashlib.new(hash_algo)
+
+                        part_path = target_path + ".part"
+                        with open(part_path, "wb") as f_out:
+                            for chunk in fr.iter_content(chunk_size=65536):
+                                if _cancelled():
+                                    raise RuntimeError(cancel_item_msg)
+                                if chunk:
+                                    f_out.write(chunk)
+                                    if hasher is not None:
+                                        hasher.update(chunk)
+
+                        if hasher is not None and hasher.hexdigest().lower() != expected_hash:
+                            raise ValueError(f"Hash mismatch for {file_basename}")
+
+                        os.replace(part_path, target_path)
+                        part_path = None
 
                     with lock:
                         completed[0] += 1
@@ -696,7 +727,11 @@ class ContentCatalog:
                         _emit_val(completed[0], total)
                     return True, ""
                 except Exception:
-                    pass
+                    if part_path and os.path.exists(part_path):
+                        try:
+                            os.remove(part_path)
+                        except OSError:
+                            pass
 
             fail_id = f"Project ID: {file_info.get('projectID', 'unknown')}" if is_cf else file_basename
             return False, fail_id
@@ -745,11 +780,15 @@ class ContentCatalog:
                 else:
                     _emit_status(tx("Downloading modpack archive...", "Modpack arşivi indiriliyor...", lang))
                     _emit_val(0, 0)
-                    r = requests.get(pack_source, headers=ModrinthAPI.HEADERS, timeout=30)
-                    r.raise_for_status()
                     mrpack_path = os.path.join(tmpdirname, "pack.zip")
-                    with open(mrpack_path, "wb") as f:
-                        f.write(r.content)
+                    with requests.get(pack_source, headers=ModrinthAPI.HEADERS, timeout=30, stream=True) as r:
+                        r.raise_for_status()
+                        with open(mrpack_path, "wb") as f:
+                            for chunk in r.iter_content(chunk_size=65536):
+                                if _cancelled():
+                                    break
+                                if chunk:
+                                    f.write(chunk)
 
                 if _cancelled():
                     rollback_mgr.rollback()

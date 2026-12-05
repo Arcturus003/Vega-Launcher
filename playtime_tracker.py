@@ -24,7 +24,7 @@ class PlaytimeTrackerThread(QThread):
                 if rc is not None:
                     self.exit_code = rc
                     break
-            except (OSError, ValueError, AttributeError, Exception):
+            except Exception:
                 break
             time.sleep(0.5)
         end_time = time.time()
