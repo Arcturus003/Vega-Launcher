@@ -417,6 +417,22 @@ class TestModpackTabRedesign(unittest.TestCase):
             self.assertTrue(launcher.right_stack.isHidden())
             launcher.close()
 
+    def test_new_modpack_profile_is_saved(self):
+        # on_modpack_finished rebinds self.profiles; the session must save the new dict.
+        import tempfile
+        from main import VegaLauncher
+        import unittest.mock as mock
+        with tempfile.TemporaryDirectory() as tmp_dir,              mock.patch("main.QMessageBox.information"):
+            launcher = VegaLauncher(data_dir=tmp_dir)
+            pack_path = os.path.join(tmp_dir, "profiles", "Pack")
+            os.makedirs(pack_path)
+            launcher.pending_modpack = ("Pack", pack_path)
+            launcher.on_modpack_finished(True, "ok", "1.20.1")
+            with open(launcher.config_file, encoding="utf-8") as f:
+                saved = json.load(f)["profiles"]
+            self.assertIn("Pack", [p.get("name") for p in saved.values()])
+            launcher.close()
+
     def test_combobox_and_cards_are_not_top_level_windows(self):
         from PySide6.QtCore import Qt
         from PySide6.QtWidgets import QWidget
