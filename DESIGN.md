@@ -61,8 +61,8 @@ desktop (PySide6 / Qt 6 + QSS)
 ## Layout Hierarchy
 
 1. **Pencere Başlığı (Custom Header):** 40px yükseklik; logo, sürüm bilgisi, sunucu API çevrimiçi durumu, Minecraft FX ses aç/kapa butonu ve pencere kontrolleri.
-2. **Sol Kenar Çubuğu (Sidebar):** 210px genişlik; kullanıcı kartı, oyun seçici, ikonlu menü (Profiller, Modpaketleri, Modlar, Shaderlar, Sunucum; 18px çizgi ikonlar `assets/icons/nav/`) ve Ayarlar.
-3. **Profil Kartı (Profiller ekranı):** Üstte; kapak/banner zemini, ikon, `SEÇİLİ PROFİL ▾` (tıklayınca aramalı profil seçici açılır, liste son oynanana göre sıralı), başlık + alt başlık, rozetler; sağda ilerlemeyi kendi içinde gösteren büyük 'OYNA' (`CardPlayButton`, 190×52) ve ikon eylemler (Profili Düzenle, Klasörü Aç, ⋯: Masaüstü Kısayolu / .MİNECRAFT).
-4. **Kurulu Modlar Paneli:** Profil kartının altında tam genişlik; MODLAR / DÜNYALAR / EKRAN GÖRÜNTÜLERİ / LOG / ÇÖKME sekmeleri.
-5. **Sağ Detay Çekmecesi (Slide-in Drawer):** Mağaza ekranlarında (Modpaketleri, Modlar, Shaderlar); seçilen paketin tam açıklaması, ekran görüntüleri, RAM seçici ve kurulum butonu.
-6. **İnce Başlatma Çubuğu (Slim Launch Bar):** Profiller dışındaki ekranlarda 52px; seçili profil özeti, küçük 'OYNA' ve ince ilerleme çubuğu, .MİNECRAFT. Profiller ekranında gizlidir; iki OYNA aynı durumu gösterir. Durum çubuğu gizlidir; mesajları başlatma sürerken kart OYNA'sının alt satırında görünür.
+2. **Sol Kenar Çubuğu (Sidebar):** 240px genişlik; kullanıcı kartı, Kütüphane menüsü (Profillerim, Mod Paketleri, Bireysel Modlar, Shaderlar), Sunucu menüsü ve Ayarlar.
+3. **Hero Vitrin Bannerı:** İçerik alanının üstünde; haftanın/en popüler mod paketini tanıtan geniş, sinematik Ender afişi.
+4. **Kart Izgarası (Content Grid):** 3 sütunlu modüler kartlar; kapak ikonu, başlık, yazar, indirme sayısı, loader rozetleri ve hover olunca beliren hızlı detay butonu.
+5. **Sağ Detay Çekmecesi (Slide-in Drawer):** 380px genişlik; seçilen paketin tam açıklaması, ekran görüntüleri, RAM seçici (4GB / 6GB / 8GB) ve 'Modpack'i Kur ve Profil Oluştur' butonu.
+6. **Entegre Komuta Çubuğu (Launch Dock):** 76px yükseklik; sol tarafta seçili profil özeti, ortada çok katmanlı akıllı indirme ve başlatma durum çubuğu, sağda devasa parıldayan Ender gradyanlı 'OYNA' butonu.
