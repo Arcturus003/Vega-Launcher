@@ -404,10 +404,14 @@ class LaunchFlowMixin:
             self._is_launching = False
             process = session.process
 
-            self.tracker_thread = PlaytimeTrackerThread(process, pid)
+            game_dir = (pdata or {}).get("path") or mc_dir
+            self.tracker_thread = PlaytimeTrackerThread(
+                process, pid, log_path=os.path.join(game_dir, "logs", "latest.log") if game_dir else None
+            )
             self._active_threads = [t for t in self._active_threads if t.isRunning()]
             self._active_threads.append(self.tracker_thread)
             self.tracker_thread.tracking_finished.connect(self.on_game_closed)
+            self.tracker_thread.loader_error.connect(self.on_loader_error)
             self.tracker_thread.start()
 
             QTimer.singleShot(1500, self.on_game_started)
@@ -447,6 +451,22 @@ class LaunchFlowMixin:
             self.hide()
         elif on_launch == "minimize":
             self.showMinimized()
+
+    def on_loader_error(self, marker):
+        """Mod loader refused to start and is showing its own error window."""
+        if not getattr(self, "_is_game_running", False):
+            return
+        if getattr(self, "_hidden_for_game", False):
+            self._hidden_for_game = False
+            self.show()
+        if self.isMinimized():
+            self.showNormal()
+        if hasattr(self, 'action_bar'):
+            self.action_bar.play_btn.setText(tx("MOD ERROR", "MOD HATASI"))
+        self.statusBar().showMessage(tx(
+            "The mod loader found incompatible mods. Close its error window to see the crash analysis.",
+            "Mod yükleyici uyumsuz mod buldu. Çökme analizini görmek için hata penceresini kapat.",
+        ))
 
     def on_game_closed(self, pid, elapsed_seconds):
         lang = (getattr(self, "settings", {}) or {}).get("language", "tr")
