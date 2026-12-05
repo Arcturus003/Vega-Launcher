@@ -606,11 +606,18 @@ class SettingsPageMixin:
         return page
 
     def _refresh_temurin_ui(self):
+        """Java durumları `java -version` çalıştırır (her biri ~100 ms); ana thread'i bloklamasın diye arka planda."""
         if not hasattr(self, "_temurin_rows"):
             return
+        from java_provisioner import JavaStatusThread
+        th = JavaStatusThread(self.mc_dir, self)
+        th.statuses_ready.connect(self._apply_temurin_statuses)
+        self._active_threads = [t for t in self._active_threads if t.isRunning()]
+        self._active_threads.append(th)
+        th.start()
+
+    def _apply_temurin_statuses(self, statuses):
         try:
-            from java_provisioner import DEFAULT_JAVA_PROVISIONER
-            statuses = DEFAULT_JAVA_PROVISIONER.get_all_statuses(self.mc_dir)
             for major, info in self._temurin_rows.items():
                 st = statuses.get(major, {})
                 installed = st.get("installed", False)

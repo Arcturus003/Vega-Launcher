@@ -124,9 +124,7 @@ def ensure_safe_natives_extraction() -> None:
 
 class DefaultClientInstallerBackend:
     """Production adapter delegating to minecraft_launcher_lib."""
-    def __init__(self):
-        ensure_safe_natives_extraction()
-
+    # Patch is applied lazily in each install_* (importing minecraft_launcher_lib.install costs ~0.5 s at startup).
     def install_vanilla(self, version_id: str, mc_dir: str, callback: Optional[dict] = None) -> None:
         ensure_safe_natives_extraction()
         import minecraft_launcher_lib

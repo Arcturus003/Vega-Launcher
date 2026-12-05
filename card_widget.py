@@ -1,7 +1,7 @@
 from PySide6.QtWidgets import (QVBoxLayout, QHBoxLayout, QLabel, QFrame, QPushButton, QSizePolicy)
 from PySide6.QtCore import Qt, Signal, QThread, QEvent
-from PySide6.QtGui import QPixmap
-import requests
+from PySide6.QtGui import QPixmap, QImage
+from net import requests
 from i18n import tx
 
 
@@ -88,13 +88,14 @@ def _process_icon_queue():
         thread = ImageLoaderThread(url)
         CardWidget._active_threads.add(thread)
 
-        def _on_loaded(data, u=url):
+        thread.scale_to = 38
+
+        def _on_loaded(data, image, u=url):
             _cache_icon(u, data)
             scaled = None
             try:
-                pixmap = QPixmap()
-                if pixmap.loadFromData(data):
-                    scaled = pixmap.scaled(38, 38, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                if not image.isNull():  # decoded + scaled in the loader thread
+                    scaled = QPixmap.fromImage(image)
                     if len(_PIXMAP_CACHE) >= _MAX_CACHE_SIZE:
                         first_k = next(iter(_PIXMAP_CACHE), None)
                         if first_k:
@@ -116,23 +117,47 @@ def _process_icon_queue():
             _IN_FLIGHT_REQUESTS.pop(u, None)
             _process_icon_queue()
 
-        thread.loaded.connect(_on_loaded)
+        thread.loaded_image.connect(_on_loaded)
         thread.finished.connect(_on_finished)
         thread.start()
+
+_ICON_SESSION = None
+
+
+def _icon_session():
+    """Shared session: icon requests reuse TLS connections instead of a new handshake each."""
+    global _ICON_SESSION
+    if _ICON_SESSION is None:
+        from version_info import __version__
+        _ICON_SESSION = requests.Session()
+        _ICON_SESSION.headers["User-Agent"] = f"VegaLauncher/{__version__}"
+        adapter = requests.adapters.HTTPAdapter(pool_connections=4, pool_maxsize=_MAX_CONCURRENT_ICON_THREADS + 2)
+        _ICON_SESSION.mount("https://", adapter)
+    return _ICON_SESSION
+
 
 class ImageLoaderThread(QThread):
     loaded = Signal(bytes)
     loaded_with_url = Signal(str, bytes)
+    loaded_image = Signal(bytes, QImage)  # bytes + decoded image scaled to scale_to (QImage is thread-safe)
+    scale_to = 0
+
     def __init__(self, url):
         super().__init__()
         self.url = url
+
     def run(self):
         try:
-            from version_info import __version__
-            resp = requests.get(self.url, timeout=7, headers={"User-Agent": f"VegaLauncher/{__version__}"})
+            resp = _icon_session().get(self.url, timeout=7)
             if resp.status_code == 200:
-                self.loaded.emit(resp.content)
-                self.loaded_with_url.emit(self.url, resp.content)
+                data = resp.content
+                self.loaded.emit(data)
+                self.loaded_with_url.emit(self.url, data)
+                if self.scale_to:
+                    img = QImage()
+                    if img.loadFromData(data):
+                        img = img.scaled(self.scale_to, self.scale_to, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                    self.loaded_image.emit(data, img)
         except Exception:
             pass
 
