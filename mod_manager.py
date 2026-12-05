@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional, Sequence
 
-import requests
+from net import requests
 from PySide6.QtCore import QThread, Signal
 from curseforge_api import CurseForgeAPI
 from i18n import tx, is_en
@@ -187,6 +187,7 @@ class DefaultLoaderInstallerAdapter:
         loader_version: str,
         mc_dir: str,
         on_progress: Optional[Callable[[str], None]] = None,
+        on_progress_val: Optional[Callable[[int], None]] = None,
     ) -> str:
         from runtime_provisioner import RuntimeProvisioner, RuntimeSpec
         provisioner = RuntimeProvisioner(mc_dir=mc_dir)
@@ -199,6 +200,8 @@ class DefaultLoaderInstallerAdapter:
         def _prog_bridge(cur: int, tot: int, msg: str):
             if on_progress and msg:
                 on_progress(msg)
+            if on_progress_val and tot > 0 and cur > 0:
+                on_progress_val(cur)
 
         return provisioner.install_client_runtime(
             spec,
@@ -769,6 +772,10 @@ class ContentCatalog:
             if on_progress_val:
                 on_progress_val(cur, tot)
 
+        def _emit_engine_pct(pct: int):
+            # negative total = percentage mode (game engine), not a mod count
+            _emit_val(pct, -100)
+
         def _cancelled() -> bool:
             return bool(is_cancelled and is_cancelled())
 
@@ -851,22 +858,22 @@ class ContentCatalog:
                     if fabric_version:
                         _emit_val(0, 0)
                         new_version_id = self.loader_installer.install(
-                            mc_version, "fabric", fabric_version, self.mc_dir, on_progress=_emit_status
+                            mc_version, "fabric", fabric_version, self.mc_dir, on_progress=_emit_status, on_progress_val=_emit_engine_pct
                         )
                     elif quilt_version:
                         _emit_val(0, 0)
                         new_version_id = self.loader_installer.install(
-                            mc_version, "quilt", quilt_version, self.mc_dir, on_progress=_emit_status
+                            mc_version, "quilt", quilt_version, self.mc_dir, on_progress=_emit_status, on_progress_val=_emit_engine_pct
                         )
                     elif neoforge_version:
                         _emit_val(0, 0)
                         new_version_id = self.loader_installer.install(
-                            mc_version, "neoforge", neoforge_version, self.mc_dir, on_progress=_emit_status
+                            mc_version, "neoforge", neoforge_version, self.mc_dir, on_progress=_emit_status, on_progress_val=_emit_engine_pct
                         )
                     elif forge_version:
                         _emit_val(0, 0)
                         new_version_id = self.loader_installer.install(
-                            mc_version, "forge", forge_version, self.mc_dir, on_progress=_emit_status
+                            mc_version, "forge", forge_version, self.mc_dir, on_progress=_emit_status, on_progress_val=_emit_engine_pct
                         )
                     else:
                         new_version_id = mc_version
@@ -893,25 +900,25 @@ class ContentCatalog:
                             forge_version = loader_id.split("-", 1)[1].strip() or None
                             _emit_val(0, 0)
                             new_version_id = self.loader_installer.install(
-                                mc_version, "forge", forge_version, self.mc_dir, on_progress=_emit_status
+                                mc_version, "forge", forge_version, self.mc_dir, on_progress=_emit_status, on_progress_val=_emit_engine_pct
                             )
                         elif loader_id.startswith("fabric-"):
                             fabric_version = loader_id.split("-", 1)[1].strip() or None
                             _emit_val(0, 0)
                             new_version_id = self.loader_installer.install(
-                                mc_version, "fabric", fabric_version, self.mc_dir, on_progress=_emit_status
+                                mc_version, "fabric", fabric_version, self.mc_dir, on_progress=_emit_status, on_progress_val=_emit_engine_pct
                             )
                         elif loader_id.startswith("neoforge-"):
                             neoforge_version = loader_id.split("-", 1)[1].strip() or None
                             _emit_val(0, 0)
                             new_version_id = self.loader_installer.install(
-                                mc_version, "neoforge", neoforge_version, self.mc_dir, on_progress=_emit_status
+                                mc_version, "neoforge", neoforge_version, self.mc_dir, on_progress=_emit_status, on_progress_val=_emit_engine_pct
                             )
                         elif loader_id.startswith("quilt-"):
                             quilt_version = loader_id.split("-", 1)[1].strip() or None
                             _emit_val(0, 0)
                             new_version_id = self.loader_installer.install(
-                                mc_version, "quilt", quilt_version, self.mc_dir, on_progress=_emit_status
+                                mc_version, "quilt", quilt_version, self.mc_dir, on_progress=_emit_status, on_progress_val=_emit_engine_pct
                             )
                         else:
                             new_version_id = loader_id
