@@ -9,13 +9,14 @@ class MinecraftServerThread(QThread):
     player_joined = Signal(str)
     player_left = Signal(str)
 
-    def __init__(self, server_dir, ram_gb=4, jar_name="server.jar", java_path=None, parent=None, lang="tr", coordinator=None):
+    def __init__(self, server_dir, ram_gb=4, jar_name="server.jar", java_path=None, parent=None, lang="tr", coordinator=None, sync_client_path=None):
         super().__init__(parent)
         self.server_dir = server_dir
         self.ram_gb = ram_gb
         self.jar_name = jar_name
         self.java_path = java_path
         self.lang = lang
+        self.sync_client_path = sync_client_path
         self.process = None
         self.is_running = False
         self.opened_claim_links = set()
@@ -43,6 +44,22 @@ class MinecraftServerThread(QThread):
     def run(self):
         self.is_running = True
         self.coordinator.attach_thread(self)
+        if self.sync_client_path:
+            try:
+                from server_instance import ServerInstance
+                diff = ServerInstance(self.server_dir).sync_mods_from_client(self.sync_client_path)
+                if diff.added > 0 or diff.removed > 0:
+                    self.log_ready.emit(
+                        tx(
+                            f"[INFO] Sync completed: {diff.added} added, {diff.removed} removed.",
+                            f"[BİLGİ] Senkronizasyon tamamlandı: {diff.added} eklendi, {diff.removed} kaldırıldı.",
+                            self.lang,
+                        )
+                    )
+            except Exception as e:
+                self.log_ready.emit(
+                    tx(f"[ERROR] Profile sync read error: {e}", f"[HATA] Profil senkronizasyon okuma hatası: {e}", self.lang)
+                )
         java_exe = self._resolve_java_executable()
 
         run_bat = os.path.join(self.server_dir, "run.bat")

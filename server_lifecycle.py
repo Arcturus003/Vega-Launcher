@@ -11,18 +11,14 @@ class ServerLifecycleMixin:
         if not os.path.exists(self.server_dir):
             self.log(tx(f"[ERROR] Server folder not found: {self.server_dir}", f"[HATA] Sunucu klasörü bulunamadı: {self.server_dir}"))
             return
-            
+
+        self._pending_sync_client_path = None
         try:
             store = self._get_profile_store()
             server_name = os.path.basename(self.server_dir)
             matched_profile = store.find_client_profile_for_server(server_name)
             if matched_profile:
-                client_path = matched_profile.get("path", "")
-                diff = self._get_server_instance().sync_mods_from_client(client_path)
-                if diff.added > 0 or diff.removed > 0:
-                    self.log(
-                        tx(f"[INFO] Sync completed: {diff.added} added, {diff.removed} removed.", f"[BİLGİ] Senkronizasyon tamamlandı: {diff.added} eklendi, {diff.removed} kaldırıldı.")
-                    )
+                self._pending_sync_client_path = matched_profile.get("path", "") or None
         except Exception as e:
             self.log(tx(f"[ERROR] Profile sync read error: {e}", f"[HATA] Profil senkronizasyon okuma hatası: {e}"))
 
@@ -65,6 +61,8 @@ class ServerLifecycleMixin:
         configured_java = (self._get_profile_store().get_setting("java_path", "") or "").strip() or None
         if not hasattr(self, 'process_coordinator'):
             self.process_coordinator = ServerProcessCoordinator(parser=self.console_parser)
+        sync_client_path = getattr(self, "_pending_sync_client_path", None)
+        self._pending_sync_client_path = None
         self.server_thread = MinecraftServerThread(
             server_dir=self.server_dir,
             ram_gb=self.ram_spinbox.value(),
@@ -73,6 +71,7 @@ class ServerLifecycleMixin:
             parent=None,
             lang=getattr(self, "lang", "tr"),
             coordinator=self.process_coordinator,
+            sync_client_path=sync_client_path,
         )
         self._api_threads.append(self.server_thread)
         self.process_coordinator.attach_thread(self.server_thread)
@@ -161,8 +160,6 @@ class ServerLifecycleMixin:
             except Exception:
                 pass
         self._user_stopped = False
-        if hasattr(self, 'process_coordinator'):
-            self.process_coordinator.on_process_exited()
         self.log(tx("[INFO] Server stopped.", "[BİLGİ] Sunucu kapandı."))
         self.lbl_server_status.setText(tx("🔴 Status: Offline", "🔴 Durum: Kapalı"))
         self.lbl_server_status.setStyleSheet("font-size: 16px; font-weight: bold; color: #CD5C5C; margin-top: 10px; margin-bottom: 10px;")

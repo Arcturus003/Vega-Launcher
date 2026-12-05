@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QComboBox,
     QGridLayout,
+    QFrame,
 )
 from PySide6.QtGui import QPixmap
 
@@ -635,6 +636,7 @@ class ModrinthBrowser(QWidget):
         
         self.search_input = QLineEdit()
         self.search_input.setFixedHeight(38)
+        self.search_input.setMinimumWidth(160)
         self.search_input.setPlaceholderText(f"{project_type.capitalize()} ara... (Yazmaya başlayın)")
         self.search_input.textChanged.connect(self.on_text_changed)
         top_row.addWidget(self.search_input, 1)
@@ -663,23 +665,39 @@ class ModrinthBrowser(QWidget):
         self.update_source_styles()
 
         layout.addLayout(top_row)
+        self._top_row = top_row
+        # Dar pencerede filtreler bu ikinci satıra iner (_update_responsive_layout).
+        self._filter_row = QHBoxLayout()
+        self._filter_row.setSpacing(10)
+        layout.addLayout(self._filter_row)
+        self._filters_narrow = False
+        self._shown_cols = None
         
         # Category Filter Chips (Modpack only)
         if self.project_type == "modpack":
-            chips_layout = QHBoxLayout()
+            # Çipler yatay kaydırılabilir alanda: dar pencerede sayfaya alt genişlik dayatmasın.
+            self.chips_scroll = QScrollArea(self)
+            self.chips_scroll.setWidgetResizable(True)
+            self.chips_scroll.setFrameShape(QFrame.NoFrame)
+            self.chips_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+            self.chips_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            self.chips_scroll.setStyleSheet(
+                "QScrollArea { background: transparent; border: none; }"
+                "QScrollBar:horizontal { height: 6px; background: transparent; margin: 0; }"
+                "QScrollBar::handle:horizontal { background: rgba(139, 92, 246, 0.45); border-radius: 3px; min-width: 24px; }"
+                "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }"
+                "QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: transparent; }"
+            )
+            chips_host = QWidget(self.chips_scroll)
+            chips_host.setObjectName("ChipsHost")
+            chips_host.setStyleSheet("#ChipsHost { background: transparent; }")
+            chips_layout = QHBoxLayout(chips_host)
+            chips_layout.setContentsMargins(0, 0, 0, 0)
             chips_layout.setSpacing(8)
             self.category_chips = []
             
-            categories_def = [
-                ("TÜMÜ", None),
-                ("FPS / PERFORMANS", "optimization"),
-                ("MACERA RPG", "adventure"),
-                ("TEKNOLOJİ", "technology"),
-                ("VANILLA+", "lightweight")
-            ]
-            
-            for label, cat_id in categories_def:
-                btn = QPushButton(label, self)
+            for cat_id, label in self._chip_labels().items():
+                btn = QPushButton(label, chips_host)
                 btn.setWindowFlags(Qt.Widget)
                 btn.setAttribute(Qt.WA_NativeWindow, False)
                 btn.setFixedHeight(30)
@@ -689,48 +707,53 @@ class ModrinthBrowser(QWidget):
                 self.category_chips.append((cat_id, btn))
                 
             chips_layout.addStretch()
-            layout.addLayout(chips_layout)
+            self.chips_scroll.setWidget(chips_host)
+            self.chips_scroll.setFixedHeight(30 + self.chips_scroll.horizontalScrollBar().sizeHint().height())
+            layout.addWidget(self.chips_scroll)
             self.update_chip_styles()
             
-        # Filters Row
-        filter_layout = QHBoxLayout()
-        filter_layout.setSpacing(10)
+        # Filtreler arama satırında, kaynak seçicinin solunda.
+        def _add_filter(cb):
+            top_row.insertWidget(top_row.indexOf(self.source_container), cb)
         
         self.sort_combo = QComboBox(self)
         self.sort_combo.setWindowFlags(Qt.Widget)
-        self.sort_combo.setFixedHeight(36)
+        self.sort_combo.setFixedHeight(38)
         self.sort_combo.addItem("Sıralama: İlgiliye Göre", "relevance")
         self.sort_combo.addItem("Sıralama: İndirme Sayısı", "downloads")
         self.sort_combo.addItem("Sıralama: En Yeni", "newest")
         self.sort_combo.addItem("Sıralama: Son Güncellenen", "updated")
         self.sort_combo.currentIndexChanged.connect(lambda x=None: self.search())
-        filter_layout.addWidget(self.sort_combo)
+        _add_filter(self.sort_combo)
         
         self.version_combo = QComboBox(self)
         self.version_combo.setWindowFlags(Qt.Widget)
-        self.version_combo.setFixedHeight(36)
+        self.version_combo.setFixedHeight(38)
         self.version_combo.addItem("Sürüm: Otomatik (Aktif Profil)", "detect")
         self.version_combo.addItem("Sürüm: Tüm Sürümler", "all")
         for v in ["1.21.4", "1.21.3", "1.21.2", "1.21.1", "1.21", "1.20.6", "1.20.4", "1.20.2", "1.20.1", "1.20", "1.19.4", "1.19.2", "1.18.2", "1.16.5", "1.12.2", "1.7.10"]:
             self.version_combo.addItem(f"Sürüm: {v}", v)
         self.version_combo.currentIndexChanged.connect(lambda x=None: self.search())
-        filter_layout.addWidget(self.version_combo)
+        _add_filter(self.version_combo)
         
         self.loader_combo = QComboBox(self)
         self.loader_combo.setWindowFlags(Qt.Widget)
-        self.loader_combo.setFixedHeight(36)
+        self.loader_combo.setFixedHeight(38)
         self.loader_combo.addItem("Yükleyici: Otomatik (Aktif Profil)", "detect")
         self.loader_combo.addItem("Yükleyici: Tümü", "all")
         for l in ["Forge", "NeoForge", "Fabric", "Quilt"]:
             self.loader_combo.addItem(f"Yükleyici: {l}", l.lower())
         self.loader_combo.currentIndexChanged.connect(lambda x=None: self.search())
-        filter_layout.addWidget(self.loader_combo)
+        _add_filter(self.loader_combo)
 
         # Uzun seçenek metinleri pencereyi genişletmesin; açılır liste yine tam metni gösterir.
         for cb in (self.sort_combo, self.version_combo, self.loader_combo):
             cb.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-            cb.setMinimumContentsLength(12)
+            cb.setMinimumContentsLength(20)
+            cb.setMinimumWidth(110)  # çekmece açıkken daralabilsin, pencereye büyük alt sınır dayatmasın
             cb.view().setMinimumWidth(cb.view().sizeHintForColumn(0) + 24)
+
+        self._filters = (self.sort_combo, self.version_combo, self.loader_combo)
 
         # For modpacks, default to "all" so catalog isn't constrained to the active profile's version/loader
         if self.project_type == "modpack":
@@ -741,7 +764,6 @@ class ModrinthBrowser(QWidget):
             self.version_combo.blockSignals(False)
             self.loader_combo.blockSignals(False)
         
-        layout.addLayout(filter_layout)
         
         self.search_timer = QTimer()
         self.search_timer.setSingleShot(True)
@@ -854,8 +876,8 @@ class ModrinthBrowser(QWidget):
                     QPushButton {
                         background: #8B5CF6;
                         color: #FFFFFF;
-                        font-family: 'Minecraft Five', 'Segoe UI', sans-serif;
-                        font-size: 11px;
+                        font-family: 'Segoe UI', sans-serif;
+                        font-size: 12px;
                         font-weight: bold;
                         border: 1px solid #A855F7;
                         border-top: 1.5px solid #C084FC;
@@ -869,8 +891,8 @@ class ModrinthBrowser(QWidget):
                     QPushButton {
                         background-color: #111322;
                         color: #94A3B8;
-                        font-family: 'Minecraft Five', 'Segoe UI', sans-serif;
-                        font-size: 11px;
+                        font-family: 'Segoe UI', sans-serif;
+                        font-size: 12px;
                         font-weight: 600;
                         border: 1px solid rgba(139, 92, 246, 0.2);
                         border-radius: 6px;
@@ -883,20 +905,50 @@ class ModrinthBrowser(QWidget):
                     }
                 """)
 
+    # Bir kartın rahat sığdığı genişlik (kart min ~220px + ızgara boşluğu).
+    CARD_SLOT_WIDTH = 240
+    FILTERS_ONE_ROW_MIN_WIDTH = 980
+
     def set_columns(self, cols):
+        """cols: üst sınır (çekmece açıkken 3, kapalıyken 4); gerçek sütun sayısı genişliğe göre azalır."""
         if self.columns != cols:
             self.columns = cols
             self.reflow_grid()
 
+    def _grid_cols(self):
+        avail = self.scroll.viewport().width() if self.scroll.isVisible() else self.width()
+        return max(1, min(self.columns, (avail + 8) // self.CARD_SLOT_WIDTH))
+
+    def _apply_column_stretch(self, cols):
+        for c in range(max(4, cols)):
+            self.grid_layout.setColumnStretch(c, 1 if c < cols else 0)
+
     def reflow_grid(self):
+        cols = self._grid_cols()
+        self._shown_cols = cols
         while self.grid_layout.count():
             self.grid_layout.takeAt(0)
-        for c in range(max(4, self.columns)):
-            self.grid_layout.setColumnStretch(c, 1 if c < self.columns else 0)
+        self._apply_column_stretch(cols)
         for i, card in enumerate(self.cards):
-            row = i // self.columns
-            col = i % self.columns
-            self.grid_layout.addWidget(card, row, col)
+            self.grid_layout.addWidget(card, i // cols, i % cols)
+
+    def _update_responsive_layout(self):
+        narrow = self.width() < self.FILTERS_ONE_ROW_MIN_WIDTH
+        if narrow != self._filters_narrow:
+            self._filters_narrow = narrow
+            for cb in self._filters:
+                self._top_row.removeWidget(cb)
+                self._filter_row.removeWidget(cb)
+                if narrow:
+                    self._filter_row.addWidget(cb, 1)
+                else:
+                    self._top_row.insertWidget(self._top_row.indexOf(self.source_container), cb)
+        if self._grid_cols() != self._shown_cols:
+            self.reflow_grid()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._update_responsive_layout()
 
     def clear_selection(self):
         if self.selected_card:
@@ -915,6 +967,16 @@ class ModrinthBrowser(QWidget):
         payload["filter_loader"] = self.get_active_loader()
         self.item_selected.emit(payload)
 
+    @staticmethod
+    def _chip_labels(lang=None):
+        return {
+            None: tx("All", "Tümü", lang),
+            "optimization": tx("FPS / Performance", "FPS / Performans", lang),
+            "adventure": tx("Adventure & RPG", "Macera & RPG", lang),
+            "technology": tx("Technology", "Teknoloji", lang),
+            "lightweight": "Vanilla+",
+        }
+
     def set_language(self, lang="tr"):
         self.lang = lang
         en = is_en(lang)
@@ -922,13 +984,7 @@ class ModrinthBrowser(QWidget):
             tx(f"Search {self.project_type}... (Start typing)", f"{self.project_type.capitalize()} ara... (Yazmaya başlayın)", lang)
         )
         if hasattr(self, "category_chips"):
-            chip_map = {
-                None: tx("All", "Tümü", lang),
-                "optimization": tx("FPS / Performance", "FPS / Performans", lang),
-                "adventure": tx("Adventure & RPG", "Macera & RPG", lang),
-                "technology": tx("Technology", "Teknoloji", lang),
-                "lightweight": "Vanilla+",
-            }
+            chip_map = self._chip_labels(lang)
             for cat_id, btn in self.category_chips:
                 if cat_id in chip_map:
                     btn.setText(chip_map[cat_id])
@@ -1156,8 +1212,9 @@ class ModrinthBrowser(QWidget):
         self.clear_grid()
         self.cards = []
         self.selected_card = None
-        for c in range(max(4, self.columns)):
-            self.grid_layout.setColumnStretch(c, 1 if c < self.columns else 0)
+        cols = self._grid_cols()
+        self._shown_cols = cols
+        self._apply_column_stretch(cols)
 
         if not results:
             return
@@ -1176,9 +1233,7 @@ class ModrinthBrowser(QWidget):
                 if hasattr(card, 'update_clicked'):
                     card.update_clicked.connect(self.update_item_requested.emit)
                 self.cards.append(card)
-                row = i // self.columns
-                col = i % self.columns
-                self.grid_layout.addWidget(card, row, col)
+                self.grid_layout.addWidget(card, i // cols, i % cols)
             if end_idx < len(results):
                 QTimer.singleShot(10, lambda: render_chunk(end_idx))
 

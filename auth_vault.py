@@ -215,8 +215,16 @@ class AuthenticationVault:
           - error_msg: human-readable network/API error string
         """
         login_dict = cls.unprotect_account_for_runtime(ms_login) or {}
-        # Offline accounts are always immediately valid without network validation
-        if login_dict.get("type") == "offline" or (login_dict.get("name") and not login_dict.get("refresh_token") and login_dict.get("access_token") in ("0", "", None)):
+        # Offline accounts are always immediately valid without network validation.
+        # Only treat missing tokens as offline when account type is explicitly "offline" or unset (legacy).
+        acct_type = login_dict.get("type")
+        is_legacy_offline = (
+            not acct_type
+            and login_dict.get("name")
+            and not login_dict.get("refresh_token")
+            and login_dict.get("access_token") in ("0", "", None)
+        )
+        if acct_type == "offline" or is_legacy_offline:
             return {"status": "ok", "new_data": None, "refreshed_login": None, "error_msg": ""}
 
         token = login_dict.get("access_token", "")

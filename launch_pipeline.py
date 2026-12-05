@@ -55,11 +55,8 @@ class GameLaunchPipeline:
     ) -> dict:
         """Construct the options dict required by minecraft_launcher_lib."""
         if not launcher_version:
-            try:
-                from main import __version__
-                launcher_version = __version__
-            except Exception:
-                launcher_version = "2.0.4"
+            from version_info import __version__
+            launcher_version = __version__
         options: dict[str, Any] = {
             "username": auth_session.get("name") or auth_session.get("username", "Player"),
             "uuid": auth_session.get("id") or auth_session.get("uuid", ""),
