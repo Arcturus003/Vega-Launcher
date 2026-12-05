@@ -637,7 +637,7 @@ class ModrinthBrowser(QWidget):
         self.search_input = QLineEdit()
         self.search_input.setFixedHeight(38)
         self.search_input.setMinimumWidth(160)
-        self.search_input.setPlaceholderText(f"{project_type.capitalize()} ara... (Yazmaya başlayın)")
+        self.search_input.setPlaceholderText(f"{project_type.capitalize()} ara...")
         self.search_input.textChanged.connect(self.on_text_changed)
         top_row.addWidget(self.search_input, 1)
 
@@ -719,17 +719,17 @@ class ModrinthBrowser(QWidget):
         self.sort_combo = QComboBox(self)
         self.sort_combo.setWindowFlags(Qt.Widget)
         self.sort_combo.setFixedHeight(38)
-        self.sort_combo.addItem("Sıralama: İlgiliye Göre", "relevance")
-        self.sort_combo.addItem("Sıralama: İndirme Sayısı", "downloads")
-        self.sort_combo.addItem("Sıralama: En Yeni", "newest")
-        self.sort_combo.addItem("Sıralama: Son Güncellenen", "updated")
+        self.sort_combo.addItem("Sırala: İlgililik", "relevance")
+        self.sort_combo.addItem("Sırala: İndirme", "downloads")
+        self.sort_combo.addItem("Sırala: En Yeni", "newest")
+        self.sort_combo.addItem("Sırala: Güncellenen", "updated")
         self.sort_combo.currentIndexChanged.connect(lambda x=None: self.search())
         _add_filter(self.sort_combo)
         
         self.version_combo = QComboBox(self)
         self.version_combo.setWindowFlags(Qt.Widget)
         self.version_combo.setFixedHeight(38)
-        self.version_combo.addItem("Sürüm: Otomatik (Aktif Profil)", "detect")
+        self.version_combo.addItem("Sürüm: Otomatik", "detect")
         self.version_combo.addItem("Sürüm: Tüm Sürümler", "all")
         for v in ["1.21.4", "1.21.3", "1.21.2", "1.21.1", "1.21", "1.20.6", "1.20.4", "1.20.2", "1.20.1", "1.20", "1.19.4", "1.19.2", "1.18.2", "1.16.5", "1.12.2", "1.7.10"]:
             self.version_combo.addItem(f"Sürüm: {v}", v)
@@ -739,7 +739,7 @@ class ModrinthBrowser(QWidget):
         self.loader_combo = QComboBox(self)
         self.loader_combo.setWindowFlags(Qt.Widget)
         self.loader_combo.setFixedHeight(38)
-        self.loader_combo.addItem("Yükleyici: Otomatik (Aktif Profil)", "detect")
+        self.loader_combo.addItem("Yükleyici: Otomatik", "detect")
         self.loader_combo.addItem("Yükleyici: Tümü", "all")
         for l in ["Forge", "NeoForge", "Fabric", "Quilt"]:
             self.loader_combo.addItem(f"Yükleyici: {l}", l.lower())
@@ -981,7 +981,7 @@ class ModrinthBrowser(QWidget):
         self.lang = lang
         en = is_en(lang)
         self.search_input.setPlaceholderText(
-            tx(f"Search {self.project_type}... (Start typing)", f"{self.project_type.capitalize()} ara... (Yazmaya başlayın)", lang)
+            tx(f"Search {self.project_type}...", f"{self.project_type.capitalize()} ara...", lang)
         )
         if hasattr(self, "category_chips"):
             chip_map = self._chip_labels(lang)
@@ -990,13 +990,13 @@ class ModrinthBrowser(QWidget):
                     btn.setText(chip_map[cat_id])
 
         self.sort_combo.blockSignals(True)
-        labels = ["Sort: Relevance", "Sort: Downloads", "Sort: Newest", "Sort: Recently Updated"] if en else ["Sıralama: İlgiliye Göre", "Sıralama: İndirme Sayısı", "Sıralama: En Yeni", "Sıralama: Son Güncellenen"]
+        labels = ["Sort: Relevance", "Sort: Downloads", "Sort: Newest", "Sort: Recently Updated"] if en else ["Sırala: İlgililik", "Sırala: İndirme", "Sırala: En Yeni", "Sırala: Güncellenen"]
         for i, txt in enumerate(labels):
             self.sort_combo.setItemText(i, txt)
         self.sort_combo.blockSignals(False)
         
         self.version_combo.blockSignals(True)
-        self.version_combo.setItemText(0, tx("Version: Auto (Active Profile)", "Sürüm: Otomatik (Aktif Profil)", lang))
+        self.version_combo.setItemText(0, tx("Version: Auto", "Sürüm: Otomatik", lang))
         self.version_combo.setItemText(1, tx("Version: All Versions", "Sürüm: Tüm Sürümler", lang))
         for i in range(2, self.version_combo.count()):
             v = self.version_combo.itemData(i)
@@ -1005,7 +1005,7 @@ class ModrinthBrowser(QWidget):
         self.version_combo.blockSignals(False)
         
         self.loader_combo.blockSignals(True)
-        self.loader_combo.setItemText(0, tx("Loader: Auto (Active Profile)", "Yükleyici: Otomatik (Aktif Profil)", lang))
+        self.loader_combo.setItemText(0, tx("Loader: Auto", "Yükleyici: Otomatik", lang))
         self.loader_combo.setItemText(1, tx("Loader: All", "Yükleyici: Tümü", lang))
         loader_names = {"forge": "Forge", "neoforge": "NeoForge", "fabric": "Fabric", "quilt": "Quilt"}
         for i in range(2, self.loader_combo.count()):
