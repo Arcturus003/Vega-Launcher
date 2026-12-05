@@ -386,7 +386,7 @@ class JavaProvisioner:
                             stat = (
                                 tx(f"Downloading Adoptium Java {target_major}: {mb_cur:.1f} MB / {mb_tot:.1f} MB (%{percent})", f"Adoptium Java {target_major} İndiriliyor: {mb_cur:.1f} MB / {mb_tot:.1f} MB (%{percent})", lang)
                             )
-                            on_progress(downloaded, total_bytes if total_bytes > 0 else 100, stat)
+                            on_progress(downloaded if total_bytes > 0 else 0, total_bytes, stat)
 
             # Extraction
             msg_extract = (
