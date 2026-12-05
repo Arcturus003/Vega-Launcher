@@ -249,10 +249,12 @@ class LaunchFlowMixin:
                 self.progress_dlg.canceled.connect(self.vanilla_thread.cancel)
 
                 def _launch_after_vanilla(success, msg):
+                    # read before close(): QProgressDialog.closeEvent emits canceled -> thread.cancel()
+                    cancelled = getattr(self.vanilla_thread, '_is_cancelled', False)
                     self.progress_dlg.close()
                     if hasattr(self, 'action_bar'):
                         self.action_bar.progress.setVisible(False)
-                    if getattr(self.vanilla_thread, '_is_cancelled', False):
+                    if cancelled:
                         self._is_launching = False
                         if hasattr(self, 'action_bar'):
                             self.action_bar.play_btn.setEnabled(True)
@@ -337,10 +339,12 @@ class LaunchFlowMixin:
         self.java_progress_dlg.canceled.connect(self.java_dl_thread.cancel)
 
         def _on_java_dl_finished(success: bool, path_or_err: str):
+            # read before close(): QProgressDialog.closeEvent emits canceled -> thread.cancel()
+            cancelled = getattr(self.java_dl_thread, '_is_cancelled', False)
             self.java_progress_dlg.close()
             if hasattr(self, 'action_bar'):
                 self.action_bar.progress.setVisible(False)
-            if getattr(self.java_dl_thread, '_is_cancelled', False):
+            if cancelled:
                 self._is_launching = False
                 if hasattr(self, 'action_bar'):
                     self.action_bar.play_btn.setEnabled(True)
