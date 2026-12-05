@@ -377,6 +377,34 @@ class TestCustomizationSystem(unittest.TestCase):
             self.assertEqual(overlay.get_preset(), preset)
             self.assertTrue(len(overlay._active_sprites) > 0, f"Preset {preset} should have loaded sprites")
 
+    def test_construction_shows_no_stray_top_level_windows(self):
+        """A parentless widget made visible during init flashes as its own small window at startup."""
+        import unittest.mock as mock
+        from main import VegaLauncher
+        with tempfile.TemporaryDirectory() as tmp_dir, \
+             mock.patch("main.ProjectDetailsThread"), \
+             mock.patch("main.ModrinthSearchThread"):
+            from PySide6.QtCore import QObject, QEvent
+            shown = []
+
+            class _ShowSpy(QObject):
+                def eventFilter(self, obj, event):
+                    if event.type() == QEvent.Show and isinstance(obj, QWidget) and obj.isWindow():
+                        shown.append(type(obj).__name__)
+                    return False
+
+            spy = _ShowSpy()
+            QApplication.instance().installEventFilter(spy)
+            try:
+                launcher = VegaLauncher(data_dir=tmp_dir)
+            finally:
+                QApplication.instance().removeEventFilter(spy)
+            try:
+                self.assertEqual(shown, [])
+                self.assertFalse(launcher.isVisible())
+            finally:
+                launcher.close()
+
     def test_window_size_never_exceeds_available_screen(self):
         import unittest.mock as mock
         from main import VegaLauncher
