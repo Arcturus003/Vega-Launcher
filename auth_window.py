@@ -5,7 +5,7 @@ import uuid
 import urllib.parse
 from typing import Optional
 
-import requests
+from net import requests
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
     QLineEdit, QTabWidget, QWidget, QMessageBox, QApplication,
@@ -13,7 +13,8 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import QUrl, Qt, QThread, Signal, QTimer
 from PySide6.QtGui import QDesktopServices, QPixmap, QImage
-import minecraft_launcher_lib
+from net import _LazyModule
+minecraft_launcher_lib = _LazyModule("minecraft_launcher_lib")  # loaded on first login call
 
 from auth_vault import AuthenticationVault
 from i18n import tx, is_en

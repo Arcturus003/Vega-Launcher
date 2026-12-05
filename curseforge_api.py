@@ -6,7 +6,7 @@ import re
 import html
 import threading
 from typing import Optional, Sequence
-import requests
+from net import requests
 from version_info import __version__
 
 _DEFAULT_CF_KEY = base64.b64decode("JDJhJDEwJHd1QUp1Tlp1dGVkM05PUlZtcGdVQy5tOHNJLnB2MXRPUEtaeUJnTEZHanhGcC9icjBsWkND").decode("ascii")

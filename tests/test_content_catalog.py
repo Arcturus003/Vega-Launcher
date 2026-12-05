@@ -54,7 +54,7 @@ class FakeLoaderInstallerAdapter:
     def __init__(self):
         self.installed = []
 
-    def install(self, mc_version, loader_name, loader_version, mc_dir, on_progress=None):
+    def install(self, mc_version, loader_name, loader_version, mc_dir, on_progress=None, on_progress_val=None):
         self.installed.append((mc_version, loader_name, loader_version))
         return f"{loader_name}-loader-{loader_version}-{mc_version}"
 
@@ -262,7 +262,7 @@ class TestContentCatalogModpackLoaders(unittest.TestCase):
             os.makedirs(prof_dir, exist_ok=True)
             res = catalog.install_modpack(prof_dir, neo_zip, is_local=True)
             self.assertTrue(res.ok)
-            mock_installer.install.assert_called_with("1.21.1", "neoforge", "21.1.65", tmp_dir, on_progress=unittest.mock.ANY)
+            mock_installer.install.assert_called_with("1.21.1", "neoforge", "21.1.65", tmp_dir, on_progress=unittest.mock.ANY, on_progress_val=unittest.mock.ANY)
 
             # Test Quilt CurseForge zip
             mock_installer.reset_mock()
@@ -278,7 +278,7 @@ class TestContentCatalogModpackLoaders(unittest.TestCase):
                 }))
             res_q = catalog.install_modpack(prof_dir, quilt_zip, is_local=True)
             self.assertTrue(res_q.ok)
-            mock_installer.install.assert_called_with("1.20.1", "quilt", "0.25.0", tmp_dir, on_progress=unittest.mock.ANY)
+            mock_installer.install.assert_called_with("1.20.1", "quilt", "0.25.0", tmp_dir, on_progress=unittest.mock.ANY, on_progress_val=unittest.mock.ANY)
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
@@ -310,7 +310,7 @@ class TestContentCatalogModpackLoaders(unittest.TestCase):
             res = catalog.install_modpack(prof_dir, pack_zip, is_local=True)
             self.assertTrue(res.ok)
             # Empty version after 'fabric-' should be converted to None (not empty string)
-            mock_installer.install.assert_called_with("1.20.1", "fabric", None, tmp_dir, on_progress=unittest.mock.ANY)
+            mock_installer.install.assert_called_with("1.20.1", "fabric", None, tmp_dir, on_progress=unittest.mock.ANY, on_progress_val=unittest.mock.ANY)
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
 

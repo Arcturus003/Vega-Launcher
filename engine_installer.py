@@ -39,6 +39,7 @@ class EngineInstallThread(QThread):
                 is_cancelled=lambda: self._is_cancelled,
                 lang=self.lang,
             )
+            self.progress_update.emit(100, 100, "")
             self.finished_install.emit(True, installed_ver)
         except Exception as e:
             self.finished_install.emit(False, str(e))

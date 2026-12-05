@@ -18,10 +18,20 @@ from PySide6.QtCore import QThread, Signal
 from i18n import tx
 
 
-def get_java_major_version(java_exe: str) -> Optional[int]:
-    """Inspects a java or javaw executable and extracts its major version (e.g. 8, 17, 21)."""
+_JAVA_VERSION_CACHE: dict = {}
+
+
+def _java_version_output(java_exe: str) -> Optional[str]:
+    """`java -version` output, cached per (path, mtime, size): each call spawns a JVM (~100 ms)."""
     if not java_exe or not os.path.isfile(java_exe):
         return None
+    try:
+        st = os.stat(java_exe)
+        key = (os.path.normcase(os.path.abspath(java_exe)), st.st_mtime_ns, st.st_size)
+    except OSError:
+        key = None  # stat failed: run uncached
+    if key in _JAVA_VERSION_CACHE:
+        return _JAVA_VERSION_CACHE[key]
     try:
         proc = subprocess.run(
             [java_exe, "-version"],
@@ -32,34 +42,23 @@ def get_java_major_version(java_exe: str) -> Optional[int]:
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         output = proc.stdout or ""
-        match = re.search(r'version ["\'](?:1\.)?(\d+)', output)
-        if match:
-            return int(match.group(1))
     except Exception:
-        pass
-    return None
+        return None  # not cached: a timeout may be transient
+    if key:
+        _JAVA_VERSION_CACHE[key] = output
+    return output
+
+
+def get_java_major_version(java_exe: str) -> Optional[int]:
+    """Inspects a java or javaw executable and extracts its major version (e.g. 8, 17, 21)."""
+    match = re.search(r'version ["\'](?:1\.)?(\d+)', _java_version_output(java_exe) or "")
+    return int(match.group(1)) if match else None
 
 
 def get_java_full_version_string(java_exe: str) -> Optional[str]:
     """Inspects a java or javaw executable and extracts its full version string (e.g. 21.0.4+7)."""
-    if not java_exe or not os.path.isfile(java_exe):
-        return None
-    try:
-        proc = subprocess.run(
-            [java_exe, "-version"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            timeout=6,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        output = proc.stdout or ""
-        match = re.search(r'version ["\']([^"\']+)["\']', output)
-        if match:
-            return match.group(1)
-    except Exception:
-        pass
-    return None
+    match = re.search(r'version ["\']([^"\']+)["\']', _java_version_output(java_exe) or "")
+    return match.group(1) if match else None
 
 
 DEFAULT_WINDOWS_JAVA_GLOBS: tuple[str, ...] = (
@@ -387,7 +386,7 @@ class JavaProvisioner:
                             stat = (
                                 tx(f"Downloading Adoptium Java {target_major}: {mb_cur:.1f} MB / {mb_tot:.1f} MB (%{percent})", f"Adoptium Java {target_major} İndiriliyor: {mb_cur:.1f} MB / {mb_tot:.1f} MB (%{percent})", lang)
                             )
-                            on_progress(downloaded, total_bytes if total_bytes > 0 else 100, stat)
+                            on_progress(downloaded if total_bytes > 0 else 0, total_bytes, stat)
 
             # Extraction
             msg_extract = (
@@ -481,6 +480,21 @@ class JavaProvisioner:
     def get_all_statuses(self, mc_dir: Optional[str] = None) -> dict[int, dict]:
         """Returns runtime status for all supported generations (8, 17, 21)."""
         return {ver: self.get_runtime_status(ver, mc_dir) for ver in self.SUPPORTED_MAJORS}
+
+
+class JavaStatusThread(QThread):
+    """get_all_statuses arka planda; sonuç sinyalle ana thread'e gelir."""
+    statuses_ready = Signal(object)
+
+    def __init__(self, mc_dir: Optional[str] = None, parent=None):
+        super().__init__(parent)
+        self.mc_dir = mc_dir
+
+    def run(self):
+        try:
+            self.statuses_ready.emit(DEFAULT_JAVA_PROVISIONER.get_all_statuses(self.mc_dir))
+        except Exception:
+            pass
 
 
 class JavaDownloadThread(QThread):
