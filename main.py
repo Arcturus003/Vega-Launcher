@@ -83,7 +83,6 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         super().__init__()
         self.setWindowTitle(f"Vega Launcher — by {__author__}")
         self.resize(1440, 810)
-        self.center_on_screen()
         if getattr(sys, 'frozen', False):
             self.base_dir = os.path.dirname(sys.executable)
         else:
@@ -311,6 +310,8 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         screen = QApplication.primaryScreen()
         if screen:
             avail = screen.availableGeometry()
+            if not self.isVisible():
+                self.winId()  # native pencere oluşsun: çerçeve boyutu show() öncesi de doğru ölçülsün
             # Seçilen/hatırlanan boyut ekrandan büyük olamaz (görev çubuğu dahil kullanılabilir alan).
             frame_w = self.frameGeometry().width() - self.width()
             frame_h = self.frameGeometry().height() - self.height()
@@ -461,7 +462,6 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
 
         self.hero_eyebrow = QLabel("SEÇİLİ PROFİL")
         self.hero_eyebrow.setStyleSheet("font-family: 'Monocraft', 'Minecraft Five', 'Segoe UI', sans-serif; font-size: 11px; font-weight: 700; color: #C084FC; letter-spacing: 1.5px; background: transparent;")
-        self.hero_eyebrow.setVisible(True)
         hero_text_lay.addWidget(self.hero_eyebrow)
 
         self.hero_title = QLabel("Profil Seçilmedi")
@@ -2698,8 +2698,7 @@ if __name__ == "__main__":
 
 
     window = VegaLauncher()
-    window.show()
-    window.center_on_screen()
+    window.show()  # boyut/konum __init__ içinde gösterilmeden önce ayarlandı
 
     # CLI arguman kontrolu: Masaustu kisayolundan profile hizli baslatma
     if len(sys.argv) > 1:
