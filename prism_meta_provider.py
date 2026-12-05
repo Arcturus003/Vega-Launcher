@@ -5,7 +5,7 @@ import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-import requests
+from net import requests
 from PySide6.QtCore import QThread, Signal
 from i18n import tx
 

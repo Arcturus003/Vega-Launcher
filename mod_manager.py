@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional, Sequence
 
-import requests
+from net import requests
 from PySide6.QtCore import QThread, Signal
 from curseforge_api import CurseForgeAPI
 from i18n import tx, is_en

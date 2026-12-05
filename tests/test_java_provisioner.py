@@ -174,6 +174,25 @@ class TestJavaProvisioner(unittest.TestCase):
                 )
             self.assertIn("iptal", str(ctx.exception).lower())
 
+    def test_status_thread_emits_statuses(self):
+        import java_provisioner
+        got = []
+        th = java_provisioner.JavaStatusThread(self.test_dir)
+        th.statuses_ready.connect(got.append)
+        with patch.object(java_provisioner.DEFAULT_JAVA_PROVISIONER, "get_all_statuses", return_value={21: {"installed": True}}):
+            th.run()
+        self.assertEqual(got, [{21: {"installed": True}}])
+
+    def test_java_version_output_is_cached_per_file(self):
+        import java_provisioner
+        exe = os.path.join(self.test_dir, "java.exe")
+        open(exe, "w").close()
+        out = MagicMock(stdout='openjdk version "21.0.4" 2024-07-16')
+        with patch("java_provisioner.subprocess.run", return_value=out) as run:
+            self.assertEqual(get_java_major_version(exe), 21)
+            self.assertEqual(get_java_full_version_string(exe), "21.0.4")
+        self.assertEqual(run.call_count, 1)
+
     def test_get_all_statuses(self):
         with patch.object(self.provisioner, "find_portable_temurin", return_value=None), \
              patch.object(self.provisioner, "find_system_compatible_java", return_value="C:/Program Files/Java/bin/java.exe"), \
