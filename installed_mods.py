@@ -1380,9 +1380,14 @@ class InstalledModsPanel(QWidget):
             if cached_icon is not None:
                 item.setIcon(cached_icon)
             else:
-                pix = QPixmap(fpath)
-                if not pix.isNull():
-                    scaled_icon = QIcon(pix.scaled(72, 42, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                from PySide6.QtGui import QImageReader
+                reader = QImageReader(fpath)
+                orig_size = reader.size()
+                if orig_size.isValid() and not orig_size.isEmpty():
+                    reader.setScaledSize(orig_size.scaled(72, 42, Qt.KeepAspectRatio))
+                img = reader.read()
+                if not img.isNull():
+                    scaled_icon = QIcon(QPixmap.fromImage(img))
                     if len(_SCREENSHOT_ICON_CACHE) >= 200:
                         _SCREENSHOT_ICON_CACHE.pop(next(iter(_SCREENSHOT_ICON_CACHE)), None)
                     _SCREENSHOT_ICON_CACHE[cache_key] = scaled_icon
