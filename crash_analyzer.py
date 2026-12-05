@@ -325,8 +325,10 @@ class CrashAnalyzer:
 
         # 9. Fallback Generic Crash with snippet
         snippet_lines = []
+        # Offline sessions always log authlib 401 / profile key pair errors; they never crash the game.
+        benign = ("authlib", "MinecraftClientHttpException", "profile key pair", "Status: 401")
         for line in content.splitlines():
-            if any(k in line for k in ("Exception:", "Error:", "FATAL", "Caused by:")):
+            if any(k in line for k in ("Exception:", "Error:", "FATAL", "Caused by:")) and not any(b in line for b in benign):
                 snippet_lines.append(line.strip())
         snippet = "\n".join(snippet_lines[:3]) if snippet_lines else f"Process return code: {exit_code}"
 
@@ -442,7 +444,7 @@ class VegaCrashDetectiveModal(QDialog):
             QDialog {
                 background-color: #121218;
                 color: #F8FAFC;
-                font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+                font-family: 'Monocraft', 'Minecraft Five', 'Segoe UI', sans-serif;
             }
             QLabel {
                 background: transparent;

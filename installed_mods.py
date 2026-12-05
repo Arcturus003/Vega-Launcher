@@ -514,7 +514,7 @@ class InstalledModsPanel(QWidget):
                 border-radius: 6px;
                 padding: 6px 12px;
                 font-size: 12px;
-                font-family: 'Segoe UI', sans-serif;
+                font-family: 'Monocraft', 'Minecraft Five', 'Segoe UI', sans-serif;
             }
             QLineEdit:hover {
                 border-color: rgba(139, 92, 246, 0.55);
@@ -721,7 +721,7 @@ class InstalledModsPanel(QWidget):
                         border-top: 1.5px solid {prim_light};
                         border-bottom: 2.5px solid {bevel_bottom};
                         border-radius: 6px;
-                        font-family: 'Plus Jakarta Sans', 'Segoe UI', sans-serif;
+                        font-family: 'Monocraft', 'Minecraft Five', 'Segoe UI', sans-serif;
                         font-size: 11px;
                         font-weight: bold;
                         padding: 6px 14px;
@@ -736,7 +736,7 @@ class InstalledModsPanel(QWidget):
                         border-top: 1px solid rgba({r}, {g}, {b}, 0.28);
                         border-bottom: 2px solid #08090F;
                         border-radius: 6px;
-                        font-family: 'Plus Jakarta Sans', 'Segoe UI', sans-serif;
+                        font-family: 'Monocraft', 'Minecraft Five', 'Segoe UI', sans-serif;
                         font-size: 11px;
                         font-weight: bold;
                         padding: 6px 14px;
@@ -861,7 +861,7 @@ class InstalledModsPanel(QWidget):
                         border-radius: 6px;
                         padding: 6px 12px;
                         font-size: 12px;
-                        font-family: 'Segoe UI', sans-serif;
+                        font-family: 'Monocraft', 'Minecraft Five', 'Segoe UI', sans-serif;
                     }}
                     QLineEdit:hover {{
                         border-color: rgba({r}, {g}, {b}, 0.55);
@@ -894,7 +894,7 @@ class InstalledModsPanel(QWidget):
                             border-top: 1.5px solid {prim_light};
                             border-bottom: 2.5px solid {bevel_bottom};
                             border-radius: 6px;
-                            font-family: 'Plus Jakarta Sans', 'Segoe UI', sans-serif;
+                            font-family: 'Monocraft', 'Minecraft Five', 'Segoe UI', sans-serif;
                             font-size: 11px;
                             font-weight: bold;
                             padding: 6px 14px;
@@ -909,7 +909,7 @@ class InstalledModsPanel(QWidget):
                             border-top: 1px solid rgba({r}, {g}, {b}, 0.28);
                             border-bottom: 2px solid #08090F;
                             border-radius: 6px;
-                            font-family: 'Plus Jakarta Sans', 'Segoe UI', sans-serif;
+                            font-family: 'Monocraft', 'Minecraft Five', 'Segoe UI', sans-serif;
                             font-size: 11px;
                             font-weight: bold;
                             padding: 6px 14px;

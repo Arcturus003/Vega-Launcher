@@ -18,7 +18,7 @@ QMainWindow {
 }
 
 QWidget {
-    font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+    font-family: "Monocraft", "Minecraft Five", "Segoe UI", sans-serif;
     color: #F8FAFC;
     font-size: 13px;
 }
@@ -38,7 +38,7 @@ QLabel {
     background-color: transparent;
     border: 1px solid transparent;
     padding: 9px 14px;
-    font-family: 'Plus Jakarta Sans', 'Segoe UI', sans-serif;
+    font-family: 'Monocraft', 'Minecraft Five', 'Segoe UI', sans-serif;
     font-size: 13px;
     font-weight: 700;
     text-align: left;
@@ -436,7 +436,7 @@ QPushButton#PrimaryAccentButton:pressed {
 QPushButton#SecondaryOutlineButton {
     background-color: #16192C;
     color: #CBD5E1;
-    font-family: 'Plus Jakarta Sans', 'Segoe UI', sans-serif;
+    font-family: 'Monocraft', 'Minecraft Five', 'Segoe UI', sans-serif;
     font-size: 12px;
     font-weight: 600;
     border-radius: 6px;
@@ -455,7 +455,7 @@ QPushButton#SecondaryOutlineButton:hover {
 QPushButton#DestructiveOutlineButton {
     background-color: #16192C;
     color: #CBD5E1;
-    font-family: 'Plus Jakarta Sans', 'Segoe UI', sans-serif;
+    font-family: 'Monocraft', 'Minecraft Five', 'Segoe UI', sans-serif;
     font-size: 12px;
     font-weight: 600;
     border-radius: 6px;
@@ -610,7 +610,7 @@ QPushButton#AddProfileBtn {
     border-bottom: 3px solid #4C1D95;
     border-radius: 6px;
     padding: 7px 18px;
-    font-family: 'Plus Jakarta Sans', 'Segoe UI', sans-serif;
+    font-family: 'Monocraft', 'Minecraft Five', 'Segoe UI', sans-serif;
     font-size: 12px;
     font-weight: 700;
     letter-spacing: 0.5px;
@@ -637,7 +637,7 @@ QPushButton#InstallFileBtn {
     border-bottom: 2.5px solid #08090F;
     border-radius: 6px;
     padding: 7px 18px;
-    font-family: 'Plus Jakarta Sans', 'Segoe UI', sans-serif;
+    font-family: 'Monocraft', 'Minecraft Five', 'Segoe UI', sans-serif;
     font-size: 12px;
     font-weight: 600;
     letter-spacing: 0.5px;

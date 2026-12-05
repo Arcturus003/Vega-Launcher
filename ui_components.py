@@ -102,9 +102,10 @@ class UserCard(QFrame):
         self.lang = lang
         self._update_display()
 
-    def update_user(self, name: str, is_logged_in: bool):
+    def update_user(self, name: str, is_logged_in: bool, account_type: str = "msa"):
         self.is_logged_in = is_logged_in
         self.user_name = name or ""
+        self.account_type = account_type
         self._update_display()
 
     def _update_display(self):
@@ -112,7 +113,8 @@ class UserCard(QFrame):
         self.avatar_lbl.setAlignment(Qt.AlignCenter)
         if self.is_logged_in and self.user_name:
             self.name_lbl.setText(self.user_name)
-            self.status_lbl.setText("Microsoft ▾")
+            offline = getattr(self, "account_type", "msa") == "offline"
+            self.status_lbl.setText(tx("Offline ▾", "Çevrimdışı ▾") if offline else "Microsoft ▾")
             self.status_lbl.setStyleSheet("font-size: 10px; color: #34D399; background: transparent; border: none;")
             initial = self.user_name[0].upper() if self.user_name else "M"
             self.avatar_lbl.setText(initial)
@@ -138,7 +140,7 @@ class UserCard(QFrame):
                 border: 1px solid #282830;
                 border-radius: 6px;
                 padding: 4px;
-                font-family: 'Segoe UI', sans-serif;
+                font-family: 'Monocraft', 'Minecraft Five', 'Segoe UI', sans-serif;
                 font-size: 12px;
             }
             QMenu::item {
@@ -243,8 +245,8 @@ class NavBar(QFrame):
         
         self.on_game_change("Minecraft: Java Edition")
 
-    def update_user(self, name: str, is_logged_in: bool):
-        self.user_card.update_user(name, is_logged_in)
+    def update_user(self, name: str, is_logged_in: bool, account_type: str = "msa"):
+        self.user_card.update_user(name, is_logged_in, account_type)
 
     def set_language(self, lang="tr"):
         self.user_card.set_language(lang)
@@ -570,7 +572,7 @@ class ActionBar(QFrame):
                 border-bottom: 2.5px solid #08090F;
                 border-radius: 6px;
                 padding: 7px 16px;
-                font-family: 'Plus Jakarta Sans', 'Segoe UI', sans-serif;
+                font-family: 'Monocraft', 'Minecraft Five', 'Segoe UI', sans-serif;
                 font-size: 11px;
                 font-weight: 700;
                 letter-spacing: 0.5px;
@@ -666,7 +668,7 @@ class ActionBar(QFrame):
                     border-bottom: 2.5px solid #08090F;
                     border-radius: 6px;
                     padding: 7px 16px;
-                    font-family: 'Plus Jakarta Sans', 'Segoe UI', sans-serif;
+                    font-family: 'Monocraft', 'Minecraft Five', 'Segoe UI', sans-serif;
                     font-size: 11px;
                     font-weight: 700;
                     letter-spacing: 0.5px;

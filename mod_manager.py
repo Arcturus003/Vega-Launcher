@@ -685,9 +685,10 @@ class ContentCatalog:
                             parsed_name = os.path.basename(parsed_url.path)
                             if parsed_name and parsed_name.lower().endswith(".jar"):
                                 file_basename = parsed_name
-                            target_path = os.path.realpath(os.path.join(base_prof, "mods", file_basename))
+                            target_path = os.path.abspath(os.path.join(base_prof, "mods", file_basename))
                         else:
-                            target_path = os.path.realpath(os.path.join(base_prof, file_info.get("path", "")))
+                            target_path = os.path.abspath(os.path.join(base_prof, file_info.get("path", "")))
+                        # abspath, not realpath: under 15 parallel downloads realpath can return a "\\?\" prefixed path and fail the check.
 
                         if not target_path.startswith(base_prof + os.sep):
                             err_label = f"Project ID: {file_info.get('projectID')}" if is_cf else file_basename
@@ -1262,13 +1263,15 @@ class ModrinthDownloadThread(QThread):
                 self.download_finished.emit(res.ok, res.message)
             else:
                 # Plugin download for Paper/Purpur/Spigot servers
+                # Without a loader filter Modrinth returns proxy builds (e.g. LuckPerms-Velocity) that Paper/Purpur can't load.
+                plugin_loaders = ["paper", "purpur", "spigot", "bukkit", "folia"]
                 latest_file = self.catalog.transport.get_latest_version_file(
                     self.project_id,
                     game_version=self.game_version,
-                    loader=None,
+                    loader=plugin_loaders,
                 )
                 if not latest_file:
-                    latest_file = self.catalog.transport.get_latest_version_file(self.project_id)
+                    latest_file = self.catalog.transport.get_latest_version_file(self.project_id, loader=plugin_loaders)
                 if not latest_file or not latest_file.get("url") or not latest_file.get("filename"):
                     self.download_finished.emit(
                         False,

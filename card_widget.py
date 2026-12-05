@@ -212,7 +212,7 @@ class CardWidget(QFrame):
         self.title.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         self.title.installEventFilter(self)
         self.title.setStyleSheet("""
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+            font-family: 'Monocraft', 'Minecraft Five', 'Segoe UI', sans-serif;
             font-size: 13px;
             font-weight: 700;
             color: #F8FAFC;
@@ -232,7 +232,7 @@ class CardWidget(QFrame):
         self.author_lbl.setWindowFlags(Qt.Widget)
         self.author_lbl.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self.author_lbl.setStyleSheet("""
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+            font-family: 'Monocraft', 'Minecraft Five', 'Segoe UI', sans-serif;
             font-size: 11px;
             color: #94A3B8;
             font-weight: 500;
