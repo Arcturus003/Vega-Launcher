@@ -206,7 +206,7 @@ class NavBar(QFrame):
                 padding: 8px 12px;
                 border: 1px solid rgba(139, 92, 246, 0.22);
                 border-radius: 8px;
-                font-size: 12px;
+                font-size: 9px;
                 font-weight: 700;
             }
             QComboBox:hover {
@@ -330,7 +330,7 @@ class NavBar(QFrame):
                     padding: 8px 12px;
                     border: 1px solid rgba({r}, {g}, {b}, 0.22);
                     border-radius: 8px;
-                    font-size: 12px;
+                    font-size: 9px;
                     font-weight: 700;
                 }}
                 QComboBox:hover {{
