@@ -65,7 +65,7 @@ class SettingsPageMixin:
             QPushButton {
                 background-color: #16192C;
                 color: #CBD5E1;
-                font-family: 'Plus Jakarta Sans', 'Segoe UI', sans-serif;
+                font-family: 'Monocraft', 'Minecraft Five', 'Segoe UI', sans-serif;
                 border: 1px solid rgba(139, 92, 246, 0.22);
                 border-top: 1.5px solid rgba(139, 92, 246, 0.35);
                 border-bottom: 2.5px solid #08090F;
@@ -89,7 +89,7 @@ class SettingsPageMixin:
             QPushButton#BtnAccLogin {
                 background: #8B5CF6;
                 color: #FFFFFF;
-                font-family: 'Plus Jakarta Sans', 'Segoe UI', sans-serif;
+                font-family: 'Monocraft', 'Minecraft Five', 'Segoe UI', sans-serif;
                 font-size: 12px;
                 font-weight: 700;
                 border-radius: 6px;
@@ -112,7 +112,7 @@ class SettingsPageMixin:
             QPushButton#BtnAccLogout {
                 background-color: #16192C;
                 color: #CBD5E1;
-                font-family: 'Plus Jakarta Sans', 'Segoe UI', sans-serif;
+                font-family: 'Monocraft', 'Minecraft Five', 'Segoe UI', sans-serif;
                 font-size: 12px;
                 font-weight: 600;
                 border-radius: 6px;
@@ -136,7 +136,7 @@ class SettingsPageMixin:
             QPushButton#BtnCheckUpdates {
                 background: #8B5CF6;
                 color: #FFFFFF;
-                font-family: 'Plus Jakarta Sans', 'Segoe UI', sans-serif;
+                font-family: 'Monocraft', 'Minecraft Five', 'Segoe UI', sans-serif;
                 font-size: 12px;
                 font-weight: 700;
                 border: 1px solid #6D28D9;
@@ -708,7 +708,7 @@ class SettingsPageMixin:
         acc_name = acc_dict.get("name")
         acc_type = acc_dict.get("type", "ms")
         if hasattr(self, "nav_bar") and hasattr(self.nav_bar, "update_user"):
-            self.nav_bar.update_user(acc_name, bool(acc_name))
+            self.nav_bar.update_user(acc_name, bool(acc_name), acc_type)
         if not hasattr(self, "lbl_acc_status"):
             return
         lang = (getattr(self, "settings", {}) or {}).get("language", "tr")

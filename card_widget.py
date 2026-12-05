@@ -212,7 +212,7 @@ class CardWidget(QFrame):
         self.title.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         self.title.installEventFilter(self)
         self.title.setStyleSheet("""
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+            font-family: 'Monocraft', 'Minecraft Five', 'Segoe UI', sans-serif;
             font-size: 13px;
             font-weight: 700;
             color: #F8FAFC;
@@ -232,7 +232,7 @@ class CardWidget(QFrame):
         self.author_lbl.setWindowFlags(Qt.Widget)
         self.author_lbl.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self.author_lbl.setStyleSheet("""
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+            font-family: 'Monocraft', 'Minecraft Five', 'Segoe UI', sans-serif;
             font-size: 11px;
             color: #94A3B8;
             font-weight: 500;
@@ -261,8 +261,13 @@ class CardWidget(QFrame):
         self.desc.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self.desc.setObjectName("CardSubtitle")
         self.desc.setWordWrap(True)
+        self._raw_desc = desc_text
+        self.desc.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.desc.installEventFilter(self)
         self.desc.setStyleSheet("font-size: 11px; color: #94A3B8; line-height: 1.3; background: transparent; border: none;")
-        self.desc.setMaximumHeight(28)
+        self.desc.ensurePolished()
+        # 2 satıra elide edilir; 3. satır yarım görünmesin.
+        self.desc.setMaximumHeight(2 * self.desc.fontMetrics().lineSpacing() + 2)
         layout.addWidget(self.desc)
         
         # Meta Row (Bottom): ⬇ indirme · takipçi(>0) · sürüm · kategori
@@ -312,12 +317,16 @@ class CardWidget(QFrame):
             self.cat_pills.append(self.cat_pill)
             items.append(self.cat_pill)
 
+        self._meta_items = []  # (label, öncesindeki ayraç)
         for idx, item in enumerate(items):
+            sep = None
             if idx:
                 sep = QLabel("·", self)
                 sep.setStyleSheet("color: #475569; font-size: 11px; background: transparent; border: none;")
                 stats_row.addWidget(sep)
             stats_row.addWidget(item)
+            self._meta_items.append((item, sep))
+        self._meta_spacing = stats_row.spacing()
         stats_row.addStretch()
         layout.addLayout(stats_row)
         
@@ -350,9 +359,36 @@ class CardWidget(QFrame):
     def _relayout_title(self):
         self.title.setText(elide_lines(self._raw_title, self.title.fontMetrics(), self.title.width()))
 
+    def _relayout_desc(self):
+        width = self.desc.width()
+        self.desc.setText(elide_lines(self._raw_desc, self.desc.fontMetrics(), width))
+        # Meta satırı sığmazsa önce kategori, sonra takipçi gizlenir (indirme + sürüm kalır).
+        optional = [m for m in self._meta_items if m[0] in (getattr(self, "cat_pill", None), self.follows_lbl)]
+        for item, sep in optional:
+            item.show()
+            if sep:
+                sep.show()
+        def needed():
+            ws = []
+            for item, sep in self._meta_items:
+                if item.isHidden():
+                    continue
+                ws.append(item.sizeHint().width())
+                if sep:
+                    ws.append(sep.sizeHint().width())
+            return sum(ws) + self._meta_spacing * max(0, len(ws) - 1)
+        for item, sep in reversed(optional):
+            if needed() <= width:
+                break
+            item.hide()
+            if sep:
+                sep.hide()
+
     def eventFilter(self, obj, event):
         if obj is getattr(self, "title", None) and event.type() == QEvent.Resize:
             self._relayout_title()
+        elif obj is getattr(self, "desc", None) and event.type() == QEvent.Resize:
+            self._relayout_desc()
         return super().eventFilter(obj, event)
 
     def _update_style(self):

@@ -426,7 +426,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         self.nav_bar.login_clicked.connect(self._settings_login_microsoft)
         self.nav_bar.logout_clicked.connect(self._settings_logout_microsoft)
         if hasattr(self, "ms_login") and self.ms_login:
-            self.nav_bar.update_user(self.ms_login.get("name"), bool(self.ms_login.get("name")))
+            self.nav_bar.update_user(self.ms_login.get("name"), bool(self.ms_login.get("name")), self.ms_login.get("type", "msa"))
         main_layout.addWidget(self.nav_bar)
 
         content_layout = QVBoxLayout()
@@ -478,7 +478,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         switch_lay.setContentsMargins(0, 0, 0, 0)
         switch_lay.setSpacing(6)
         self.hero_eyebrow = QLabel("SEÇİLİ PROFİL")
-        self.hero_eyebrow.setStyleSheet("font-family: 'Plus Jakarta Sans', 'Segoe UI', sans-serif; font-size: 11px; font-weight: 700; color: #C084FC; letter-spacing: 1.5px; background: transparent;")
+        self.hero_eyebrow.setStyleSheet("font-family: 'Monocraft', 'Minecraft Five', 'Segoe UI', sans-serif; font-size: 11px; font-weight: 700; color: #C084FC; letter-spacing: 1.5px; background: transparent;")
         self.hero_eyebrow.setVisible(True)
         self.hero_eyebrow.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.hero_switch_caret = QLabel("▾")
@@ -2147,6 +2147,7 @@ oLink.Save
 
                     # Add new profile to the top of profiles dict
                     self.profiles = {profile_id: new_prof, **self.profiles}
+                    self.profile_session.set_profiles(self.profiles)  # session saves its own dict reference
 
                 self.save_config()
                 self.refresh_profile_list()
@@ -2782,6 +2783,8 @@ if __name__ == "__main__":
     else:
         app_base_dir = os.path.dirname(os.path.abspath(__file__))
     load_custom_fonts(app_base_dir)
+    from PySide6.QtGui import QFont
+    app.setFont(QFont("Monocraft", 10))
     app.setWindowIcon(QIcon(os.path.join(app_base_dir, 'enderman_icon.ico')))
 
 
