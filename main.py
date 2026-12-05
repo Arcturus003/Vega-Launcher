@@ -1569,8 +1569,10 @@ oLink.Save
         progress_dlg.canceled.connect(thread.cancel)
 
         def _on_install_done(success, result):
+            # read before close(): QProgressDialog.closeEvent emits canceled -> thread.cancel()
+            cancelled = getattr(thread, "_is_cancelled", False)
             progress_dlg.close()
-            if getattr(thread, "_is_cancelled", False):
+            if cancelled:
                 self.statusBar().showMessage(tx("Cancelled", "Motor indirme işlemi iptal edildi."), 3000)
                 return
             if success:
