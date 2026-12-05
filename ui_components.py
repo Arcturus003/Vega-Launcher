@@ -1,7 +1,7 @@
 from PySide6.QtWidgets import (QPushButton, QLabel, QProgressBar, QSpacerItem, QSizePolicy, QFrame, QComboBox,
                                QHBoxLayout, QVBoxLayout, QMenu)
-from PySide6.QtCore import Qt, Signal, QPoint, QSize
-from PySide6.QtGui import QFontDatabase, QColor, QFont, QIcon, QPainter, QPainterPath
+from PySide6.QtCore import Qt, Signal, QPoint
+from PySide6.QtGui import QFontDatabase, QIcon
 import os
 import time
 from i18n import tx
@@ -32,6 +32,12 @@ def safe_open_path(target_path: str, cooldown: float = 1.0) -> bool:
 
 
 _FONTS_LOADED = False
+
+def ui_icon(group: str, name: str) -> QIcon:
+    """SVG from assets/icons/<group>/<name>.svg, resolved like the particle sprites (dev, PyInstaller, installer)."""
+    from particle_overlay import get_particles_dir
+    return QIcon(os.path.join(os.path.dirname(get_particles_dir()), "icons", group, f"{name}.svg"))
+
 
 def _ensure_minecraft_fonts():
     global _FONTS_LOADED
@@ -163,12 +169,6 @@ class UserCard(QFrame):
         menu.exec(self.mapToGlobal(QPoint(0, self.height() + 4)))
 
 
-def ui_icon(group: str, name: str) -> QIcon:
-    """SVG from assets/icons/<group>/<name>.svg, resolved like the particle sprites (dev, PyInstaller, installer)."""
-    from particle_overlay import get_particles_dir
-    return QIcon(os.path.join(os.path.dirname(get_particles_dir()), "icons", group, f"{name}.svg"))
-
-
 class NavButton(QPushButton):
     def __init__(self, icon_text, parent=None):
         super().__init__(icon_text, parent)
@@ -226,12 +226,8 @@ class NavBar(QFrame):
             "server": "Sunucum"
         }
         
-        icon_files = {"home": "profiles", "packs": "packs", "mods": "mods", "shaders": "shaders", "server": "server"}
         for key, text in tabs.items():
             btn = NavButton(text)
-            if key in icon_files:
-                btn.setIcon(ui_icon("nav", icon_files[key]))
-                btn.setIconSize(QSize(18, 18))
             btn.clicked.connect(lambda checked=False, k=key: self.on_nav_click(k))
             self.btns[key] = btn
             layout.addWidget(btn)
@@ -349,139 +345,10 @@ class PlayButton(QPushButton):
     3D beveled physical Mojang gaming button with pressed-state translation.
     """
     def __init__(self, text="OYNA", parent=None):
-        self._mirrors = []
         super().__init__(text, parent)
         self.setObjectName("PlayButton")
         self.setCursor(Qt.PointingHandCursor)
         self.setFixedSize(180, 44)
-
-    def add_mirror(self, target):
-        """launch_flow talks only to this button; mirrors (the profile card's OYNA) follow its text and state."""
-        self._mirrors.append(target)
-        target.setText(self.text())
-        target.setEnabled(self.isEnabled())
-
-    def setText(self, text):
-        super().setText(text)
-        for m in getattr(self, "_mirrors", ()):
-            m.setText(text)
-
-    def setEnabled(self, enabled):
-        super().setEnabled(enabled)
-        for m in getattr(self, "_mirrors", ()):
-            m.setEnabled(enabled)
-
-
-class ElidedLabel(QLabel):
-    """Single-line label that shortens with '…' to its width and keeps the full text in the tooltip."""
-    FALLBACK_WIDTH = 420  # used before the widget is laid out/shown
-
-    def __init__(self, text="", parent=None):
-        super().__init__(parent)
-        self._full = ""
-        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        self.set_full_text(text)
-
-    def set_full_text(self, text):
-        self._full = text or ""
-        self.setToolTip(self._full)
-        self._elide()
-
-    def full_text(self):
-        return self._full
-
-    def setText(self, text):
-        self.set_full_text(text)
-
-    def _elide(self, width=None):
-        self.ensurePolished()  # stylesheet font size must be applied before measuring
-        if width is None:
-            width = self.width() if self.isVisible() and self.width() > 0 else self.FALLBACK_WIDTH
-        super().setText(self.fontMetrics().elidedText(self._full, Qt.ElideRight, width))
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        # İlk gösterimde isVisible() henüz False olabilir; olayın verdiği genişlik doğrudur.
-        self._elide(event.size().width())
-
-
-class MirrorProgressBar(QProgressBar):
-    visibility_changed = Signal(bool)
-
-    def setVisible(self, visible):
-        super().setVisible(visible)
-        self.visibility_changed.emit(bool(visible))
-
-
-class CardPlayButton(QPushButton):
-    """Large OYNA on the profile card: fills left-to-right with progress and shows a status line under the label."""
-
-    def __init__(self, text="OYNA", parent=None):
-        super().__init__(text, parent)
-        self.setObjectName("CardPlayButton")
-        self.setCursor(Qt.PointingHandCursor)
-        self.setFixedSize(190, 52)
-        self._progress = None
-        self._subtext = ""
-        self._fill_color = QColor("#8B5CF6")
-        self._track_color = QColor("#2A1F4A")
-        self.setStyleSheet("QPushButton#CardPlayButton { background: transparent; border: none; }")
-
-    def set_progress(self, value):
-        self._progress = None if value is None else max(0, min(100, int(value)))
-        self.update()
-
-    def progress_value(self):
-        return self._progress
-
-    def set_subtext(self, text):
-        self._subtext = text or ""
-        self.update()
-
-    def subtext(self):
-        return self._subtext
-
-    def set_theme(self, theme_key: str):
-        import theme_manager
-        t = theme_manager.get_theme(theme_key)
-        self._fill_color = QColor(t.get("primary", "#8B5CF6"))
-        self._track_color = self._fill_color.darker(260)
-        self.update()
-
-    def paintEvent(self, event):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        rect = self.rect().adjusted(1, 1, -1, -1)
-        path = QPainterPath()
-        path.addRoundedRect(rect, 10, 10)
-        if not self.isEnabled() and self._progress is None:
-            p.fillPath(path, QColor("#1A1A24"))
-        else:
-            p.fillPath(path, self._track_color)
-            fill = self._fill_color.lighter(115) if self.underMouse() and self.isEnabled() else self._fill_color
-            if self._progress is None:
-                p.fillPath(path, fill)
-            else:
-                p.save()
-                p.setClipRect(rect.x(), rect.y(), int(rect.width() * self._progress / 100), rect.height())
-                p.fillPath(path, fill)
-                p.restore()
-        p.setPen(QColor("#FFFFFF") if self.isEnabled() or self._progress is not None else QColor("#64748B"))
-        sub = " · ".join(s for s in (f"%{self._progress}" if self._progress is not None else "", self._subtext) if s)
-        main_font = QFont("Minecraft Five", 12 if sub else 15)
-        main_font.setBold(True)
-        p.setFont(main_font)
-        if sub:
-            top = rect.adjusted(8, 4, -8, -rect.height() // 2 + 2)
-            p.drawText(top, Qt.AlignHCenter | Qt.AlignBottom, self.text())
-            p.setFont(QFont("Segoe UI", 8))
-            p.setPen(QColor("#E9D5FF"))
-            bottom = rect.adjusted(8, rect.height() // 2 + 1, -8, -4)
-            elided = p.fontMetrics().elidedText(sub, Qt.ElideRight, bottom.width())
-            p.drawText(bottom, Qt.AlignHCenter | Qt.AlignTop, elided)
-        else:
-            p.drawText(rect, Qt.AlignCenter, self.text())
-        p.end()
 
 
 class ActionBar(QFrame):
@@ -490,34 +357,33 @@ class ActionBar(QFrame):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("ActionBar")
-        self.setFixedHeight(52)  # slim bar: shown on screens other than Profiller
-
+        self.setFixedHeight(68)
+        
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(16, 4, 16, 4)
+        layout.setContentsMargins(20, 6, 20, 6)
         layout.setSpacing(14)
         
         # Left Capsule (Profile info & badges)
         self.info_layout = QVBoxLayout()
-        self.info_layout.setSpacing(1)
+        self.info_layout.setSpacing(2)
         self.info_layout.setAlignment(Qt.AlignVCenter)
         
-        # Uzun profil adları çubuğu taşırmasın: genişliğe göre '…' ile kısalır, tam ad tooltip'te.
-        self.pack_name = ElidedLabel()
+        self.pack_name = QLabel("Seçili Profil Yok")
         self.pack_name.setStyleSheet("font-size: 15px; font-weight: 800; color: #F8FAFC; background: transparent;")
-        self.pack_name.setText("Seçili Profil Yok")
+        self.pack_name.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         
         self.badge_row = QHBoxLayout()
         self.badge_row.setSpacing(6)
         self.badge_row.setAlignment(Qt.AlignVCenter)
         
         self.badge_ver = QLabel("v --")
-        self.badge_ver.setStyleSheet("background: rgba(139, 92, 246, 0.22); color: #D8B4FE; border: 1px solid rgba(168, 85, 247, 0.38); border-radius: 5px; padding: 0px 6px; font-size: 11px; font-weight: 700;")
+        self.badge_ver.setStyleSheet("background: rgba(139, 92, 246, 0.22); color: #D8B4FE; border: 1px solid rgba(168, 85, 247, 0.38); border-radius: 5px; padding: 2px 7px; font-size: 11px; font-weight: 700;")
         
         self.badge_sep1 = QLabel("·")
         self.badge_sep1.setStyleSheet("color: #475569; font-weight: bold; font-size: 12px; background: transparent;")
 
         self.badge_loader = QLabel("Vanilla")
-        self.badge_loader.setStyleSheet("background: rgba(6, 182, 212, 0.15); color: #A5F3FC; border: 1px solid rgba(6, 182, 212, 0.3); border-radius: 5px; padding: 0px 6px; font-size: 11px; font-weight: 600;")
+        self.badge_loader.setStyleSheet("background: rgba(6, 182, 212, 0.15); color: #A5F3FC; border: 1px solid rgba(6, 182, 212, 0.3); border-radius: 5px; padding: 2px 7px; font-size: 11px; font-weight: 600;")
         
         self.badge_sep2 = QLabel("·")
         self.badge_sep2.setStyleSheet("color: #475569; font-weight: bold; font-size: 12px; background: transparent;")
@@ -547,12 +413,10 @@ class ActionBar(QFrame):
         self.center_layout.setSpacing(2)
         
         self.play_btn = PlayButton("OYNA")
-        self.play_btn.setFixedSize(150, 36)
-        self.play_btn.setStyleSheet("#PlayButton { font-size: 13px; padding: 4px 10px; }")
         self.play_btn.clicked.connect(self.play_clicked.emit)
         self.center_layout.addWidget(self.play_btn)
         
-        self.progress = MirrorProgressBar()
+        self.progress = QProgressBar()
         self.progress.setFixedSize(180, 4)
         self.progress.setVisible(False)
         self.center_layout.addWidget(self.progress)
@@ -593,25 +457,6 @@ class ActionBar(QFrame):
         self.folder_btn.setCursor(Qt.PointingHandCursor)
         right_layout.addWidget(self.folder_btn)
         layout.addLayout(right_layout)
-
-    def attach_card_button(self, card):
-        self.play_btn.add_mirror(card)
-        # A queued progress value can land after the bar was hidden; it must not refill an idle card.
-        self.progress.valueChanged.connect(lambda v: None if self.progress.isHidden() else card.set_progress(v))
-
-        def _on_visibility(visible):
-            import shiboken6
-            if not shiboken6.isValid(card):  # card may be torn down first on window close
-                return
-            if visible:
-                card.set_progress(self.progress.value())
-            else:
-                card.set_progress(None)
-                card.set_subtext("")
-
-        self.progress.visibility_changed.connect(_on_visibility)
-        if not self.progress.isHidden():
-            card.set_progress(self.progress.value())
 
     def set_profile_badges(self, version_str, loader_str, ram_mb):
         disp_v = str(version_str).replace("fabric-loader-", "fabric-") if version_str else "--"
@@ -656,8 +501,8 @@ class ActionBar(QFrame):
             bevel_top = t.get("bevel_top", primary)
             sec_r, sec_g, sec_b = t.get("secondary_rgb", (6, 182, 212))
             sec_light = t.get("secondary_light", "#A5F3FC")
-            self.badge_ver.setStyleSheet(f"background: rgba({r}, {g}, {b}, 0.22); color: {glow}; border: 1px solid rgba({r}, {g}, {b}, 0.38); border-radius: 5px; padding: 0px 6px; font-size: 11px; font-weight: 700;")
-            self.badge_loader.setStyleSheet(f"background: rgba({sec_r}, {sec_g}, {sec_b}, 0.15); color: {sec_light}; border: 1px solid rgba({sec_r}, {sec_g}, {sec_b}, 0.3); border-radius: 5px; padding: 0px 6px; font-size: 11px; font-weight: 600;")
+            self.badge_ver.setStyleSheet(f"background: rgba({r}, {g}, {b}, 0.22); color: {glow}; border: 1px solid rgba({r}, {g}, {b}, 0.38); border-radius: 5px; padding: 2px 7px; font-size: 11px; font-weight: 700;")
+            self.badge_loader.setStyleSheet(f"background: rgba({sec_r}, {sec_g}, {sec_b}, 0.15); color: {sec_light}; border: 1px solid rgba({sec_r}, {sec_g}, {sec_b}, 0.3); border-radius: 5px; padding: 2px 7px; font-size: 11px; font-weight: 600;")
             self.badge_ram.setStyleSheet("color: #94A3B8; font-size: 11px; font-weight: 500; background: transparent;")
             self.folder_btn.setStyleSheet(f"""
                 QPushButton {{

@@ -1315,7 +1315,11 @@ class VegaInstallModal(QDialog):
         self.status_lbl.setText(text)
 
     def set_progress(self, current, total):
-        if total <= 0:
+        if total < 0:  # percentage mode (game engine install), not a mod count
+            self.progress_bar.setRange(0, -total)
+            self.progress_bar.setValue(current)
+            self.counter_lbl.setText(tx(f"Game engine {current}%", f"Oyun motoru %{current}"))
+        elif total == 0:
             self.progress_bar.setRange(0, 0)
             self.counter_lbl.setText(tx("Preparing...", "Hazırlanıyor..."))
         else:

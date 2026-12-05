@@ -171,12 +171,22 @@ class ServerSoftwareDialog(QDialog):
             parent_widget._api_threads = [t for t in parent_widget._api_threads if t.isRunning()]
             parent_widget._api_threads.append(self.dl_thread)
             
-        self.dl_thread.progress.connect(self.progress.setValue)
+        self.dl_thread.progress.connect(self._on_progress)
         self.dl_thread.log_msg.connect(self.lbl_status.setText)
         self.dl_thread.finished_dl.connect(self.on_finished)
         self.dl_thread.start()
         
+    def _on_progress(self, pct):
+        if pct < 0:
+            self.progress.setRange(0, 0)
+        else:
+            self.progress.setRange(0, 100)
+            self.progress.setValue(pct)
+
     def on_finished(self, success):
+        self.progress.setRange(0, 100)
+        if success:
+            self.progress.setValue(100)
         self.btn_install.setEnabled(True)
         try:
             from sound_manager import SoundManager

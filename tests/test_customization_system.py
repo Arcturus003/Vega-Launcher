@@ -377,6 +377,67 @@ class TestCustomizationSystem(unittest.TestCase):
             self.assertEqual(overlay.get_preset(), preset)
             self.assertTrue(len(overlay._active_sprites) > 0, f"Preset {preset} should have loaded sprites")
 
+    def test_construction_shows_no_stray_top_level_windows(self):
+        """A parentless widget made visible during init flashes as its own small window at startup."""
+        import unittest.mock as mock
+        from main import VegaLauncher
+        with tempfile.TemporaryDirectory() as tmp_dir, \
+             mock.patch("main.ProjectDetailsThread"), \
+             mock.patch("main.ModrinthSearchThread"):
+            from PySide6.QtCore import QObject, QEvent
+            shown = []
+
+            class _ShowSpy(QObject):
+                def eventFilter(self, obj, event):
+                    if event.type() == QEvent.Show and isinstance(obj, QWidget) and obj.isWindow():
+                        shown.append(type(obj).__name__)
+                    return False
+
+            spy = _ShowSpy()
+            QApplication.instance().installEventFilter(spy)
+            try:
+                launcher = VegaLauncher(data_dir=tmp_dir)
+            finally:
+                QApplication.instance().removeEventFilter(spy)
+            try:
+                self.assertEqual(shown, [])
+                self.assertFalse(launcher.isVisible())
+            finally:
+                launcher.close()
+
+    def test_successful_engine_install_binds_profile_not_reported_as_cancelled(self):
+        """QProgressDialog.close() emits canceled; a successful install must still bind the engine."""
+        import unittest.mock as mock
+        from PySide6.QtCore import QObject, Signal, QTimer
+        from main import VegaLauncher
+
+        class FakeInstallThread(QObject):
+            progress_val = Signal(int)
+            progress_update = Signal(str)
+            task_finished = Signal(bool, str)
+            def __init__(self, *a, **k):
+                super().__init__(); self._is_cancelled = False
+            def cancel(self): self._is_cancelled = True
+            def isRunning(self): return False
+            def start(self):
+                QTimer.singleShot(0, lambda: (self.progress_val.emit(100),
+                                              self.task_finished.emit(True, "fabric-loader-0.16.10-1.20.1")))
+
+        with tempfile.TemporaryDirectory() as tmp_dir,              mock.patch("main.ProjectDetailsThread"),              mock.patch("main.ModrinthSearchThread"),              mock.patch("main.RuntimeInstallThread", FakeInstallThread),              mock.patch("main.QMessageBox.information") as info:
+            launcher = VegaLauncher(data_dir=tmp_dir)
+            try:
+                launcher._find_installed_engine_version = lambda *a: None
+                launcher.profiles["p1"] = {"name": "P", "version": "1.20.1", "loader": "vanilla", "ram": 2048,
+                                           "path": os.path.join(tmp_dir, "p1")}
+                launcher.install_engine_for_profile("p1", "1.20.1", "fabric")
+                for _ in range(20):
+                    QApplication.processEvents()
+                self.assertEqual(launcher.profiles["p1"]["version"], "fabric-loader-0.16.10-1.20.1")
+                self.assertEqual(launcher.profiles["p1"]["loader"], "fabric")
+                info.assert_called_once()
+            finally:
+                launcher.close()
+
     def test_window_size_never_exceeds_available_screen(self):
         import unittest.mock as mock
         from main import VegaLauncher

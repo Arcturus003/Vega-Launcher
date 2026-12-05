@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
-import requests
+from net import requests
 
 from PySide6.QtCore import Qt, Signal, QThread
 from PySide6.QtGui import QColor, QFont, QTextCharFormat, QTextCursor

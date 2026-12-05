@@ -176,6 +176,36 @@ class TestPlaytimeTrackerSafety(unittest.TestCase):
         self.assertGreaterEqual(result[0][1], 0)
 
 
+    def test_loader_error_in_this_runs_log_is_reported_once(self):
+        import os, tempfile, time
+        with tempfile.TemporaryDirectory() as d:
+            log = os.path.join(d, "latest.log")
+            with open(log, "w", encoding="utf-8") as f:
+                f.write("[main/ERROR]: Incompatible mods found!" + chr(10))
+            mock_proc = MagicMock()
+            mock_proc.poll.side_effect = [None, None, None, 1]
+            tracker = PlaytimeTrackerThread(mock_proc, "p", log_path=log)
+            errors = []
+            tracker.loader_error.connect(errors.append)
+            tracker.run()
+            self.assertEqual(errors, ["Incompatible mods found!"])
+
+    def test_previous_runs_log_is_ignored(self):
+        import os, tempfile, time
+        with tempfile.TemporaryDirectory() as d:
+            log = os.path.join(d, "latest.log")
+            with open(log, "w", encoding="utf-8") as f:
+                f.write("Incompatible mods found!" + chr(10))
+            old = time.time() - 600
+            os.utime(log, (old, old))
+            mock_proc = MagicMock()
+            mock_proc.poll.side_effect = [None, 1]
+            tracker = PlaytimeTrackerThread(mock_proc, "p", log_path=log)
+            errors = []
+            tracker.loader_error.connect(errors.append)
+            tracker.run()
+            self.assertEqual(errors, [])
+
 
 class TestDungeonsModsResolver(unittest.TestCase):
     def test_resolve_dungeons_mods_dir_no_throw(self):
