@@ -680,9 +680,11 @@ class SettingsPageMixin:
         progress_dlg.canceled.connect(self.java_manual_thread.cancel)
 
         def _on_manual_done(success: bool, path_or_err: str):
+            # read before close(): QProgressDialog.closeEvent emits canceled -> thread.cancel()
+            cancelled = getattr(self.java_manual_thread, "_is_cancelled", False)
             progress_dlg.close()
             self._refresh_temurin_ui()
-            if getattr(self.java_manual_thread, "_is_cancelled", False):
+            if cancelled:
                 self.statusBar().showMessage(tx("Download cancelled.", "İndirme iptal edildi."), 3000)
                 return
             if success:
