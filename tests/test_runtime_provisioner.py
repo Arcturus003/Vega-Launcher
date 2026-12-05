@@ -248,6 +248,17 @@ class TestRuntimeProvisionerModule(unittest.TestCase):
                 self.assertTrue(len(progress) > 0)
                 self.assertIn(100, progress)
 
+            # Unknown Content-Length: report busy (-1) instead of a stuck 0%
+            nolen = DummyResponse(b"purpur-data"); nolen.headers = {}
+            progress.clear()
+            with patch("urllib.request.urlopen", return_value=nolen):
+                provisioner.provision_server_runtime(
+                    software="purpur", version="1.20.1", target_path=server_jar,
+                    on_progress=progress.append,
+                )
+            self.assertIn(-1, progress)
+            self.assertEqual(progress[-1], 100)
+
             # Test cancellation
             with patch("urllib.request.urlopen", return_value=DummyResponse(b"data")):
                 with self.assertRaises(Exception) as ctx:

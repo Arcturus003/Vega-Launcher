@@ -955,11 +955,12 @@ class RuntimeProvisioner:
                         break
                     f.write(chunk)
                     downloaded += len(chunk)
-                    if total_size > 0:
-                        _prog(int(downloaded * 100 / total_size))
+                    # -1 = unknown length: the UI shows a busy bar instead of a stuck 0%
+                    _prog(int(downloaded * 100 / total_size) if total_size > 0 else -1)
 
         if is_installer:
             _log(tx(f"[INFO] Installing {software}, please wait...", f"[BİLGİ] {software} kuruluyor, lütfen bekleyin...", lang))
+            _prog(-1)  # installer run has no measurable progress
             installer_path = download_path
             try:
                 try:
