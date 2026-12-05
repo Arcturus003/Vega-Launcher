@@ -155,6 +155,16 @@ class TestBackupManager(unittest.TestCase):
         token_file = os.path.join(creds_dir, "token.json")
         self.assertTrue(os.path.exists(token_file))
 
+    def test_write_protected_token_does_not_clobber_on_empty_dpapi(self):
+        token_file = os.path.join(self.temp_dir.name, "token.json")
+        with open(token_file, "w", encoding="utf-8") as f:
+            f.write("existing_token_data")
+        with unittest.mock.patch("backup_manager.protect_token", return_value=""):
+            ok = GoogleDriveBackupAdapter._write_protected_token(token_file, '{"token":"abc"}')
+        self.assertFalse(ok)
+        with open(token_file, "r", encoding="utf-8") as f:
+            self.assertEqual(f.read(), "existing_token_data")
+
 
 class TestWorldBackupThread(unittest.TestCase):
     def tearDown(self):

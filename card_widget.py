@@ -128,7 +128,8 @@ class ImageLoaderThread(QThread):
         self.url = url
     def run(self):
         try:
-            resp = requests.get(self.url, timeout=7, headers={"User-Agent": "VegaLauncher/2.0.4"})
+            from version_info import __version__
+            resp = requests.get(self.url, timeout=7, headers={"User-Agent": f"VegaLauncher/{__version__}"})
             if resp.status_code == 200:
                 self.loaded.emit(resp.content)
                 self.loaded_with_url.emit(self.url, resp.content)

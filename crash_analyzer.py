@@ -385,10 +385,11 @@ class CrashAnalyzer:
         url = "https://api.mclo.gs/1/log"
         sanitized = cls.sanitize_log(log_content)
         try:
+            from version_info import __version__
             r = requests.post(
                 url,
                 data={"content": sanitized[:350000]},
-                headers={"User-Agent": "VegaLauncher/2.0.4"},
+                headers={"User-Agent": f"VegaLauncher/{__version__}"},
                 timeout=15,
             )
             if r.status_code == 200:

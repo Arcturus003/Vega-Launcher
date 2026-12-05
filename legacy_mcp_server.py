@@ -14,12 +14,7 @@ from typing import Any, Dict, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-try:
-    from mcp.server.mcpserver import MCPServer
-except ImportError:  # pragma: no cover - fallback for mcp 1.x
-    from mcp.server.fastmcp import FastMCP as MCPServer  # type: ignore
-
-import vega_mcp_server as _vega_bootstrap  # noqa: F401 - ensures headless Qt stub is installed
+from vega_mcp_server import MCPServer, ResponseFormat, _format_output  # also installs headless Qt stub
 
 from mod_manager import CompatibilityPolicy, ContentCatalog
 from profile_store import LAUNCHER_RUNNING_ERROR, ProfileAndConfigStore, launcher_is_running
@@ -51,17 +46,6 @@ SAFE_TL_PROPERTY_KEYS = frozenset({
 })
 
 REDACTED_KEY_SUBSTRINGS = ("account", "token", "password", "secret", "client", "session", "auth")
-
-
-class ResponseFormat(str, Enum):
-    MARKDOWN = "markdown"
-    JSON = "json"
-
-
-def _format_output(data: dict[str, Any], fmt: ResponseFormat, markdown_builder) -> str:
-    if fmt == ResponseFormat.JSON:
-        return json.dumps(data, indent=2, ensure_ascii=False)
-    return markdown_builder(data)
 
 
 _JAVA_UNESCAPE_RE = re.compile(r"\\(u[0-9a-fA-F]{4}|.)")

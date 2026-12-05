@@ -110,8 +110,10 @@ def extract_authentic_minecraft_sounds(dest_dir: str) -> bool:
                 cmd = ["ffmpeg", "-y", "-i", ogg_src] + af_args + ["-ar", "44100", "-ac", "2", wdst]
                 subprocess.run(
                     cmd,
+                    stdin=subprocess.DEVNULL,
                     capture_output=True,
                     check=True,
+                    timeout=15,
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
                 if os.path.exists(wdst) and os.path.getsize(wdst) > 0:

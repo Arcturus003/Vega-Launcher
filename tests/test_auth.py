@@ -291,3 +291,15 @@ class TestAuthenticationVault(unittest.TestCase):
     def test_is_network_available_returns_bool(self):
         res = AuthenticationVault.is_network_available(timeout=0.1)
         self.assertIsInstance(res, bool)
+
+    def test_msa_with_undecryptable_tokens_requires_login(self):
+        # MSA account whose DPAPI tokens were stripped/failed decryption must prompt re-login, not fake offline ok
+        res_msa = AuthenticationVault.validate_or_refresh_session(
+            {"name": "Steve", "id": "u-1", "type": "msa"}
+        )
+        self.assertEqual(res_msa["status"], "need_login")
+        # Explicit offline and legacy typeless offline accounts still pass without network
+        res_off = AuthenticationVault.validate_or_refresh_session({"name": "Steve", "type": "offline"})
+        self.assertEqual(res_off["status"], "ok")
+        res_legacy = AuthenticationVault.validate_or_refresh_session({"name": "Steve", "access_token": "0"})
+        self.assertEqual(res_legacy["status"], "ok")
