@@ -114,8 +114,13 @@ class TestTogglesAndFilters(PanelCase):
 
     def test_new_controls_use_minecraft_font(self):
         p = self.panel
-        for w in list(p.filter_chips.values()) + [p.update_all_btn, self.row("1277995")[1].update_badge]:
+        for w in list(p.filter_chips.values()) + [p.update_all_btn]:
             self.assertIn("Minecraft Five", w.styleSheet())
+        # row badges are styled once on the list, not per row
+        from installed_mods import MOD_ROW_QSS
+        self.assertEqual(self.row("1277995")[1].update_badge.objectName(), "ModUpdateBadge")
+        self.assertIn("Minecraft Five", MOD_ROW_QSS[MOD_ROW_QSS.index("#ModUpdateBadge"):])
+        self.assertIn("ModUpdateBadge", p.mod_list.styleSheet())
 
     def test_updates_chip_hidden_until_results(self):
         self.assertTrue(self.panel.filter_chips["updates"].isHidden())
