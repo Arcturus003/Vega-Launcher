@@ -218,6 +218,58 @@ class ModUpdateApplyThread(QThread):
         self.updates_applied.emit(self.mods_dir, done, failed)
 
 
+def _set_style_prop(widget, name, value):
+    """Switch a QSS [property] state; re-polishes only on change (far cheaper than setStyleSheet)."""
+    if widget.property(name) != value:
+        widget.setProperty(name, value)
+        widget.style().unpolish(widget)
+        widget.style().polish(widget)
+
+
+# Row styles live on the list once; a per-row setStyleSheet made every row re-parse QSS.
+MOD_ROW_QSS = """
+            #ModUpdateBadge {
+                background: rgba(6, 182, 212, 0.16); color: #67E8F9; border-radius: 5px; padding: 1px 6px;
+                font-size: 8pt; font-family: 'Minecraft Five', 'Segoe UI', sans-serif;
+            }
+            #ModNameLbl[state="unknown"] { color: #94A3B8; }
+            #ModNameLbl[state="off"] { color: #64748B; }
+            #ModSubLbl[mono="true"] { font-family: 'JetBrains Mono', Consolas, monospace; }
+            #ModTypeBox {
+                background: rgba(139, 92, 246, 0.12);
+                border: 1px solid rgba(139, 92, 246, 0.25);
+                border-radius: 8px;
+            }
+            #ModTypeLbl {
+                font-size: 10px;
+                font-weight: 700;
+                color: #C084FC;
+                background: transparent;
+            }
+            #ModNameLbl {
+                font-size: 13px;
+                font-weight: bold;
+                color: #F8FAFC;
+                background: transparent;
+            }
+            #ModSubLbl {
+                font-size: 11px;
+                color: #94A3B8;
+                background: transparent;
+            }
+            #ModDelBtn {
+                background-color: transparent;
+                border: 1px solid transparent;
+                border-radius: 6px;
+                padding: 0px;
+            }
+            QPushButton#ModDelBtn:hover {
+                background-color: rgba(239, 68, 68, 0.2);
+                border: 1px solid #EF4444;
+            }
+        """
+
+
 class ModItemWidget(QWidget):
     def __init__(self, filepath, parent_list, lang="tr"):
         super().__init__()
@@ -263,10 +315,7 @@ class ModItemWidget(QWidget):
         name_row.setSpacing(6)
         name_row.addWidget(self.name_lbl, 1)
         self.update_badge = QLabel("")
-        self.update_badge.setStyleSheet(
-            "background: rgba(6, 182, 212, 0.16); color: #67E8F9; border-radius: 5px; padding: 1px 6px;"
-            " font-size: 8pt; font-family: 'Minecraft Five', 'Segoe UI', sans-serif;"
-        )
+        self.update_badge.setObjectName("ModUpdateBadge")
         self.update_badge.hide()
         name_row.addWidget(self.update_badge, 0)
         text_layout.addLayout(name_row)
@@ -294,42 +343,7 @@ class ModItemWidget(QWidget):
         self.del_btn.clicked.connect(lambda x=None: self.delete_mod())
         layout.addWidget(self.del_btn)
 
-        self.setStyleSheet("""
-            #ModTypeBox {
-                background: rgba(139, 92, 246, 0.12);
-                border: 1px solid rgba(139, 92, 246, 0.25);
-                border-radius: 8px;
-            }
-            #ModTypeLbl {
-                font-size: 10px;
-                font-weight: 700;
-                color: #C084FC;
-                background: transparent;
-            }
-            #ModNameLbl {
-                font-size: 13px;
-                font-weight: bold;
-                color: #F8FAFC;
-                background: transparent;
-            }
-            #ModSubLbl {
-                font-size: 11px;
-                color: #94A3B8;
-                background: transparent;
-            }
-            #ModDelBtn {
-                background-color: transparent;
-                border: 1px solid transparent;
-                border-radius: 6px;
-                padding: 0px;
-            }
-            QPushButton#ModDelBtn:hover {
-                background-color: rgba(239, 68, 68, 0.2);
-                border: 1px solid #EF4444;
-            }
-        """)
-        self.update_toggle_style()
-        self.apply_display_name(self.title_text, self.subtitle_text, self.unknown)
+        self.apply_display_name(self.title_text, self.subtitle_text, self.unknown)  # also sets toggle style
 
     def apply_display_name(self, title, subtitle, unknown):
         self.title_text, self.subtitle_text, self.unknown = title, subtitle, unknown
@@ -337,7 +351,7 @@ class ModItemWidget(QWidget):
         self.name_lbl.setToolTip(f"{title}\n{os.path.basename(self.filepath)}")
         self.sub_lbl.setText(subtitle)
         # Unknown mods show their raw file name in mono so it reads as a file, not a title.
-        self.sub_lbl.setStyleSheet("font-family: 'JetBrains Mono', Consolas, monospace;" if unknown else "")
+        _set_style_prop(self.sub_lbl, "mono", "true" if unknown else "false")
         self.update_toggle_style()
 
     def set_update_badge(self, version):
@@ -358,15 +372,15 @@ class ModItemWidget(QWidget):
         if self.is_disabled:
             self.toggle_btn.setText(tx("OFF", "KAPALI"))
             self.toggle_btn.setToolTip(tx("Enable Mod", "Modu Etkinleştir"))
-            if off_style:
+            if off_style and self.toggle_btn.styleSheet() != off_style:
                 self.toggle_btn.setStyleSheet(off_style)
-            self.name_lbl.setStyleSheet("color: #64748B;")
+            _set_style_prop(self.name_lbl, "state", "off")
         else:
             self.toggle_btn.setText(tx("ON", "AÇIK"))
             self.toggle_btn.setToolTip(tx("Disable Mod", "Modu Devre Dışı Bırak"))
-            if on_style:
+            if on_style and self.toggle_btn.styleSheet() != on_style:
                 self.toggle_btn.setStyleSheet(on_style)
-            self.name_lbl.setStyleSheet("color: #94A3B8;" if getattr(self, "unknown", False) else "color: #F8FAFC;")
+            _set_style_prop(self.name_lbl, "state", "unknown" if getattr(self, "unknown", False) else "on")
 
     def set_language(self, lang="tr"):
         self.lang = lang
@@ -562,7 +576,7 @@ class InstalledModsPanel(QWidget):
         m_lay.addLayout(chips_lay)
 
         self.mod_list = QListWidget()
-        self.mod_list.setStyleSheet("QListWidget { background-color: #111322; border: 1px solid rgba(139, 92, 246, 0.2); border-radius: 8px; outline: none; } QListWidget::item { border-bottom: 1px solid rgba(139, 92, 246, 0.12); padding: 0px; } QListWidget::item:selected { background-color: #1E1A34; border: 1.5px solid #8B5CF6; }")
+        self.mod_list.setStyleSheet("QListWidget { background-color: #111322; border: 1px solid rgba(139, 92, 246, 0.2); border-radius: 8px; outline: none; } QListWidget::item { border-bottom: 1px solid rgba(139, 92, 246, 0.12); padding: 0px; } QListWidget::item:selected { background-color: #1E1A34; border: 1.5px solid #8B5CF6; }" + MOD_ROW_QSS)
         m_lay.addWidget(self.mod_list, 1)
         self.sub_stack.addWidget(mods_page)
 
@@ -838,7 +852,7 @@ class InstalledModsPanel(QWidget):
 
             if hasattr(self, "world_list"): self.world_list.setStyleSheet(list_style)
             if hasattr(self, "shot_list"): self.shot_list.setStyleSheet(list_style)
-            if hasattr(self, "mod_list"): self.mod_list.setStyleSheet(f"QListWidget {{ background-color: #111322; border: 1px solid rgba({r}, {g}, {b}, 0.25); border-radius: 8px; outline: none; }} QListWidget::item {{ border-bottom: 1px solid rgba({r}, {g}, {b}, 0.12); padding: 0px; }} QListWidget::item:selected {{ background-color: #1E1A34; border: 1.5px solid {prim_light}; }}")
+            if hasattr(self, "mod_list"): self.mod_list.setStyleSheet(f"QListWidget {{ background-color: #111322; border: 1px solid rgba({r}, {g}, {b}, 0.25); border-radius: 8px; outline: none; }} QListWidget::item {{ border-bottom: 1px solid rgba({r}, {g}, {b}, 0.12); padding: 0px; }} QListWidget::item:selected {{ background-color: #1E1A34; border: 1.5px solid {prim_light}; }}" + MOD_ROW_QSS)
             for b in [
                 getattr(self, "btn_world_backup", None),
                 getattr(self, "btn_world_folder", None),
@@ -1165,7 +1179,11 @@ class InstalledModsPanel(QWidget):
         self._is_batch_loading = True
         self._names = {}
         self._interrupt_workers()  # results of older runs are dropped by gen anyway; stop their disk/network work
-        self._load_mod_batch(gen, initial=True)
+        self._load_mod_batch(gen, initial=True)  # starts the workers once the last row is built
+
+    def _start_mod_workers(self, mods, gen):
+        # Started only after the rows exist: running them alongside row building made the GUI thread
+        # wait on the GIL behind zip parsing / hashing (100-300 ms hitches on 300+ mod profiles).
         self._meta_thread = ModMetadataThread(self.current_dir, mods, gen, parent=self)
         self._meta_thread.names_ready.connect(self._on_names_ready)
         self._meta_thread.finished.connect(self._meta_thread.deleteLater)
@@ -1245,15 +1263,20 @@ class InstalledModsPanel(QWidget):
     def _load_mod_batch(self, gen, initial=False):
         if getattr(self, "_mod_load_gen", 0) != gen:
             return
-        batch_size = 15
-        end_idx = min(self._pending_idx + batch_size, len(self._pending_mods))
+        import time as _time
+        deadline = _time.perf_counter() + 0.025  # keep each UI frame short, whatever the jar count
+        min_rows = 15 if initial else 1  # first screenful appears at once
+        end_idx = len(self._pending_mods)
         query = self.mod_search_input.text().strip().lower() if hasattr(self, "mod_search_input") else ""
         
         from PySide6.QtCore import QSize, QTimer
         self.mod_list.setUpdatesEnabled(False)
         self.mod_list.blockSignals(True)
         try:
-            for i in range(self._pending_idx, end_idx):
+            for i in range(self._pending_idx, len(self._pending_mods)):
+                if i >= self._pending_idx + min_rows and _time.perf_counter() > deadline:
+                    end_idx = i
+                    break
                 mod = self._pending_mods[i]
                 path = os.path.join(self.current_dir, mod)
                 item = QListWidgetItem(self.mod_list)
@@ -1273,10 +1296,12 @@ class InstalledModsPanel(QWidget):
         total = len(self._pending_mods)
         self._last_loaded_count = total
         self._is_batch_loading = self._pending_idx < total
-        self._filter_mods()  # applies search + chip filter to the new rows and refreshes counts
-        
         if self._pending_idx < total:
-            QTimer.singleShot(16, lambda: self._load_mod_batch(gen))
+            self._update_mod_count_label(self.mod_list.count(), total)
+            QTimer.singleShot(0, lambda: self._load_mod_batch(gen))
+        else:
+            self._filter_mods()  # one pass: search + chip filter, counts (per-batch passes were O(n^2))
+            self._start_mod_workers(self._pending_mods, gen)
 
     def refresh_worlds(self):
         import datetime
