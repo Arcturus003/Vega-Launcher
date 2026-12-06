@@ -90,10 +90,19 @@ class TestTogglesAndFilters(PanelCase):
 
     def test_toggle_styles_are_outlined_not_filled(self):
         import theme_manager
-        on, off = self.panel._get_toggle_styles()
-        base = on.split("QPushButton:hover")[0]
-        self.assertIn("background-color: transparent", base)
-        self.assertNotIn(theme_manager.get_theme("electric_amethyst")["gradient_start"], base)
+        from installed_mods import mod_list_theme_qss
+        rules = [l for l in mod_list_theme_qss("electric_amethyst").splitlines()
+                 if "ModToggleBtn[state=" in l and "]:" not in l]
+        self.assertEqual(len(rules), 2)  # on + off base rules
+        for rule in rules:
+            self.assertIn("background-color: transparent", rule)
+            self.assertNotIn(theme_manager.get_theme("electric_amethyst")["gradient_start"], rule)
+
+    def test_toggle_state_property_follows_mod_state(self):
+        _, w = self.row("1277995")
+        self.assertEqual(w.toggle_btn.property("state"), "on")
+        w.toggle_mod()
+        self.assertEqual(w.toggle_btn.property("state"), "off")
 
     def test_toggle_keeps_original_text(self):
         _, w = self.row("1277995")
@@ -114,8 +123,13 @@ class TestTogglesAndFilters(PanelCase):
 
     def test_new_controls_use_minecraft_font(self):
         p = self.panel
-        for w in list(p.filter_chips.values()) + [p.update_all_btn, self.row("1277995")[1].update_badge]:
+        for w in list(p.filter_chips.values()) + [p.update_all_btn]:
             self.assertIn("Minecraft Five", w.styleSheet())
+        # row badges are styled once on the list, not per row
+        from installed_mods import MOD_ROW_QSS
+        self.assertEqual(self.row("1277995")[1].update_badge.objectName(), "ModUpdateBadge")
+        self.assertIn("Minecraft Five", MOD_ROW_QSS[MOD_ROW_QSS.index("#ModUpdateBadge"):])
+        self.assertIn("ModUpdateBadge", p.mod_list.styleSheet())
 
     def test_updates_chip_hidden_until_results(self):
         self.assertTrue(self.panel.filter_chips["updates"].isHidden())

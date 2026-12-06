@@ -33,10 +33,15 @@ def safe_open_path(target_path: str, cooldown: float = 1.0) -> bool:
 
 _FONTS_LOADED = False
 
+_ICON_CACHE: dict = {}
+
 def ui_icon(group: str, name: str) -> QIcon:
     """SVG from assets/icons/<group>/<name>.svg, resolved like the particle sprites (dev, PyInstaller, installer)."""
-    from particle_overlay import get_particles_dir
-    return QIcon(os.path.join(os.path.dirname(get_particles_dir()), "icons", group, f"{name}.svg"))
+    icon = _ICON_CACHE.get((group, name))
+    if icon is None:  # cached: mod lists build hundreds of rows with the same icon
+        from particle_overlay import get_particles_dir
+        icon = _ICON_CACHE[(group, name)] = QIcon(os.path.join(os.path.dirname(get_particles_dir()), "icons", group, f"{name}.svg"))
+    return icon
 
 
 def _ensure_minecraft_fonts():

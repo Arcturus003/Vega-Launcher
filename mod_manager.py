@@ -1406,13 +1406,23 @@ class UpdateCheckerThread(QThread):
             print(f"UpdateCheckerThread Hatası: {e}")
 
 
+_SHA1_CACHE: dict = {}
+
+
 def _sha1_file(path: str) -> str:
+    """SHA1 of a file, cached by (path, size, mtime): the update check re-runs on every profile click."""
     import hashlib
+    st = os.stat(path)
+    key = (os.path.normcase(os.path.abspath(path)), st.st_size, st.st_mtime_ns)
+    cached = _SHA1_CACHE.get(key)
+    if cached:
+        return cached
     h = hashlib.sha1()
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(65536), b""):
             h.update(chunk)
-    return h.hexdigest()
+    _SHA1_CACHE[key] = digest = h.hexdigest()
+    return digest
 
 
 def find_mod_updates(mods_dir: str, filenames: list[str], loader: str, mc_version: str, api=ModrinthAPI,
