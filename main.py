@@ -44,7 +44,7 @@ from mod_manager import (
 )
 from curseforge_api import CurseForgeAPI
 from ui_components import NavBar, ActionBar, safe_open_path
-from installed_mods import InstalledModsPanel
+from installed_mods import InstalledModsPanel, mod_list_theme_qss
 from card_widget import CardWidget, ImageLoaderThread, format_number, _ICON_CACHE
 from settings_page import SettingsPageMixin
 from launch_flow import LaunchFlowMixin
@@ -205,6 +205,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
             themed_qss += extra_css
         else:
             themed_qss += "\nQMainWindow { background-color: #08090F; }"
+        themed_qss += mod_list_theme_qss(theme_key)
 
         self.setStyleSheet(themed_qss)
 
