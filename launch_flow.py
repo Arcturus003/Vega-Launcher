@@ -154,6 +154,17 @@ class LaunchFlowMixin:
             mc_dir = self.mc_dir
             os.makedirs(mc_dir, exist_ok=True)
             version = pdata["version"]
+            # Profiles store the base game version ("1.21.1") plus a loader; launching that id as-is
+            # started vanilla Minecraft without the profile's mods.
+            loader = (pdata.get("loader") or "").lower()
+            needs_engine = False
+            if loader in ("fabric", "forge", "neoforge", "quilt") and not self.launch_pipeline.is_loader_version(version):
+                engine = self._find_installed_engine_version(version, loader)
+                if engine:
+                    version = engine
+                    pdata = {**pdata, "version": engine}
+                else:
+                    needs_engine = True
 
             from java_provisioner import DEFAULT_JAVA_PROVISIONER
             user_java = (getattr(self, "settings", {}) or {}).get("java_path", "").strip() or None
@@ -196,8 +207,8 @@ class LaunchFlowMixin:
                 launcher_version=__version__,
             )
 
-            if not self.launch_pipeline.is_engine_installed(version):
-                if self.launch_pipeline.is_loader_version(version):
+            if needs_engine or not self.launch_pipeline.is_engine_installed(version):
+                if needs_engine or self.launch_pipeline.is_loader_version(version):
                     self._is_launching = False
                     if hasattr(self, 'sound_mgr') and self.sound_mgr:
                         self.sound_mgr.play_error()

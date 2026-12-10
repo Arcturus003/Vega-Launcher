@@ -40,6 +40,65 @@ class TestLaunchFlow(unittest.TestCase):
 
 
 
+class TestLoaderProfileLaunch(unittest.TestCase):
+    """A profile saved as base version + loader must start the installed loader, not vanilla."""
+
+    def make_host(self, installed):
+        import tempfile
+        from launch_flow import LaunchFlowMixin
+
+        from PySide6.QtWidgets import QWidget
+
+        class Host(LaunchFlowMixin, QWidget):
+            pass
+
+        h = Host()
+        self.addCleanup(h.deleteLater)
+        h.mc_dir = tempfile.mkdtemp()
+        h.settings = {}
+        h.ms_login = {}
+        h.launch_pipeline = GameLaunchPipeline(mc_dir=h.mc_dir, backend=MagicMock())
+        h._find_installed_engine_version = MagicMock(return_value=installed)
+        h._do_launch = MagicMock()
+        h.install_engine_for_profile = MagicMock()
+        return h
+
+    def run_launch(self, host, pdata):
+        with patch("java_provisioner.DEFAULT_JAVA_PROVISIONER.resolve_java_runtime", return_value=(21, "javaw.exe")), \
+             patch("launch_flow.QMessageBox.critical", side_effect=AssertionError("critical dialog")), \
+             patch("launch_flow.QMessageBox.question", return_value=QMessageBoxYes()) as ask:
+            host._continue_launch("p1", pdata)
+        return ask
+
+    def test_base_version_with_loader_launches_installed_engine(self):
+        h = self.make_host("neoforge-21.1.265")
+        os.makedirs(os.path.join(h.mc_dir, "versions", "neoforge-21.1.265"))
+        self.run_launch(h, {"version": "1.21.1", "loader": "neoforge", "path": h.mc_dir, "ram": 4096})
+        h._find_installed_engine_version.assert_called_once_with("1.21.1", "neoforge")
+        args = h._do_launch.call_args[0]
+        self.assertEqual(args[1], "neoforge-21.1.265")
+        self.assertEqual(args[4]["version"], "neoforge-21.1.265")
+
+    def test_missing_engine_offers_install_instead_of_vanilla(self):
+        h = self.make_host(None)
+        ask = self.run_launch(h, {"version": "1.21.1", "loader": "neoforge", "path": h.mc_dir, "ram": 4096})
+        h._do_launch.assert_not_called()
+        ask.assert_called_once()
+        h.install_engine_for_profile.assert_called_once_with("p1", "1.21.1", "neoforge")
+
+    def test_vanilla_profile_unchanged(self):
+        h = self.make_host("should-not-be-used")
+        os.makedirs(os.path.join(h.mc_dir, "versions", "1.21.1"))
+        self.run_launch(h, {"version": "1.21.1", "loader": "vanilla", "path": h.mc_dir, "ram": 4096})
+        h._find_installed_engine_version.assert_not_called()
+        self.assertEqual(h._do_launch.call_args[0][1], "1.21.1")
+
+
+def QMessageBoxYes():
+    from PySide6.QtWidgets import QMessageBox
+    return QMessageBox.Yes
+
+
 class TestDungeonsDownload(unittest.TestCase):
     def tearDown(self):
         app.processEvents()
