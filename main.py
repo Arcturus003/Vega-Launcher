@@ -2713,6 +2713,8 @@ if __name__ == "__main__":
         window._single_instance_mutex = mutex_handle
         app.aboutToQuit.connect(lambda: cleanup_single_instance(SINGLE_INSTANCE_SERVER))
 
+    QTimer.singleShot(4000, window.prewarm_launch)
+
     # GitHub Releases uzerinden guncelleme kontrolu (arka planda, hata olursa sessiz)
     # Gelistirme ortaminda (python main.py) varsayilan olarak kapali; test icin VEGA_UPDATE_DEV=1
     try:

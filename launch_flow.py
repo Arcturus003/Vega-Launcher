@@ -31,6 +31,25 @@ class LaunchFlowMixin:
         if msg:
             self.statusBar().showMessage(tx(f"Launch error: {msg}", f"Başlatma hatası: {msg}"))
 
+    def prewarm_launch(self):
+        """Pay the first-Play costs (minecraft_launcher_lib import ~0.5 s, `java -version` ~0.7 s)
+        in the background after startup instead of freezing the window when Play is pressed.
+        Touches no widgets; results land in module/import caches."""
+        import threading
+        versions = {p.get("version") for p in (getattr(self, "profiles", {}) or {}).values() if p.get("version")}
+        mc_dir = getattr(self, "mc_dir", None)
+
+        def work():
+            try:
+                import minecraft_launcher_lib  # noqa: F401
+                from java_provisioner import DEFAULT_JAVA_PROVISIONER
+                for v in versions:
+                    DEFAULT_JAVA_PROVISIONER.resolve_java_runtime(mc_version=v, mc_dir=mc_dir)
+            except Exception:
+                pass  # best effort: Play does the same work itself
+
+        threading.Thread(target=work, name="launch-prewarm", daemon=True).start()
+
     def on_play(self):
         if getattr(self, "_is_launching", False) is True or getattr(self, "_is_game_running", False) is True:
             return
