@@ -94,6 +94,18 @@ class TestLoaderProfileLaunch(unittest.TestCase):
         self.assertEqual(h._do_launch.call_args[0][1], "1.21.1")
 
 
+    def test_prewarm_probes_java_for_each_profile_version(self):
+        import threading
+        h = self.make_host(None)
+        h.profiles = {"a": {"version": "1.21.1"}, "b": {"version": "1.20.1"}, "c": {"version": "1.21.1"}}
+        with patch("java_provisioner.DEFAULT_JAVA_PROVISIONER.resolve_java_runtime", return_value=(21, None)) as rj:
+            h.prewarm_launch()
+            for t in threading.enumerate():
+                if t.name == "launch-prewarm":
+                    t.join(30)
+        self.assertEqual(sorted(c.kwargs["mc_version"] for c in rj.call_args_list), ["1.20.1", "1.21.1"])
+
+
 def QMessageBoxYes():
     from PySide6.QtWidgets import QMessageBox
     return QMessageBox.Yes
