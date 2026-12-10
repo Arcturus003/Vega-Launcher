@@ -24,6 +24,25 @@ class DefaultLaunchBackendAdapter:
         return minecraft_launcher_lib.command.get_minecraft_command(version, mc_dir, options)
 
 
+def recommended_ram_mb(game_directory: str, total_mb: Optional[int] = None) -> int:
+    """Heap floor for big mod packs: 300+ mods at 4 GB spend most of loading in GC.
+    Leaves the OS 4 GB; 0 means no floor."""
+    try:
+        mods = sum(1 for f in os.listdir(os.path.join(game_directory, "mods")) if f.lower().endswith(".jar"))
+    except OSError:
+        return 0
+    want = 8192 if mods >= 250 else 6144 if mods >= 100 else 0
+    if not want:
+        return 0
+    if total_mb is None:
+        try:
+            import psutil
+            total_mb = psutil.virtual_memory().total // (1024 * 1024)
+        except Exception:
+            return 0
+    return min(want, max(0, total_mb - 4096))
+
+
 class GameLaunchPipeline:
     """
     Deep module encapsulating JVM arguments generation, options dictionary construction,
@@ -38,7 +57,8 @@ class GameLaunchPipeline:
     def build_jvm_arguments(self, ram_mb: int = 4096, extra_args: str = "") -> list[str]:
         """Build JVM flags including min/max heap allocations and custom arguments."""
         effective_ram = max(512, int(ram_mb or 4096))
-        args = [f"-Xmx{effective_ram}m", "-Xms512m"]
+        # Xms = Xmx: growing the heap step by step during mod loading costs extra full GCs.
+        args = [f"-Xmx{effective_ram}m", f"-Xms{effective_ram}m"]
         if extra_args:
             args.extend(extra_args.strip().split())
         return args
@@ -57,6 +77,7 @@ class GameLaunchPipeline:
         if not launcher_version:
             from version_info import __version__
             launcher_version = __version__
+        ram_mb = max(int(ram_mb or 4096), recommended_ram_mb(game_directory))
         options: dict[str, Any] = {
             "username": auth_session.get("name") or auth_session.get("username", "Player"),
             "uuid": auth_session.get("id") or auth_session.get("uuid", ""),

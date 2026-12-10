@@ -388,8 +388,10 @@ class LaunchFlowMixin:
             if hasattr(self, 'action_bar'):
                 self.action_bar.play_btn.setEnabled(False)
                 self.action_bar.play_btn.setText(tx("Starting...", "Başlatılıyor..."))
+            # RAM can be above the profile setting (recommended_ram_mb floor), so say what is used.
+            xmx = next((a[4:] for a in options.get("jvmArguments", []) if a.startswith("-Xmx")), "")
             self.statusBar().showMessage(
-                tx(f"Starting Minecraft {version}...", f"Minecraft {version} başlatılıyor...")
+                tx(f"Starting Minecraft {version}... (RAM {xmx})", f"Minecraft {version} başlatılıyor... (RAM {xmx})")
             )
 
             creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)

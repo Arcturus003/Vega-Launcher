@@ -96,9 +96,23 @@ class TestGameLaunchPipeline(unittest.TestCase):
     def test_build_jvm_arguments(self):
         args = self.pipeline.build_jvm_arguments(ram_mb=8192, extra_args="-XX:+UseG1GC -Dtest=true")
         self.assertIn("-Xmx8192m", args)
-        self.assertIn("-Xms512m", args)
+        self.assertIn("-Xms8192m", args)
         self.assertIn("-XX:+UseG1GC", args)
         self.assertIn("-Dtest=true", args)
+
+    def test_big_mod_pack_gets_ram_floor_small_one_keeps_setting(self):
+        import tempfile
+        from launch_pipeline import recommended_ram_mb
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "mods"))
+            for i in range(300):
+                open(os.path.join(d, "mods", f"m{i}.jar"), "w").close()
+            self.assertEqual(recommended_ram_mb(d, total_mb=24 * 1024), 8192)
+            self.assertEqual(recommended_ram_mb(d, total_mb=8 * 1024), 4096)  # leaves the OS 4 GB
+            with patch("launch_pipeline.recommended_ram_mb", return_value=8192):
+                self.assertIn("-Xmx8192m", self.pipeline.build_launch_options({}, d, ram_mb=4096)["jvmArguments"])
+                self.assertIn("-Xmx12288m", self.pipeline.build_launch_options({}, d, ram_mb=12288)["jvmArguments"])
+        self.assertEqual(recommended_ram_mb("C:/does/not/exist"), 0)
 
     def test_build_launch_options(self):
         auth = {"name": "Alex", "id": "uuid-123", "access_token": "token-xyz"}
