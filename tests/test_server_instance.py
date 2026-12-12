@@ -111,6 +111,8 @@ class TestServerInstance(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(s_mods, "fabric-api-0.92.0.jar")))
         self.assertFalse(os.path.exists(os.path.join(s_mods, "sodium-fabric-0.5.8.jar")))
         self.assertFalse(os.path.exists(os.path.join(s_mods, "iris-1.7.0.jar")))
+        for name in ("colorwheel-forge-1.1.1%2Bmc1.20.1.jar", "colorwheel_patcher-forge-1.0.3%2Bmc1.20.1.jar"):
+            self.assertTrue(self.inst.is_client_only_mod(name), name)
         self.assertTrue(os.path.exists(os.path.join(self.server_dir, "config", "my_mod.toml")))
 
         # Put a blacklisted mod and a playit mod in server mods, plus a new mod in client mods
