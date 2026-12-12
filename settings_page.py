@@ -210,7 +210,7 @@ class SettingsPageMixin:
 
                 border: 1px solid #C084FC;
 
-                image: url('{chk_icon}');
+                image: url("{chk_icon}");
 
             }}
 
@@ -373,10 +373,10 @@ class SettingsPageMixin:
             lbl_title.setStyleSheet("font-size: 11px; color: #E2E8F0; background: transparent;")
             lbl_title.setTextFormat(Qt.RichText)
 
-            lbl_status = QLabel("Kontrol ediliyor...")
+            lbl_status = QLabel(tx("Checking...", "Kontrol ediliyor..."))
             lbl_status.setStyleSheet("font-size: 11px; color: #94A3B8; background: transparent;")
 
-            btn_dl = QPushButton("İndir")
+            btn_dl = QPushButton(tx("Download", "İndir"))
             btn_dl.setCursor(Qt.PointingHandCursor)
             btn_dl.setStyleSheet("""
 
@@ -652,7 +652,11 @@ class SettingsPageMixin:
 
     def _install_temurin_manual(self, major: int):
         from java_provisioner import JavaDownloadThread
-        self.java_manual_thread = JavaDownloadThread(
+        prev = getattr(self, "java_manual_thread", None)
+        if prev is not None and prev.isRunning():  # a cancelled download may still be unwinding
+            self.statusBar().showMessage(tx("Another Java download is still finishing.", "Önceki Java indirmesi hâlâ bitiyor."), 3000)
+            return
+        thread = self.java_manual_thread = JavaDownloadThread(
             target_major=major,
             mc_dir=self.mc_dir,
             lang=i18n.current(),
@@ -684,7 +688,7 @@ class SettingsPageMixin:
 
         def _on_manual_done(success: bool, path_or_err: str):
             # read before close(): QProgressDialog.closeEvent emits canceled -> thread.cancel()
-            cancelled = getattr(self.java_manual_thread, "_is_cancelled", False)
+            cancelled = getattr(thread, "_is_cancelled", False)
             progress_dlg.close()
             self._refresh_temurin_ui()
             if cancelled:
@@ -829,11 +833,18 @@ class SettingsPageMixin:
 
     def _apply_ram_to_all_profiles(self):
         ram_val = self.spin_default_ram.value()
+        pid, _ = self.get_selected_profile()
         for pdata in self.profiles.values():
             pdata["ram"] = ram_val
         self.save_config()
-        self.refresh_profile_list()
+        right_vis = self.right_stack.isVisible()
+        self.refresh_profile_list()  # clears the selection
+        item = self._get_profile_item(pid) if pid else None
+        if item:
+            self.profile_list.setCurrentItem(item)
         self.on_profile_selected(force=True)
+        if self.stack.currentIndex() != 0:  # on_profile_selected shows the profile panel; keep Settings as it was
+            self.right_stack.setVisible(right_vis)
         QMessageBox.information(
             self,
             tx("Info", "Bilgi"),
@@ -846,7 +857,7 @@ class SettingsPageMixin:
             self,
             tx("Select Java (javaw.exe / java.exe)", "Java Seç (javaw.exe / java.exe)"),
             "",
-            "Executable (*.exe);;All Files (*)"
+            tx("Java (java.exe javaw.exe)", "Java (java.exe javaw.exe)")
         )
         if file_path:
             self.line_java_path.setText(file_path)
@@ -874,7 +885,7 @@ class SettingsPageMixin:
             self,
             tx("Select Background Image", "Arka Plan Görseli Seç"),
             "",
-            "Images (*.png *.jpg *.jpeg *.webp *.bmp)"
+            tx("Images (*.png *.jpg *.jpeg *.webp *.bmp)", "Görseller (*.png *.jpg *.jpeg *.webp *.bmp)")
         )
         if file_path:
             self.settings["custom_bg"] = file_path

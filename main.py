@@ -199,7 +199,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
 
         if bg_path and os.path.exists(bg_path):
             bg_path_fwd = bg_path.replace("\\", "/")
-            extra_css = f"\nQMainWindow {{ background-image: url('{bg_path_fwd}'); background-position: center; }}"
+            extra_css = f"\nQMainWindow {{ background-image: url(\"{bg_path_fwd}\"); background-position: center; }}"
             themed_qss += extra_css
         else:
             themed_qss += "\nQMainWindow { background-color: #08090F; }"
@@ -2408,6 +2408,9 @@ oLink.Save
             if b:
                 threads_to_stop.extend(getattr(b, '_search_threads', []))
 
+        updater = getattr(self, '_app_updater', None)
+        if updater:
+            threads_to_stop.extend(getattr(updater, '_threads', []))
         for attr in ['update_checker', 'tracker_thread', 'vanilla_thread', 'dl_thread']:
             th = getattr(self, attr, None)
             if th and th not in threads_to_stop:
