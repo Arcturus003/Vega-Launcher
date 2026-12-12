@@ -9,7 +9,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtGui import QKeyEvent  # noqa: E402
-from PySide6.QtCore import QEvent, QThread  # noqa: E402
+from PySide6.QtCore import QEvent, QThread, Signal  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 import i18n  # noqa: E402
@@ -285,6 +285,9 @@ class PlaytimeTests(unittest.TestCase):
 
 
 class _Blocking(QThread):
+    progress = Signal(int, int, str)
+    finished_import = Signal(bool, object, str)
+
     def __init__(self, release, parent=None):
         super().__init__(parent)
         self.release = release
@@ -309,7 +312,8 @@ class ProfileDialogTests(unittest.TestCase):
         d._import_worker = worker
         d._cleanup_workers()
         self.assertIsNone(worker.parent())
-        self.assertIn(worker, profile_dialogs._PARKED_THREADS)
+        import ui_components
+        self.assertIn(worker, ui_components._PARKED_THREADS)
         worker.cancel.assert_called_once()
         d.deleteLater()
         QApplication.sendPostedEvents(None, QEvent.DeferredDelete)  # the old code aborted here

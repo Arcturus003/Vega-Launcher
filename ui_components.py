@@ -8,6 +8,27 @@ from i18n import tx
 
 _LAST_OPEN_TIMES: dict[str, float] = {}
 
+# Workers whose dialog went away while they still ran. Qt aborts the app if a running QThread is
+# destroyed, and quit()/wait() cannot stop a run() blocked on HTTP or file I/O, so such a worker
+# loses its parent and stays referenced here until it ends.
+_PARKED_THREADS = []
+
+
+def park_thread(thread, *signals):
+    """Disconnect `signals` from `thread` and keep it alive until it finishes on its own."""
+    import warnings
+    for sig in signals:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)  # "nothing to disconnect" is fine
+            try:
+                sig.disconnect()
+            except (RuntimeError, TypeError):
+                pass
+    if thread.isRunning():
+        _PARKED_THREADS[:] = [t for t in _PARKED_THREADS if not t.isFinished()]
+        thread.setParent(None)
+        _PARKED_THREADS.append(thread)
+
 
 def safe_open_path(target_path: str, cooldown: float = 1.0) -> bool:
     if not target_path:
