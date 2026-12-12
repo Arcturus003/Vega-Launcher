@@ -40,6 +40,77 @@ class TestLaunchFlow(unittest.TestCase):
 
 
 
+class TestLoaderProfileLaunch(unittest.TestCase):
+    """A profile saved as base version + loader must start the installed loader, not vanilla."""
+
+    def make_host(self, installed):
+        import tempfile
+        from launch_flow import LaunchFlowMixin
+
+        from PySide6.QtWidgets import QWidget
+
+        class Host(LaunchFlowMixin, QWidget):
+            pass
+
+        h = Host()
+        self.addCleanup(h.deleteLater)
+        h.mc_dir = tempfile.mkdtemp()
+        h.settings = {}
+        h.ms_login = {}
+        h.launch_pipeline = GameLaunchPipeline(mc_dir=h.mc_dir, backend=MagicMock())
+        h._find_installed_engine_version = MagicMock(return_value=installed)
+        h._do_launch = MagicMock()
+        h.install_engine_for_profile = MagicMock()
+        return h
+
+    def run_launch(self, host, pdata):
+        with patch("java_provisioner.DEFAULT_JAVA_PROVISIONER.resolve_java_runtime", return_value=(21, "javaw.exe")), \
+             patch("launch_flow.QMessageBox.critical", side_effect=AssertionError("critical dialog")), \
+             patch("launch_flow.QMessageBox.question", return_value=QMessageBoxYes()) as ask:
+            host._continue_launch("p1", pdata)
+        return ask
+
+    def test_base_version_with_loader_launches_installed_engine(self):
+        h = self.make_host("neoforge-21.1.265")
+        os.makedirs(os.path.join(h.mc_dir, "versions", "neoforge-21.1.265"))
+        self.run_launch(h, {"version": "1.21.1", "loader": "neoforge", "path": h.mc_dir, "ram": 4096})
+        h._find_installed_engine_version.assert_called_once_with("1.21.1", "neoforge")
+        args = h._do_launch.call_args[0]
+        self.assertEqual(args[1], "neoforge-21.1.265")
+        self.assertEqual(args[4]["version"], "neoforge-21.1.265")
+
+    def test_missing_engine_offers_install_instead_of_vanilla(self):
+        h = self.make_host(None)
+        ask = self.run_launch(h, {"version": "1.21.1", "loader": "neoforge", "path": h.mc_dir, "ram": 4096})
+        h._do_launch.assert_not_called()
+        ask.assert_called_once()
+        h.install_engine_for_profile.assert_called_once_with("p1", "1.21.1", "neoforge")
+
+    def test_vanilla_profile_unchanged(self):
+        h = self.make_host("should-not-be-used")
+        os.makedirs(os.path.join(h.mc_dir, "versions", "1.21.1"))
+        self.run_launch(h, {"version": "1.21.1", "loader": "vanilla", "path": h.mc_dir, "ram": 4096})
+        h._find_installed_engine_version.assert_not_called()
+        self.assertEqual(h._do_launch.call_args[0][1], "1.21.1")
+
+
+    def test_prewarm_probes_java_for_each_profile_version(self):
+        import threading
+        h = self.make_host(None)
+        h.profiles = {"a": {"version": "1.21.1"}, "b": {"version": "1.20.1"}, "c": {"version": "1.21.1"}}
+        with patch("java_provisioner.DEFAULT_JAVA_PROVISIONER.resolve_java_runtime", return_value=(21, None)) as rj:
+            h.prewarm_launch()
+            for t in threading.enumerate():
+                if t.name == "launch-prewarm":
+                    t.join(30)
+        self.assertEqual(sorted(c.kwargs["mc_version"] for c in rj.call_args_list), ["1.20.1", "1.21.1"])
+
+
+def QMessageBoxYes():
+    from PySide6.QtWidgets import QMessageBox
+    return QMessageBox.Yes
+
+
 class TestDungeonsDownload(unittest.TestCase):
     def tearDown(self):
         app.processEvents()
@@ -96,9 +167,23 @@ class TestGameLaunchPipeline(unittest.TestCase):
     def test_build_jvm_arguments(self):
         args = self.pipeline.build_jvm_arguments(ram_mb=8192, extra_args="-XX:+UseG1GC -Dtest=true")
         self.assertIn("-Xmx8192m", args)
-        self.assertIn("-Xms512m", args)
+        self.assertIn("-Xms8192m", args)
         self.assertIn("-XX:+UseG1GC", args)
         self.assertIn("-Dtest=true", args)
+
+    def test_big_mod_pack_gets_ram_floor_small_one_keeps_setting(self):
+        import tempfile
+        from launch_pipeline import recommended_ram_mb
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "mods"))
+            for i in range(300):
+                open(os.path.join(d, "mods", f"m{i}.jar"), "w").close()
+            self.assertEqual(recommended_ram_mb(d, total_mb=24 * 1024), 8192)
+            self.assertEqual(recommended_ram_mb(d, total_mb=8 * 1024), 4096)  # leaves the OS 4 GB
+            with patch("launch_pipeline.recommended_ram_mb", return_value=8192):
+                self.assertIn("-Xmx8192m", self.pipeline.build_launch_options({}, d, ram_mb=4096)["jvmArguments"])
+                self.assertIn("-Xmx12288m", self.pipeline.build_launch_options({}, d, ram_mb=12288)["jvmArguments"])
+        self.assertEqual(recommended_ram_mb("C:/does/not/exist"), 0)
 
     def test_build_launch_options(self):
         auth = {"name": "Alex", "id": "uuid-123", "access_token": "token-xyz"}
