@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import json
 import os
-import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from net import requests
 from PySide6.QtCore import QThread, Signal
 from i18n import tx
+import mc_versions
 
 # Default Prism Meta URL for Minecraft package index
 MINECRAFT_INDEX_URL = "https://meta.prismlauncher.org/v1/net.minecraft/index.json"
@@ -143,40 +143,18 @@ class PrismMetaProvider:
         Determines which mod loaders are compatible with the specified Minecraft version.
         Returns a list of (display_label, loader_key) tuples.
         """
-        loaders: List[Tuple[str, str]] = []
-
-        # Parse version
+        vanilla = (tx("Vanilla (Pure Minecraft)", "Vanilla (Saf Minecraft)", lang), "vanilla")
         clean_v = (mc_version or "").strip().lower()
-
         # Nostalgic Alpha / Beta
         if clean_v.startswith(("a", "b")) and any(c.isdigit() for c in clean_v):
-            return [(tx("Vanilla (Pure Minecraft)", "Vanilla (Saf Minecraft)", lang), "vanilla")]
-
-        match = re.search(r"^(\d+)\.(\d+)(?:\.(\d+))?", clean_v)
-        major = int(match.group(1)) if match else 1
-        minor = int(match.group(2)) if match else 20
-        patch = int(match.group(3)) if (match and match.group(3)) else 0
-
-        # Fabric (Minecraft 1.14+)
-        if (major == 1 and minor >= 14) or major > 1:
-            loaders.append((tx("Fabric (Recommended)", "Fabric (Önerilen)", lang), "fabric"))
-
-        # NeoForge (Minecraft 1.20+)
-        if (major == 1 and minor >= 20) or major > 1:
-            loaders.append(("NeoForge (1.20.2+)", "neoforge"))
-
-        # Forge (Minecraft 1.1+)
-        if major == 1:
-            loaders.append(("Forge", "forge"))
-
-        # Quilt (Minecraft 1.14+)
-        if (major == 1 and minor >= 14) or major > 1:
-            loaders.append(("Quilt", "quilt"))
-
-        # Vanilla is always available
-        loaders.append((tx("Vanilla (Pure Minecraft)", "Vanilla (Saf Minecraft)", lang), "vanilla"))
-
-        return loaders
+            return [vanilla]
+        candidates = [
+            (tx("Fabric (Recommended)", "Fabric (Önerilen)", lang), "fabric"),
+            ("NeoForge", "neoforge"),
+            ("Forge", "forge"),
+            ("Quilt", "quilt"),
+        ]
+        return [c for c in candidates if mc_versions.is_loader_supported_for_version(c[1], mc_version)] + [vanilla]
 
 
 class MetaFetchWorker(QThread):

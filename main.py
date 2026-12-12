@@ -63,7 +63,6 @@ from profile_dialogs import (
     AddProfileDialog,
     ProfileWidget,
     VegaInstallModal,
-    EndermanInstallModal,
     CustomProgressOverlay,
     load_custom_fonts,
 )

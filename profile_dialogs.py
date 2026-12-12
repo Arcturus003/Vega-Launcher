@@ -17,6 +17,16 @@ from i18n import tx, is_en
 from prism_meta_provider import DEFAULT_META_PROVIDER, MetaFetchWorker
 from prism_instance_importer import PrismInstanceImporter, InstanceImportWorkerThread, PrismInstanceInfo
 
+# Workers whose dialog closed while they still ran. Qt aborts the app if a running QThread is
+# destroyed, so they lose their parent and stay referenced here until they end.
+_PARKED_THREADS = []
+
+
+def _park_thread(thread):
+    _PARKED_THREADS[:] = [t for t in _PARKED_THREADS if not t.isFinished()]
+    thread.setParent(None)
+    _PARKED_THREADS.append(thread)
+
 class TokenValidationThread(QThread):
     validation_finished = Signal(dict)
 
@@ -838,6 +848,8 @@ class AddProfileDialog(QDialog):
         self.btn_do_import.setEnabled(valid)
 
     def _start_instance_import(self):
+        if self._import_worker and self._import_worker.isRunning():
+            return  # a double-click would start a second copy of the same instance
         item = self.instance_list.currentItem()
         if not item:
             return
@@ -899,25 +911,24 @@ class AddProfileDialog(QDialog):
         self.load_versions()
 
     def _cleanup_workers(self):
-        if self._meta_worker and self._meta_worker.isRunning():
+        """Detach both workers from this dialog. Neither runs an event loop, so quit() did nothing and
+        wait(500) could return while an HTTP fetch or file copy was still going."""
+        meta, imp = self._meta_worker, self._import_worker
+        self._meta_worker = self._import_worker = None
+        if meta and meta.isRunning():
             try:
-                self._meta_worker.versions_ready.disconnect()
+                meta.versions_ready.disconnect()
             except Exception:
                 pass
-            self._meta_worker.quit()
-            self._meta_worker.wait(500)
-            self._meta_worker = None
-
-        if self._import_worker and self._import_worker.isRunning():
+            _park_thread(meta)
+        if imp and imp.isRunning():
             try:
-                self._import_worker.progress.disconnect()
-                self._import_worker.finished_import.disconnect()
+                imp.progress.disconnect()
+                imp.finished_import.disconnect()
             except Exception:
                 pass
-            self._import_worker.cancel()
-            self._import_worker.quit()
-            self._import_worker.wait(500)
-            self._import_worker = None
+            imp.cancel()  # the importer removes its half-copied folder
+            _park_thread(imp)
 
     def _on_save_clicked(self):
         self._cleanup_workers()
@@ -1302,6 +1313,12 @@ class VegaInstallModal(QDialog):
             geom = parent.geometry()
             self.move(geom.center() - self.rect().center())
 
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Escape:
+            self.on_cancel()  # Esc closed the modal and left the download running
+            return
+        super().keyPressEvent(event)
+
     def on_cancel(self):
         if not self._is_cancelled:
             self._is_cancelled = True
@@ -1332,8 +1349,6 @@ class VegaInstallModal(QDialog):
             pct = int((current / total) * 100) if total > 0 else 0
             self.counter_lbl.setText(tx(f"{current} / {total} Mods ({pct}%)", f"{current} / {total} Mod (%{pct})"))
 
-
-EndermanInstallModal = VegaInstallModal
 
 
 class CustomProgressOverlay(QDialog):
