@@ -31,6 +31,25 @@ class LaunchFlowMixin:
         if msg:
             self.statusBar().showMessage(tx(f"Launch error: {msg}", f"Başlatma hatası: {msg}"))
 
+    def prewarm_launch(self):
+        """Pay the first-Play costs (minecraft_launcher_lib import ~0.5 s, `java -version` ~0.7 s)
+        in the background after startup instead of freezing the window when Play is pressed.
+        Touches no widgets; results land in module/import caches."""
+        import threading
+        versions = {p.get("version") for p in (getattr(self, "profiles", {}) or {}).values() if p.get("version")}
+        mc_dir = getattr(self, "mc_dir", None)
+
+        def work():
+            try:
+                import minecraft_launcher_lib  # noqa: F401
+                from java_provisioner import DEFAULT_JAVA_PROVISIONER
+                for v in versions:
+                    DEFAULT_JAVA_PROVISIONER.resolve_java_runtime(mc_version=v, mc_dir=mc_dir)
+            except Exception:
+                pass  # best effort: Play does the same work itself
+
+        threading.Thread(target=work, name="launch-prewarm", daemon=True).start()
+
     def on_play(self):
         if getattr(self, "_is_launching", False) is True or getattr(self, "_is_game_running", False) is True:
             return
@@ -154,6 +173,17 @@ class LaunchFlowMixin:
             mc_dir = self.mc_dir
             os.makedirs(mc_dir, exist_ok=True)
             version = pdata["version"]
+            # Profiles store the base game version ("1.21.1") plus a loader; launching that id as-is
+            # started vanilla Minecraft without the profile's mods.
+            loader = (pdata.get("loader") or "").lower()
+            needs_engine = False
+            if loader in ("fabric", "forge", "neoforge", "quilt") and not self.launch_pipeline.is_loader_version(version):
+                engine = self._find_installed_engine_version(version, loader)
+                if engine:
+                    version = engine
+                    pdata = {**pdata, "version": engine}
+                else:
+                    needs_engine = True
 
             from java_provisioner import DEFAULT_JAVA_PROVISIONER
             user_java = (getattr(self, "settings", {}) or {}).get("java_path", "").strip() or None
@@ -196,8 +226,8 @@ class LaunchFlowMixin:
                 launcher_version=__version__,
             )
 
-            if not self.launch_pipeline.is_engine_installed(version):
-                if self.launch_pipeline.is_loader_version(version):
+            if needs_engine or not self.launch_pipeline.is_engine_installed(version):
+                if needs_engine or self.launch_pipeline.is_loader_version(version):
                     self._is_launching = False
                     if hasattr(self, 'sound_mgr') and self.sound_mgr:
                         self.sound_mgr.play_error()
@@ -388,8 +418,10 @@ class LaunchFlowMixin:
             if hasattr(self, 'action_bar'):
                 self.action_bar.play_btn.setEnabled(False)
                 self.action_bar.play_btn.setText(tx("Starting...", "Başlatılıyor..."))
+            # RAM can be above the profile setting (recommended_ram_mb floor), so say what is used.
+            xmx = next((a[4:] for a in options.get("jvmArguments", []) if a.startswith("-Xmx")), "")
             self.statusBar().showMessage(
-                tx(f"Starting Minecraft {version}...", f"Minecraft {version} başlatılıyor...")
+                tx(f"Starting Minecraft {version}... (RAM {xmx})", f"Minecraft {version} başlatılıyor... (RAM {xmx})")
             )
 
             creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
