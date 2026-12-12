@@ -4,9 +4,11 @@ import base64
 from datetime import datetime, timezone
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -28,6 +30,19 @@ def sort_profiles_by_recent(profiles: dict[str, dict]) -> list[str]:
     )
     seen = set(played)
     return played + [pid for pid in profiles if pid not in seen]
+
+
+_RESERVED_NAMES = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+
+
+def safe_folder_name(name: Any, fallback: str = "Profile") -> str:
+    """One Windows-safe folder name: no separators or wildcards, no trailing dots/spaces, no device names."""
+    clean = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(name or "")).strip(". ")
+    if not clean:
+        return fallback
+    if clean.split(".")[0].upper() in _RESERVED_NAMES:
+        return clean + "_"
+    return clean
 
 
 DEFAULT_SETTINGS: dict[str, Any] = {
@@ -101,23 +116,24 @@ class ProfileAndConfigStore:
             settings_to_write = dict(DEFAULT_SETTINGS)
             if isinstance(initial_settings, dict):
                 settings_to_write.update(initial_settings)
-            with open(self.config_file, "w", encoding="utf-8") as f:
-                json.dump(
-                    {"profiles": {}, "ms_login": {}, "settings": settings_to_write},
-                    f,
-                    indent=4,
-                )
+            self._atomic_write_json(
+                self.config_file, {"profiles": {}, "ms_login": {}, "settings": settings_to_write}
+            )
 
-    def read_raw_config(self) -> dict[str, Any]:
+    def read_raw_config(self, strict: bool = False) -> dict[str, Any]:
+        """The config as stored. An unreadable file reads as empty, or raises with `strict`
+        (for callers that write it back, so a transient error cannot wipe every profile and login)."""
         if not os.path.exists(self.config_file):
             return {"profiles": {}, "ms_login": {}, "settings": dict(DEFAULT_SETTINGS)}
         try:
             with open(self.config_file, "r", encoding="utf-8-sig") as f:
                 data = json.load(f)
             if not isinstance(data, dict):
-                return {"profiles": {}, "ms_login": {}, "settings": dict(DEFAULT_SETTINGS)}
+                raise ValueError(f"{self.config_file} is not a JSON object")
             return data
         except Exception:
+            if strict:
+                raise
             return {"profiles": {}, "ms_login": {}, "settings": dict(DEFAULT_SETTINGS)}
 
     def load(self) -> tuple[dict[str, dict], dict[str, Any], dict[str, Any]]:
@@ -169,7 +185,8 @@ class ProfileAndConfigStore:
                         if isinstance(pdata, dict):
                             folder_name = pdata.get("name") or pid
                             if pdata.get("path"):
-                                folder_name = os.path.basename(pdata["path"])
+                                # normpath: a trailing separator would give "" and point the profile at profiles_dir
+                                folder_name = os.path.basename(os.path.normpath(pdata["path"])) or folder_name
                             norm_path = os.path.join(self.profiles_dir, folder_name)
                             if pdata.get("path") != norm_path:
                                 pdata["path"] = norm_path
@@ -299,6 +316,7 @@ class ProfileAndConfigStore:
         existing_profiles: Optional[dict[str, dict]] = None,
     ) -> tuple[str, str]:
         profiles_map = existing_profiles if isinstance(existing_profiles, dict) else {}
+        base_name = safe_folder_name(base_name)
         pack_name = base_name
         profile_path = os.path.join(self.profiles_dir, pack_name)
         counter = 1
@@ -313,8 +331,8 @@ class ProfileAndConfigStore:
     def is_safe_profile_path(self, profile_path: str | Path) -> bool:
         if not profile_path:
             return False
-        real_target = os.path.realpath(str(profile_path))
-        real_base = os.path.realpath(self.profiles_dir) + os.sep
+        real_target = os.path.normcase(os.path.realpath(str(profile_path)))
+        real_base = os.path.normcase(os.path.realpath(self.profiles_dir)) + os.sep
         return real_target.startswith(real_base)
 
     def delete_profile_directory(self, profile_path: str | Path) -> tuple[bool, str]:
@@ -358,7 +376,7 @@ class ProfileAndConfigStore:
         return DEFAULT_SETTINGS.get(key, default) if default is None else default
 
     def update_setting(self, key: str, value: Any) -> None:
-        data = self.read_raw_config()
+        data = self.read_raw_config(strict=True)
         if not isinstance(data.get("settings"), dict):
             data["settings"] = {}
         data["settings"][key] = value
@@ -366,11 +384,15 @@ class ProfileAndConfigStore:
 
     @staticmethod
     def _atomic_write_json(file_path: str, data: dict[str, Any], max_retries: int = 5) -> None:
-        os.makedirs(os.path.dirname(os.path.abspath(file_path)), exist_ok=True)
-        tmp_file = f"{file_path}.tmp"
+        folder = os.path.dirname(os.path.abspath(file_path))
+        os.makedirs(folder, exist_ok=True)
+        # Unique temp name: two saves at once must not delete each other's file.
+        fd, tmp_file = tempfile.mkstemp(dir=folder, prefix=os.path.basename(file_path) + ".", suffix=".tmp")
         try:
-            with open(tmp_file, "w", encoding="utf-8") as f:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=4)
+                f.flush()
+                os.fsync(f.fileno())  # a crash after the rename must not leave an empty config
             for attempt in range(max_retries):
                 try:
                     os.replace(tmp_file, file_path)
@@ -584,7 +606,7 @@ class ProfileAndConfigStore:
             return 0
         cur = int(profiles[profile_id].get("playtime", 0) or 0)
         new_total = cur + int(seconds)
-        self.update_profile(
+        ok = self.update_profile(
             profiles,
             profile_id,
             {"playtime": new_total, "last_played": int(time.time())},
@@ -592,7 +614,7 @@ class ProfileAndConfigStore:
             settings=settings,
             sync_standard=sync_standard,
         )
-        return new_total
+        return new_total if ok else 0
 
     def delete_profile(
         self,
@@ -622,231 +644,32 @@ class ProfileAndConfigStore:
         return True
 
 
-class _SignalStub:
-    """Lightweight pure-Python signal compatible with `.connect()`, `.disconnect()`, and `.emit()`."""
-
-    def __init__(self) -> None:
-        self._callbacks: list[Callable[..., Any]] = []
-
-    def connect(self, callback: Callable[..., Any]) -> None:
-        if callable(callback) and callback not in self._callbacks:
-            self._callbacks.append(callback)
-
-    def disconnect(self, callback: Optional[Callable[..., Any]] = None) -> None:
-        if callback is None:
-            self._callbacks.clear()
-        elif callback in self._callbacks:
-            self._callbacks.remove(callback)
-
-    def emit(self, *args: Any, **kwargs: Any) -> None:
-        for cb in list(self._callbacks):
-            cb(*args, **kwargs)
-
-
 class ProfileSessionManager:
-    """
-    Pure-Python compatibility facade over `ProfileAndConfigStore` for callers that
-    hold an in-memory `profiles` dictionary and active profile selection.
-    """
+    """The window's in-memory `profiles` dict bound to the store: each change is validated and saved.
+    ms_login and settings are required so a save can never write them back empty."""
 
-    def __init__(
-        self,
-        store: Optional[ProfileAndConfigStore] = None,
-        profiles: Optional[dict[str, dict]] = None,
-        parent: Any = None,
-    ):
+    def __init__(self, store: ProfileAndConfigStore, profiles: Optional[dict[str, dict]] = None, parent: Any = None):
         self.store = store
         self.profiles: dict[str, dict] = profiles if profiles is not None else {}
-        self.active_profile_id: Optional[str] = None
-        self.profile_selected = _SignalStub()
-        self.profile_updated = _SignalStub()
 
     def set_profiles(self, profiles: dict[str, dict]) -> None:
         self.profiles = profiles
 
-    def select_profile(self, profile_id: Optional[str]) -> tuple[Optional[str], Optional[dict]]:
-        if not profile_id or profile_id not in self.profiles:
-            self.active_profile_id = None
-            self.profile_selected.emit("", {})
-            return None, None
-        self.active_profile_id = profile_id
-        pdata = self.profiles[profile_id]
-        self.profile_selected.emit(profile_id, pdata)
-        return profile_id, pdata
+    def save(self, ms_login: dict, settings: dict, sync_standard: bool = False) -> None:
+        self.store.save(self.profiles, ms_login, settings, sync_standard=sync_standard)
 
-    def get_active_profile(self) -> tuple[Optional[str], Optional[dict]]:
-        if not self.active_profile_id or self.active_profile_id not in self.profiles:
-            return None, None
-        return self.active_profile_id, self.profiles[self.active_profile_id]
+    def create_profile(self, profile_id: str, profile_data: dict, ms_login: dict, settings: dict) -> bool:
+        return self.store.create_profile(self.profiles, profile_id, profile_data, ms_login, settings)
 
-    def validate_profile_invariants(self, pdata: dict) -> tuple[bool, str]:
-        return ProfileAndConfigStore.validate_profile_invariants(pdata)
+    def update_profile(self, profile_id: str, updates: dict, ms_login: dict, settings: dict) -> bool:
+        return self.store.update_profile(self.profiles, profile_id, updates, ms_login, settings)
 
-    def update_profile(
-        self,
-        profile_id: str,
-        updates: dict,
-        ms_login: Optional[dict] = None,
-        settings: Optional[dict] = None,
-        sync_standard: bool = False,
-    ) -> bool:
-        if self.store is not None:
-            ok = self.store.update_profile(
-                self.profiles,
-                profile_id,
-                updates,
-                ms_login=ms_login,
-                settings=settings,
-                sync_standard=sync_standard,
-            )
-        else:
-            if profile_id not in self.profiles:
-                return False
-            candidate = dict(self.profiles[profile_id])
-            candidate.update(updates)
-            ok, _ = self.validate_profile_invariants(candidate)
-            if not ok:
-                return False
-            self.profiles[profile_id] = candidate
-        if ok:
-            self.profile_updated.emit(profile_id, self.profiles[profile_id])
-        return ok
+    def update_runtime(self, profile_id: str, version: str, loader: str, ms_login: dict, settings: dict) -> bool:
+        return self.store.update_runtime(self.profiles, profile_id, version, loader, ms_login, settings)
 
-    def update_runtime(
-        self,
-        profile_id: str,
-        version: str,
-        loader: str,
-        ms_login: Optional[dict] = None,
-        settings: Optional[dict] = None,
-        sync_standard: bool = False,
-    ) -> bool:
-        return self.update_profile(
-            profile_id,
-            {"version": version, "loader": str(loader).lower()},
-            ms_login=ms_login,
-            settings=settings,
-            sync_standard=sync_standard,
-        )
+    def delete_profile(self, profile_id: str, ms_login: dict, settings: dict) -> bool:
+        return self.store.delete_profile(self.profiles, profile_id, ms_login, settings)
 
-    def add_playtime(
-        self,
-        profile_id: str,
-        seconds: int,
-        ms_login: Optional[dict] = None,
-        settings: Optional[dict] = None,
-        sync_standard: bool = False,
-    ) -> int:
-        if self.store is not None:
-            new_total = self.store.add_playtime(
-                self.profiles,
-                profile_id,
-                seconds,
-                ms_login=ms_login,
-                settings=settings,
-                sync_standard=sync_standard,
-            )
-            if new_total > 0 and profile_id in self.profiles:
-                self.profile_updated.emit(profile_id, self.profiles[profile_id])
-            return new_total
-        if profile_id not in self.profiles or seconds <= 0:
-            return 0
-        cur = int(self.profiles[profile_id].get("playtime", 0) or 0)
-        new_total = cur + seconds
-        self.update_profile(
-            profile_id,
-            {"playtime": new_total, "last_played": int(time.time())},
-            ms_login=ms_login,
-            settings=settings,
-            sync_standard=sync_standard,
-        )
-        return new_total
-
-    def save(
-        self,
-        ms_login: Optional[dict] = None,
-        settings: Optional[dict] = None,
-        sync_standard: bool = False,
-    ) -> None:
-        """Atomically persists profiles and configuration via the underlying store."""
-        if self.store:
-            self.store.save(
-                self.profiles,
-                ms_login or {},
-                settings or {},
-                sync_standard=sync_standard,
-            )
-
-    def update_profile_field(
-        self,
-        profile_id: str,
-        field: str,
-        value: Any,
-        ms_login: Optional[dict] = None,
-        settings: Optional[dict] = None,
-        sync_standard: bool = False,
-    ) -> bool:
-        """Mutates a single profile field with invariant validation and persistence."""
-        return self.update_profile(
-            profile_id,
-            {field: value},
-            ms_login=ms_login,
-            settings=settings,
-            sync_standard=sync_standard,
-        )
-
-    def create_profile(
-        self,
-        profile_id: str,
-        profile_data: dict,
-        ms_login: Optional[dict] = None,
-        settings: Optional[dict] = None,
-        sync_standard: bool = False,
-    ) -> bool:
-        """Registers a new profile with invariant validation, persistence, and signaling."""
-        if self.store is not None:
-            ok = self.store.create_profile(
-                self.profiles,
-                profile_id,
-                profile_data,
-                ms_login=ms_login,
-                settings=settings,
-                sync_standard=sync_standard,
-            )
-        else:
-            if not profile_id or not isinstance(profile_id, str) or not profile_id.strip():
-                return False
-            ok, _ = self.validate_profile_invariants(profile_data)
-            if not ok:
-                return False
-            self.profiles[profile_id] = dict(profile_data)
-        if ok:
-            self.profile_updated.emit(profile_id, self.profiles[profile_id])
-        return ok
-
-    def delete_profile(
-        self,
-        profile_id: str,
-        ms_login: Optional[dict] = None,
-        settings: Optional[dict] = None,
-        sync_standard: bool = False,
-    ) -> bool:
-        """Deletes a profile, clearing selection if active, and persists changes."""
-        if self.store is not None:
-            ok = self.store.delete_profile(
-                self.profiles,
-                profile_id,
-                ms_login=ms_login,
-                settings=settings,
-                sync_standard=sync_standard,
-            )
-        else:
-            if profile_id not in self.profiles:
-                return False
-            del self.profiles[profile_id]
-            ok = True
-        if ok and self.active_profile_id == profile_id:
-            self.active_profile_id = None
-            self.profile_selected.emit("", {})
-        return ok
-
+    def add_playtime(self, profile_id: str, seconds: int, ms_login: dict, settings: dict) -> int:
+        # No launcher_profiles.json sync: playtime is not in it, and this runs after every game.
+        return self.store.add_playtime(self.profiles, profile_id, seconds, ms_login, settings, sync_standard=False)

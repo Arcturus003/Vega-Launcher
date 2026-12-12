@@ -46,7 +46,8 @@ class PlaytimeTrackerThread(QThread):
             return None
 
     def run(self):
-        start_time = time.time()
+        start_time = time.time()  # wall clock, compared with the log's mtime
+        started = time.monotonic()  # elapsed time; a clock change must not alter playtime
         watch_log = bool(self.log_path)
         while self._is_running:
             if self.process is None or not hasattr(self.process, "poll"):
@@ -59,7 +60,7 @@ class PlaytimeTrackerThread(QThread):
             except Exception:
                 break
             if watch_log:
-                if time.time() - start_time > _LOG_WATCH_SECONDS:
+                if time.monotonic() - started > _LOG_WATCH_SECONDS:
                     watch_log = False
                 else:
                     marker = self._check_log(start_time)
@@ -67,7 +68,5 @@ class PlaytimeTrackerThread(QThread):
                         watch_log = False
                         self.loader_error.emit(marker)
             time.sleep(0.5)
-        end_time = time.time()
-
-        elapsed = max(0, int(end_time - start_time))
+        elapsed = max(0, int(time.monotonic() - started))
         self.tracking_finished.emit(self.pid, elapsed)

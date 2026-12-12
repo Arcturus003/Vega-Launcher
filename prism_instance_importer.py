@@ -2,13 +2,22 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import QThread, Signal
+
+from profile_store import safe_folder_name
+
+# Prism component uid -> loader. Exact ids: "quilt" in uid also matched org.quiltmc.hashed.
+_LOADER_UIDS = {
+    "net.neoforged": "neoforge",
+    "net.minecraftforge": "forge",
+    "net.fabricmc.fabric-loader": "fabric",
+    "org.quiltmc.quilt-loader": "quilt",
+}
 
 
 @dataclass
@@ -109,21 +118,14 @@ class PrismInstanceImporter:
                 data = json.load(f)
                 components = data.get("components", [])
                 for comp in components:
+                    if comp.get("disabled"):
+                        continue
                     uid = comp.get("uid", "")
                     ver = comp.get("version", "")
                     if uid == "net.minecraft":
                         mc_version = ver or mc_version
-                    elif "neoforge" in uid:
-                        loader = "neoforge"
-                        loader_version = ver
-                    elif "fabric-loader" in uid:
-                        loader = "fabric"
-                        loader_version = ver
-                    elif "forge" in uid:
-                        loader = "forge"
-                        loader_version = ver
-                    elif "quilt" in uid:
-                        loader = "quilt"
+                    elif uid in _LOADER_UIDS:
+                        loader = _LOADER_UIDS[uid]
                         loader_version = ver
         except Exception:
             pass
@@ -153,10 +155,11 @@ class PrismInstanceImporter:
                 cfg = cls.parse_instance_cfg(cfg_path)
                 display_name = cfg.get("name") or dir_name
                 icon_key = cfg.get("iconKey", "default")
-                ram = 4096
                 try:
-                    ram = int(cfg.get("MaxMemAlloc", 4096) or 4096)
+                    ram = int(cfg.get("MaxMemAlloc") or 4096)
                 except ValueError:
+                    ram = 4096
+                if not 512 <= ram <= 131072:  # the store rejects these and the import would vanish
                     ram = 4096
 
                 mc_ver, loader, loader_ver = cls.parse_mmc_pack(pack_path)
@@ -211,7 +214,7 @@ class PrismInstanceImporter:
         and returns Vega Launcher profile metadata dictionary.
         """
         # Sanitize folder name (strip trailing dots/spaces for Windows filesystem safety)
-        clean_name = re.sub(r'[<>:"/\\|?*]', '_', info.name).strip(". ") or info.id
+        clean_name = safe_folder_name(info.name, fallback=safe_folder_name(info.id))
         dest_dir = os.path.join(target_profiles_dir, clean_name)
         counter = 1
         orig_dest = dest_dir
