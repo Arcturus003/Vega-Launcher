@@ -40,8 +40,9 @@ def safe_folder_name(name: Any, fallback: str = "Profile") -> str:
     clean = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(name or "")).strip(". ")
     if not clean:
         return fallback
-    if clean.split(".")[0].upper() in _RESERVED_NAMES:
-        return clean + "_"
+    base, dot, rest = clean.partition(".")
+    if base.upper() in _RESERVED_NAMES:
+        return f"{base}_{dot}{rest}"  # "CON.1" is a device name too; the suffix must go before the dot
     return clean
 
 

@@ -29,6 +29,7 @@ class ExtractBaseVersionTests(unittest.TestCase):
             "26.3-snapshot-10": "26.3",
             "neoforge-26.1.0.5": "26.1",
             "neoforge-26.1.2.7": "26.1.2",
+            "neoforge-26.1.2": "26.1.2",  # no build number: not "1.26.1"
             "fabric-loader-0.20.0-1.20.1": "1.20.1",  # loader 0.20 is not a year version
         }
         for ver, base in cases.items():

@@ -1906,7 +1906,7 @@ oLink.Save
             QMessageBox.information(self, tx("Already Installed", "Zaten Mevcut"), msg)
             return
         old_file, self._replaced_mod_file = getattr(self, "_replaced_mod_file", None), None
-        if success and old_file and last_res and os.path.basename(old_file) != last_res.filename:
+        if success and old_file and last_res and os.path.normcase(os.path.basename(old_file)) != os.path.normcase(last_res.filename):
             try:
                 os.remove(old_file)
             except OSError:

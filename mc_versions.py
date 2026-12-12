@@ -24,11 +24,11 @@ def extract_base_version(ver_str: Optional[str], default: Optional[str] = "1.20.
         return default
     s = str(ver_str)
     # NeoForge for year-based versions: <year>.<drop>.<hotfix>.<build>
-    neo_year = re.search(r'neoforge[-_\s]*(' + _YEAR + r'\.\d+)\.(\d+)\.\d+', s, re.IGNORECASE)
+    neo_year = re.search(r'neoforge[-_\s]*(' + _YEAR + r'\.\d+)\.(\d+)(?:\.\d+)?', s, re.IGNORECASE)
     if neo_year:
         base, hotfix = neo_year.group(1), neo_year.group(2)
         return base if hotfix == "0" else f"{base}.{hotfix}"
-    neo_match = re.search(r'neoforge[-_\s]*(\d{2})\.(\d+)(?:\.\d+)?', s, re.IGNORECASE)
+    neo_match = re.search(r'neoforge[-_\s]*(?!' + _YEAR + r'\.)(\d{2})\.(\d+)(?:\.\d+)?', s, re.IGNORECASE)
     if neo_match:
         minor, patch = neo_match.group(1), neo_match.group(2)
         return f"1.{minor}" if patch == "0" else f"1.{minor}.{patch}"
