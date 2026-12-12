@@ -22,6 +22,26 @@ import mc_versions
 _JAVA_VERSION_CACHE: dict = {}
 
 
+
+def is_java_executable_name(path) -> bool:
+    return os.path.basename(str(path)).lower() in ("java", "javaw", "java.exe", "javaw.exe")
+
+
+def swap_in_dir(new_dir: str, final_dir: str) -> None:
+    """Replace final_dir with new_dir. The old folder is moved aside first: deleting it in place
+    while a running game holds its files left a half-deleted JDK, and renaming a folder in use fails cleanly."""
+    old_dir = final_dir + ".old"
+    shutil.rmtree(old_dir, ignore_errors=True)
+    if os.path.exists(final_dir):
+        os.replace(final_dir, old_dir)
+    try:
+        os.replace(new_dir, final_dir)
+    except OSError:
+        if os.path.exists(old_dir):
+            os.replace(old_dir, final_dir)
+        raise
+    shutil.rmtree(old_dir, ignore_errors=True)
+
 def _java_version_output(java_exe: str) -> Optional[str]:
     """`java -version` output, cached per (path, mtime, size): each call spawns a JVM (~100 ms)."""
     if not java_exe or not os.path.isfile(java_exe):
@@ -252,14 +272,15 @@ class JavaProvisioner:
             and effective_mc_dir
             and (
                 os.path.isfile(effective_mc_dir)
-                or os.path.basename(effective_mc_dir).lower() in ("java", "javaw", "java.exe", "javaw.exe")
+                or is_java_executable_name(effective_mc_dir)
             )
         ):
             effective_custom = effective_mc_dir
             effective_mc_dir = self.default_mc_dir
 
         # 1. Check custom path if provided
-        if effective_custom and os.path.isfile(effective_custom):
+        # Only a java/javaw file: "-version" on any other program would run it.
+        if effective_custom and os.path.isfile(effective_custom) and is_java_executable_name(effective_custom):
             if self.is_java_compatible(effective_custom, req_major):
                 return req_major, effective_custom
 
@@ -386,8 +407,7 @@ class JavaProvisioner:
             except Exception:
                 pass
 
-            shutil.rmtree(final_dir, ignore_errors=True)
-            os.replace(target_dir, final_dir)
+            swap_in_dir(target_dir, final_dir)
 
             # Locate installed executable
             portable = self.find_portable_temurin(target_major, mc_dir)

@@ -90,7 +90,7 @@ class GameLaunchPipeline:
             "launcherVersion": launcher_version,
             "gameDirectory": game_directory,
         }
-        if java_path and os.path.exists(java_path):
+        if java_path and os.path.isfile(java_path):  # a JDK folder "exists" but cannot be executed
             options["executablePath"] = java_path
         return options
 
@@ -148,7 +148,7 @@ class GameLaunchPipeline:
             extra_jvm = settings.get("jvm_args", "")
             java_path = (settings.get("java_path", "") or "").strip() or None
 
-            if not java_path or not os.path.exists(java_path):
+            if not java_path or not os.path.isfile(java_path):
                 try:
                     from runtime_provisioner import DEFAULT_PROVISIONER
                     java_path = DEFAULT_PROVISIONER.ensure_java_runtime(version, self.mc_dir)
