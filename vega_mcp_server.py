@@ -103,6 +103,12 @@ def _write_server_properties(prop_path: str, updates: dict[str, Any]) -> dict[st
     return ServerInstance(server_dir).update_raw_properties(updates)
 
 
+def _public_properties(props: dict[str, str]) -> dict[str, str]:
+    """server.properties for tool output: rcon.password and similar never leave the machine."""
+    return {k: ("<redacted>" if any(s in k.lower() for s in ("password", "secret", "token")) and v else v)
+            for k, v in props.items()}
+
+
 class VegaMCPService:
     """
     Headless facade over Vega Launcher's deep modules (ProfileAndConfigStore,
@@ -701,6 +707,11 @@ async def vega_update_settings(params: UpdateSettingsInput) -> str:
             f"Error: Unknown or protected setting key(s): {', '.join(disallowed)}. "
             f"Allowed keys: {', '.join(sorted(SAFE_SETTING_KEYS))}."
         )
+    # Same type as the default: a string default_ram stopped the launcher from loading its config.
+    wrong = [f"{k} (expected {type(DEFAULT_SETTINGS[k]).__name__})" for k, v in params.updates.items()
+             if type(v) is not type(DEFAULT_SETTINGS[k])]
+    if wrong:
+        return f"Error: Wrong value type for: {', '.join(wrong)}."
     if launcher_is_running():
         return LAUNCHER_RUNNING_ERROR
 
@@ -1339,7 +1350,7 @@ async def vega_get_server_details(params: GetServerDetailsInput) -> str:
         return err or "Error: Server not found."
 
     summary = svc.summarize_server(params.server_name)
-    summary["properties"] = _read_server_properties(os.path.join(s_dir, "server.properties"))
+    summary["properties"] = _public_properties(_read_server_properties(os.path.join(s_dir, "server.properties")))
     summary["mods"] = _list_content_files(os.path.join(s_dir, "mods"), (".jar", ".jar.disabled"))
     summary["plugins"] = _list_content_files(os.path.join(s_dir, "plugins"), (".jar", ".jar.disabled"))
 
@@ -1409,7 +1420,7 @@ async def vega_update_server_properties(params: UpdateServerPropertiesInput) -> 
             "ok": True,
             "server_name": params.server_name,
             "updated_keys": list(params.properties.keys()),
-            "properties": updated_props,
+            "properties": _public_properties(updated_props),
         },
         indent=2,
         ensure_ascii=False,

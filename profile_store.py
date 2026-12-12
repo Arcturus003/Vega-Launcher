@@ -203,7 +203,10 @@ class ProfileAndConfigStore:
             for p in profiles.values()
             if isinstance(p, dict)
         }
-        def_ram = int(settings.get("default_ram", 4096) or 4096)
+        try:
+            def_ram = int(settings.get("default_ram", 4096) or 4096)
+        except (TypeError, ValueError):  # a hand-edited value must not stop the launcher from starting
+            def_ram = 4096
         if os.path.exists(self.profiles_dir):
             for d in os.listdir(self.profiles_dir):
                 full_d = os.path.join(self.profiles_dir, d)

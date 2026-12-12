@@ -45,9 +45,6 @@ SAFE_TL_PROPERTY_KEYS = frozenset({
     "gui.size",
 })
 
-REDACTED_KEY_SUBSTRINGS = ("account", "token", "password", "secret", "client", "session", "auth")
-
-
 _JAVA_UNESCAPE_RE = re.compile(r"\\(u[0-9a-fA-F]{4}|.)")
 _JAVA_SIMPLE_ESCAPES = {"t": "\t", "r": "\r", "n": "\n", "f": "\f"}
 
@@ -65,6 +62,9 @@ def _unescape_java_prop(val: str) -> str:
 def _escape_java_prop(val: str) -> str:
     # Escape backslashes and colons in Windows paths the way Java Properties / Legacy Launcher writes them
     out = str(val).replace("\\", "\\\\").replace(":", r"\:")
+    # A raw line break would start a new key=value line (key injection).
+    for raw, esc in (("\n", r"\n"), ("\r", r"\r"), ("\t", r"\t"), ("\f", r"\f")):
+        out = out.replace(raw, esc)
     return out
 
 
@@ -184,22 +184,10 @@ class LegacyLauncherMCPService:
         self.provisioner = provisioner or RuntimeProvisioner(mc_dir=self.game_dir)
         self.vega_store = vega_store or ProfileAndConfigStore()
 
-    def is_safe_game_subpath(self, target_path: str | Path) -> bool:
-        if not target_path:
-            return False
-        real_target = os.path.realpath(str(target_path))
-        real_base = os.path.realpath(self.game_dir) + os.sep
-        return real_target.startswith(real_base) or real_target == os.path.realpath(self.game_dir)
-
     def get_safe_properties(self) -> dict[str, str]:
+        # Allow-list: tl.properties also holds proxy passwords, uuids and other keys a block-list misses.
         raw = read_tl_properties(self.tl_properties_path)
-        safe: dict[str, str] = {}
-        for k, v in sorted(raw.items()):
-            low_k = k.lower()
-            if any(sub in low_k for sub in REDACTED_KEY_SUBSTRINGS):
-                continue
-            safe[k] = v
-        return safe
+        return {k: v for k, v in sorted(raw.items()) if k in SAFE_TL_PROPERTY_KEYS}
 
     def get_safe_accounts(self) -> list[dict[str, Any]]:
         tp_path = os.path.join(self.game_dir, "tlauncher_profiles.json")
