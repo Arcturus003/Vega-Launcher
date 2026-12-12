@@ -363,7 +363,8 @@ class SettingsPageMixin:
         for major, label_txt, sub_txt in [
             (8, "Java 8 LTS", "MC <= 1.16.5"),
             (17, "Java 17 LTS", "MC 1.17 - 1.20.4"),
-            (21, "Java 21 LTS", "MC 1.20.5+"),
+            (21, "Java 21 LTS", "MC 1.20.5 - 1.21.x"),
+            (25, "Java 25 LTS", "MC 26.1+"),
         ]:
             r_lay = QHBoxLayout()
             r_lay.setSpacing(10)

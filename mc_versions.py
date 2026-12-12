@@ -11,19 +11,28 @@ _FORGE_MAJOR_TO_MC = {
     51: "1.21", 52: "1.21.1", 53: "1.21.3", 54: "1.21.4",
 }
 _MC_RE = r'(?<![\d\.])(1\.(?:[7-9]|\d{2})(?:\.\d+)?)(?![\d\.])'
+# Year-based versions Mojang uses since 2026: 26.1, 26.1.2, 26.3-snapshot-1.
+# shortcut: years 26-29 only, since Forge's own majors (31-60+) look the same; widen before 2030.
+_YEAR = r'2[6-9]'
+_YEAR_MC_RE = r'(?<![\d\.])(' + _YEAR + r'\.\d+(?:\.\d+)?)(?![\d\.])'
 
 
 def extract_base_version(ver_str: Optional[str], default: Optional[str] = "1.20.1") -> Optional[str]:
     """Minecraft version inside a profile/engine id: "fabric-loader-0.16-1.21.1" -> "1.21.1",
-    "neoforge-20.4.237" -> "1.20.4", "forge-47.4.0" -> "1.20.1"."""
+    "neoforge-20.4.237" -> "1.20.4", "forge-47.4.0" -> "1.20.1", "neoforge-26.1.2.7" -> "26.1.2"."""
     if not ver_str:
         return default
     s = str(ver_str)
+    # NeoForge for year-based versions: <year>.<drop>.<hotfix>.<build>
+    neo_year = re.search(r'neoforge[-_\s]*(' + _YEAR + r'\.\d+)\.(\d+)\.\d+', s, re.IGNORECASE)
+    if neo_year:
+        base, hotfix = neo_year.group(1), neo_year.group(2)
+        return base if hotfix == "0" else f"{base}.{hotfix}"
     neo_match = re.search(r'neoforge[-_\s]*(\d{2})\.(\d+)(?:\.\d+)?', s, re.IGNORECASE)
     if neo_match:
         minor, patch = neo_match.group(1), neo_match.group(2)
         return f"1.{minor}" if patch == "0" else f"1.{minor}.{patch}"
-    match = re.search(_MC_RE, s)
+    match = re.search(_MC_RE, s) or re.search(_YEAR_MC_RE, s)
     if match:
         return match.group(1)
     forge_match = re.search(r'forge[-_\s]*(\d+)\.\d+\.\d+', s, re.IGNORECASE)
@@ -64,14 +73,14 @@ def get_supported_loaders(mc_version: str) -> list[str]:
 
 
 def required_java_major(mc_version: Optional[str]) -> int:
-    """Java generation the launcher provisions for a version or engine id: 8 (<=1.16), 17 (1.17-1.20.4), 21 (1.20.5+).
-    Unknown ids get 21, the newest."""
+    """Java generation the launcher provisions for a version or engine id:
+    8 (<=1.16), 17 (1.17-1.20.4), 21 (1.20.5-1.21.x), 25 (26.1+). Unknown ids (old snapshots) get 21."""
     base = extract_base_version(mc_version, default=None)
     if not base:
         return 21
     major, minor, patch = parse_mc_semver(base)
     if major != 1:
-        return 21
+        return 25
     if minor <= 16:
         return 8
     if minor <= 19 or (minor == 20 and patch < 5):

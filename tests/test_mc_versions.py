@@ -20,6 +20,20 @@ class ExtractBaseVersionTests(unittest.TestCase):
         for raw, base in cases.items():
             self.assertEqual(mv.extract_base_version(raw), base, raw)
 
+    def test_year_based_versions(self):
+        # Mojang's 2026 scheme; these fell back to 1.20.1 and launched on the wrong Java
+        cases = {
+            "26.1": "26.1",
+            "26.1.2": "26.1.2",
+            "fabric-loader-0.19.5-26.3": "26.3",
+            "26.3-snapshot-10": "26.3",
+            "neoforge-26.1.0.5": "26.1",
+            "neoforge-26.1.2.7": "26.1.2",
+            "fabric-loader-0.20.0-1.20.1": "1.20.1",  # loader 0.20 is not a year version
+        }
+        for ver, base in cases.items():
+            self.assertEqual(mv.extract_base_version(ver, default=None), base, ver)
+
     def test_default_for_empty_or_unknown(self):
         self.assertEqual(mv.extract_base_version(""), "1.20.1")
         self.assertIsNone(mv.extract_base_version("snapshot-abc", default=None))
@@ -63,6 +77,14 @@ class JavaPolicyTests(unittest.TestCase):
         }
         for ver, major in cases.items():
             self.assertEqual(mv.required_java_major(ver), major, ver)
+
+    def test_year_versions_need_java_25(self):
+        for ver in ("26.1", "fabric-loader-0.19.5-26.3", "neoforge-26.1.0.5"):
+            self.assertEqual(mv.required_java_major(ver), 25, ver)
+        self.assertFalse(mv.is_java_major_compatible(21, 25))
+        self.assertTrue(mv.is_java_major_compatible(25, 21))
+        import runtime_provisioner
+        self.assertEqual(runtime_provisioner.get_required_jvm_info("26.2", "Z:/no-mc"), ("java-runtime-epsilon", 25))
 
     def test_strict_generations(self):
         ok = [(8, 8), (16, 16), (17, 16), (17, 17), (21, 21), (25, 21)]
