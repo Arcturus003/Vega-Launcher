@@ -118,9 +118,12 @@ class ServerLifecycleMixin:
             self.process_coordinator.stop(timeout_sec=10.0)
             self._start_stop_watchdog(timeout_ms=10000)
             from PySide6.QtCore import QTimer
-            QTimer.singleShot(3000, self._arm_force_stop)
+            QTimer.singleShot(3000, lambda t=self.server_thread: self._arm_force_stop(t))
 
-    def _arm_force_stop(self):
+    def _arm_force_stop(self, thread=None):
+        # Only the thread that was being stopped: after a quick restart a new server must keep its normal Stop button.
+        if thread is not None and thread is not getattr(self, 'server_thread', None):
+            return
         if hasattr(self, 'server_thread') and self.server_thread and self.server_thread.is_running:
             if hasattr(self, 'btn_stop') and self.btn_stop:
                 self.btn_stop.setText(tx("Force Stop", "Kapatmaya Zorla"))
@@ -209,14 +212,21 @@ class ServerLifecycleMixin:
             return
 
         try:
-            pid = self.server_thread.process.pid
-            proc = psutil.Process(pid)
-            mem_info = proc.memory_info()
-            ram_mb = mem_info.rss / (1024 * 1024)
+            root_pid = self.server_thread.process.pid
+            cache_root, cache = getattr(self, "_psutil_cache", (None, {}))
+            if cache_root != root_pid:
+                cache = {}
+            root = cache.get(root_pid) or psutil.Process(root_pid)
+            # Reuse Process objects: cpu_percent(interval=0) measures since the previous call on the same object.
+            # Children count too: run.bat servers are cmd.exe -> java.exe.
+            procs = {p.pid: cache.get(p.pid, p) for p in [root, *root.children(recursive=True)]}
+            self._psutil_cache = (root_pid, procs)
+            ram_mb = sum(p.memory_info().rss for p in procs.values()) / (1024 * 1024)
             # Calculate RAM percentage based on allocated server RAM
             ram_max = self.ram_spinbox.value() * 1024  # GB to MB
             ram_pct = min(int((ram_mb / ram_max) * 100), 100) if ram_max > 0 else 0
-            cpu_pct = min(int(proc.cpu_percent(interval=0)), 100)
+            cpu_total = sum(p.cpu_percent(interval=0) for p in procs.values())
+            cpu_pct = min(int(cpu_total / (psutil.cpu_count() or 1)), 100)
 
             self.progress_ram.setValue(ram_pct)
             self.progress_cpu.setValue(cpu_pct)

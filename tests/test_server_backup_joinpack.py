@@ -1,0 +1,206 @@
+import json
+import os
+import struct
+import tempfile
+import unittest
+import zipfile
+
+from backup_manager import BackupManager, CloudUploadResult
+from join_pack import JoinPackError, build_join_pack, detect_pack_runtime, write_servers_dat
+
+
+def _write(path, data=b"x"):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(data)
+
+
+class _FakeCloud:
+    def __init__(self, success):
+        self.success = success
+        self.uploaded = []
+
+    def upload_archive(self, zip_path, on_stage=None, on_progress=None, lang="tr"):
+        self.uploaded.append(zip_path)
+        return CloudUploadResult(success=self.success, message="" if self.success else " (yerel)")
+
+
+class BackupTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.srv = os.path.join(self.tmp.name, "MySrv")
+        _write(os.path.join(self.srv, "world", "level.dat"))
+        _write(os.path.join(self.srv, "world_nether", "DIM-1", "r.mca"))
+        _write(os.path.join(self.srv, "mods", "create.jar"))
+        _write(os.path.join(self.srv, "config", "a.toml"))
+        _write(os.path.join(self.srv, "server.properties"))
+        _write(os.path.join(self.srv, "ops.json"))
+        _write(os.path.join(self.srv, "logs", "latest.log"))          # excluded
+        _write(os.path.join(self.srv, "libraries", "big.jar"))        # excluded
+        _write(os.path.join(self.srv, "server.jar"))                  # excluded
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_collect_includes_worlds_content_and_settings_only(self):
+        arcnames = sorted(a.replace("\\", "/") for _, a in BackupManager.collect_server_backup_files(self.srv))
+        self.assertEqual(arcnames, [
+            "config/a.toml", "mods/create.jar", "ops.json", "server.properties",
+            "world/level.dat", "world_nether/DIM-1/r.mca",
+        ])
+        self.assertEqual(BackupManager.collect_server_backup_files(os.path.join(self.tmp.name, "nope")), [])
+
+    def test_collect_includes_custom_level_name_worlds(self):
+        with open(os.path.join(self.srv, "server.properties"), "w", encoding="utf-8") as f:
+            f.write("level-name=Survival\n")
+        _write(os.path.join(self.srv, "Survival", "level.dat"))
+        _write(os.path.join(self.srv, "Survival_nether", "DIM-1", "r.mca"))
+        _write(os.path.join(self.srv, "SurvivalOther", "x"))  # different name, not a dimension
+        arcnames = {a.replace("\\", "/") for _, a in BackupManager.collect_server_backup_files(self.srv)}
+        self.assertIn("Survival/level.dat", arcnames)
+        self.assertIn("Survival_nether/DIM-1/r.mca", arcnames)
+        self.assertNotIn("SurvivalOther/x", arcnames)
+
+    def test_create_server_archive_reports_progress(self):
+        progress = []
+        path = BackupManager.create_server_archive(self.srv, timestamp="20260101_000000",
+                                                   on_progress=progress.append)
+        self.assertEqual(os.path.basename(path), "MySrv_20260101_000000.zip")
+        self.assertEqual(progress[0], 0)
+        self.assertEqual(progress[-1], 50)
+        with zipfile.ZipFile(path) as z:
+            self.assertEqual(len(z.namelist()), 6)
+
+    def test_create_server_backup_sanitizes_label(self):
+        path, count = BackupManager.create_server_backup(self.srv, label='before:"update"?')
+        self.assertTrue(path.endswith('_beforeupdate.zip'))
+        self.assertEqual(count, 6)
+        self.assertEqual(BackupManager.list_backups(self.srv), [os.path.basename(path)])
+
+    def test_run_server_backup_keeps_local_copy_when_upload_fails(self):
+        cloud = _FakeCloud(success=False)
+        calls = []
+        ok, msg = BackupManager.run_server_backup(
+            self.srv, delete_local=True, cloud_adapter=cloud,
+            before_archive=lambda: calls.append("before"), after_archive=lambda: calls.append("after"))
+        self.assertTrue(ok)
+        self.assertEqual(calls, ["before", "after"])
+        self.assertTrue(os.path.exists(cloud.uploaded[0]))
+        self.assertIn("(yerel)", msg)
+
+    def test_run_server_backup_deletes_local_after_upload(self):
+        cloud = _FakeCloud(success=True)
+        ok, _ = BackupManager.run_server_backup(self.srv, delete_local=True, cloud_adapter=cloud)
+        self.assertTrue(ok)
+        self.assertFalse(os.path.exists(cloud.uploaded[0]))
+
+    def test_run_server_backup_runs_after_hook_on_failure(self):
+        calls = []
+        ok, msg = BackupManager.run_server_backup(
+            os.path.join(self.tmp.name, "missing", "\0bad"), cloud_adapter=_FakeCloud(True),
+            after_archive=lambda: calls.append("after"))
+        self.assertFalse(ok)
+        self.assertEqual(calls, ["after"])
+
+    def test_restore_blocks_zip_slip(self):
+        evil = os.path.join(self.tmp.name, "evil.zip")
+        with zipfile.ZipFile(evil, "w") as z:
+            z.writestr("../escaped.txt", "pwn")
+            z.writestr("world/level.dat", "ok")
+        target = os.path.join(self.tmp.name, "restore")
+        BackupManager.restore_archive_safely(evil, target)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "escaped.txt")))
+        self.assertTrue(os.path.exists(os.path.join(target, "world", "level.dat")))
+
+    def test_create_world_archive(self):
+        out = BackupManager.create_world_archive(os.path.join(self.tmp.name, "w"), os.path.join(self.srv, "world"))
+        with zipfile.ZipFile(out) as z:
+            self.assertEqual(z.namelist(), ["level.dat"])
+        with self.assertRaises(FileNotFoundError):
+            BackupManager.create_world_archive(os.path.join(self.tmp.name, "w2"), os.path.join(self.srv, "nope"))
+
+
+class _FakeModrinth:
+    def __init__(self, url_for_sha512=None, fail=False):
+        self.url_for_sha512 = url_for_sha512 or {}
+        self.fail = fail
+
+    def get_versions_by_hashes(self, hashes, algorithm="sha512"):
+        if self.fail:
+            raise OSError("offline")
+        return {h: {"files": [{"hashes": {"sha512": h}, "url": u}]} for h, u in self.url_for_sha512.items() if h in hashes}
+
+
+class JoinPackTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.srv = os.path.join(self.tmp.name, "srv")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _forge_server(self):
+        os.makedirs(os.path.join(self.srv, "libraries", "net", "minecraftforge", "forge", "1.20.1-47.4.28"))
+        os.makedirs(os.path.join(self.srv, "libraries", "net", "minecraftforge", "forge", "1.20.1-47.2.0"))
+        _write(os.path.join(self.srv, "mods", "known.jar"), b"known")
+        _write(os.path.join(self.srv, "mods", "custom.jar"), b"custom")
+        _write(os.path.join(self.srv, "mods", "notes.txt"), b"skip")
+
+    def test_detect_runtime_forge_picks_newest(self):
+        self._forge_server()
+        self.assertEqual(detect_pack_runtime(self.srv), ("1.20.1", "forge", "47.4.28"))
+
+    def test_detect_runtime_mixed_version_names_do_not_crash(self):
+        base = os.path.join(self.srv, "libraries", "net", "fabricmc", "fabric-loader")
+        for v in ("0.16.10", "0.16.beta", "0.15.11"):
+            os.makedirs(os.path.join(base, v))
+        os.makedirs(os.path.join(self.srv, "versions", "1.21.1"))
+        mc, key, loader = detect_pack_runtime(self.srv)  # used to raise TypeError (int vs str)
+        self.assertEqual((mc, key), ("1.21.1", "fabric-loader"))
+        self.assertIn(loader, ("0.16.10", "0.16.beta"))
+
+    def test_detect_runtime_vanilla_and_fabric(self):
+        os.makedirs(os.path.join(self.srv, "versions", "1.21.4"))
+        self.assertEqual(detect_pack_runtime(self.srv), ("1.21.4", None, None))
+        os.makedirs(os.path.join(self.srv, "libraries", "net", "fabricmc", "fabric-loader", "0.16.10"))
+        self.assertEqual(detect_pack_runtime(self.srv), ("1.21.4", "fabric-loader", "0.16.10"))
+
+    def test_write_servers_dat_nbt_layout(self):
+        data = write_servers_dat([("Srv", "a.ply.gg:1")])
+        self.assertEqual(data[:3], b"\x0a\x00\x00")
+        self.assertIn(b"\x09\x00\x07servers\x0a" + struct.pack(">i", 1), data)
+        self.assertIn(b"\x00\x02ip\x00\x0aa.ply.gg:1", data)
+        self.assertTrue(data.endswith(b"\x00\x00"))
+
+    def test_build_join_pack_links_known_and_bundles_unknown(self):
+        import hashlib
+        self._forge_server()
+        known_sha = hashlib.sha512(b"known").hexdigest()
+        out = os.path.join(self.tmp.name, "pack.mrpack")
+        res = build_join_pack(self.srv, "Srv", "a.ply.gg:1", out,
+                              transport=_FakeModrinth({known_sha: "https://cdn/known.jar"}))
+        self.assertEqual((res.linked, res.bundled, res.warning), (1, 1, None))
+        with zipfile.ZipFile(out) as z:
+            index = json.loads(z.read("modrinth.index.json"))
+            names = z.namelist()
+        self.assertEqual(index["dependencies"], {"minecraft": "1.20.1", "forge": "47.4.28"})
+        self.assertEqual(index["files"][0]["path"], "mods/known.jar")
+        self.assertIn("overrides/mods/custom.jar", names)
+        self.assertIn("overrides/servers.dat", names)
+        self.assertFalse(os.path.exists(out + ".part"))
+
+    def test_build_join_pack_offline_bundles_everything_with_warning(self):
+        self._forge_server()
+        res = build_join_pack(self.srv, "Srv", "x", os.path.join(self.tmp.name, "p.mrpack"),
+                              transport=_FakeModrinth(fail=True))
+        self.assertEqual((res.linked, res.bundled), (0, 2))
+        self.assertTrue(res.warning)
+
+    def test_build_join_pack_unknown_version_raises(self):
+        os.makedirs(self.srv)
+        with self.assertRaises(JoinPackError):
+            build_join_pack(self.srv, "Srv", "x", os.path.join(self.tmp.name, "p.mrpack"))
+
+
+if __name__ == "__main__":
+    unittest.main()

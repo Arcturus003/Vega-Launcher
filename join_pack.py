@@ -38,7 +38,8 @@ class JoinPackResult:
 
 
 def _version_key(v: str):
-    return [int(p) if p.isdigit() else p for p in re.split(r"[.\-+]", v)]
+    # Tag each part so ints and strings never get compared directly ("1.0.1" vs "1.0.beta" raised TypeError).
+    return [(0, int(p)) if p.isdigit() else (1, p) for p in re.split(r"[.\-+]", v)]
 
 
 def _subdirs(*parts) -> list[str]:

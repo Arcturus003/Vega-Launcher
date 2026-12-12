@@ -344,7 +344,8 @@ class ServerContentMixin:
                 imp_result[0], imp_result[1] = ok, err
                 loop.quit()
 
-            imp_thread.import_finished.connect(_on_imp_done)
+            # Queued: the result is handled inside loop.exec(), so a fast thread can't quit() the loop before it runs
+            imp_thread.import_finished.connect(_on_imp_done, Qt.QueuedConnection)
             imp_thread.start()
             loop.exec()
             imp_thread.wait(2000)
@@ -595,7 +596,8 @@ class ServerContentMixin:
             )
             return
 
-        lock_path = os.path.join(self.server_dir, "world", "session.lock")
+        level = self._get_server_instance().read_properties().level_name or "world"
+        lock_path = os.path.join(self.server_dir, level, "session.lock")
         if os.path.isfile(lock_path):
             try:
                 with open(lock_path, "r+b"):
@@ -650,6 +652,10 @@ class ServerContentMixin:
             except Exception:
                 pass
             self.log(tx(f"[INFO] {message}", f"[BİLGİ] {message}"))
+            # The archive may have restored server.properties, mods and player files
+            self.load_server_properties()
+            self.refresh_player_list()
+            self.update_dashboard_cards()
         else:
             try:
                 from sound_manager import SoundManager

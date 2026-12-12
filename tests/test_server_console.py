@@ -1,0 +1,159 @@
+import unittest
+
+from server_console_parser import ServerConsoleParser
+from server_process_coordinator import ServerProcessCoordinator, ServerState
+
+
+def _types(events):
+    return [e.event_type for e in events]
+
+
+class ConsoleParserTests(unittest.TestCase):
+    def setUp(self):
+        self.p = ServerConsoleParser(max_history=3)
+
+    def test_classify_log_level(self):
+        cases = {
+            "[main/ERROR] boom": "ERROR",
+            "[main/FATAL] x": "ERROR",
+            "java.lang.NullPointerException": "ERROR",
+            "[HATA] bir şey": "ERROR",
+            "[Server/WARN] slow": "WARN",
+            "[UYARI] Sunucu beklenmedik şekilde çöktü!": "WARN",
+            "[Server/INFO] hi": "INFO",
+            "[BİLGİ] Sunucu kapandı.": "INFO",
+            "<Steve> hello": "NORMAL",
+        }
+        for text, level in cases.items():
+            self.assertEqual(ServerConsoleParser.classify_log_level(text), level, text)
+
+    def test_format_html_escapes_and_colors(self):
+        out = ServerConsoleParser.format_html("[ERROR] <script>&")
+        self.assertIn("&lt;script&gt;&amp;", out)
+        self.assertIn("#EF4444", out)
+        self.assertNotIn("<script>", out)
+
+    def test_lifecycle_events(self):
+        self.assertEqual(_types(self.p.feed_line('[Server/INFO]: Done (12.3s)! For help, type "help"')), ["online"])
+        self.assertEqual(_types(self.p.feed_line("[Server/INFO]: Stopping the server")), ["stopping"])
+        self.assertEqual(_types(self.p.feed_line("[Server/INFO]: ThreadedAnvilChunkStorage: All dimensions are saved")),
+                         ["world_saved"])
+
+    def test_player_join_and_leave(self):
+        ev = self.p.feed_line("[12:00:00] [Server thread/INFO]: Steve_01 joined the game")
+        self.assertEqual((ev[0].event_type, ev[0].data), ("player_joined", "Steve_01"))
+        ev = self.p.feed_line("[12:00:05] [Server thread/INFO]: Steve_01 left the game")
+        self.assertEqual((ev[0].event_type, ev[0].data), ("player_left", "Steve_01"))
+
+    def test_tunnel_address(self):
+        ev = self.p.feed_line("[e4mc/INFO]: Domain assigned: cool-fox.gl.joinmc.link")
+        self.assertIn(("tunnel_detected", "cool-fox.gl.joinmc.link"), [(e.event_type, e.data) for e in ev])
+
+    def test_playit_claim_url_emitted_once_and_chat_ignored(self):
+        line = "[playit_companion/]: Visit https://playit.gg/claim/abc-123 to link"
+        self.assertEqual(_types(self.p.feed_line(line)), ["claim_url"])
+        self.assertEqual(self.p.feed_line(line), [])
+        chat = "[Server/INFO]: <Griefer> [playit/] https://playit.gg/claim/evil-1"
+        self.assertEqual(self.p.feed_line(chat), [])
+
+    def test_playit_ip_deduplicated(self):
+        line = "[playit_companion/]: tunnel ready at fox-cat.ply.gg:12345"
+        ips = [e.data for e in self.p.feed_line(line) if e.event_type == "playit_ip"]
+        self.assertEqual(ips, ["fox-cat.ply.gg:12345"])
+        self.assertFalse([e for e in self.p.feed_line(line) if e.event_type == "playit_ip"])
+
+    def test_history_is_capped_and_blank_lines_skipped(self):
+        for i in range(5):
+            self.p.feed_line(f"line {i}")
+        self.assertEqual(self.p.feed_line("   "), [])
+        self.assertEqual(self.p.history, ["line 2", "line 3", "line 4"])
+        self.p.reset()
+        self.assertEqual(self.p.history, [])
+
+
+class _FakeThread:
+    def __init__(self):
+        self.is_running = True
+        self.commands = []
+        self.stopped = False
+        self.killed = False
+
+    def send_command(self, cmd):
+        self.commands.append(cmd)
+
+    def stop_server(self):
+        self.stopped = True
+
+    def kill_process_tree(self):
+        self.killed = True
+        self.is_running = False
+
+
+class ProcessCoordinatorTests(unittest.TestCase):
+    def setUp(self):
+        self.c = ServerProcessCoordinator()
+        self.states = []
+        self.c.set_state_callback(self.states.append)
+        self.t = _FakeThread()
+
+    def test_state_machine_through_clean_stop(self):
+        self.c.attach_thread(self.t)
+        self.c.handle_stdout_line('Done (3.2s)! For help, type "help"')
+        self.c.stop()
+        self.assertTrue(self.t.stopped)
+        self.c.on_process_exited(0)
+        self.assertEqual(self.states, [ServerState.STARTING, ServerState.RUNNING,
+                                       ServerState.STOPPING, ServerState.STOPPED])
+
+    def test_nonzero_exit_without_stop_is_crash(self):
+        self.c.attach_thread(self.t)
+        self.c.on_process_exited(1)
+        self.assertEqual(self.c.state, ServerState.CRASHED)
+        self.assertFalse(self.c.is_running())
+
+    def test_players_tracked_and_cleared_on_exit(self):
+        self.c.attach_thread(self.t)
+        self.c.handle_stdout_line("[x/INFO]: Alex joined the game")
+        self.c.handle_stdout_line("[x/INFO]: Steve joined the game")
+        self.c.handle_stdout_line("[x/INFO]: Alex left the game")
+        self.assertEqual(self.c.online_players, {"Steve"})
+        self.c.on_process_exited(0)
+        self.assertEqual(self.c.online_players, set())
+
+    def test_send_command_requires_running_and_text(self):
+        self.assertFalse(self.c.send_command("say hi"))
+        self.c.attach_thread(self.t)
+        self.assertFalse(self.c.send_command("   "))
+        self.assertTrue(self.c.send_command("  say hi "))
+        self.assertEqual(self.t.commands, ["say hi"])
+
+    def test_force_kill(self):
+        self.c.attach_thread(self.t)
+        self.c.force_kill()
+        self.assertTrue(self.t.killed)
+        self.assertEqual(self.c.state, ServerState.STOPPED)
+
+    def test_quiesce_for_backup_toggles_saving(self):
+        self.c.attach_thread(self.t)
+        self.c.handle_stdout_line("[x/INFO]: Saved the game")
+        with self.c.quiesce_for_backup(flush_timeout_sec=1.0):
+            self.assertEqual(self.t.commands, ["save-off", "save-all flush"])
+        self.assertEqual(self.t.commands[-1], "save-on")
+
+    def test_quiesce_when_stopped_sends_nothing(self):
+        with self.c.quiesce_for_backup(flush_timeout_sec=0.1):
+            pass
+        self.assertEqual(self.t.commands, [])
+
+    def test_callback_errors_do_not_break_parsing(self):
+        def boom(_):
+            raise RuntimeError("ui gone")
+        self.c.set_event_callback(boom)
+        self.c.set_log_callback(boom)
+        self.c.attach_thread(self.t)
+        events = self.c.handle_stdout_line("[x/INFO]: Alex joined the game")
+        self.assertEqual(_types(events), ["player_joined"])
+
+
+if __name__ == "__main__":
+    unittest.main()
