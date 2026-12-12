@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional, Sequence
 
-from net import requests
+from net import requests, save_response
 from PySide6.QtCore import QThread, Signal
 from curseforge_api import CurseForgeAPI
 from i18n import tx, is_en
@@ -380,23 +380,12 @@ class ModrinthAPI:
 
     @staticmethod
     def download_file(url, dest_path):
-        part_path = f"{dest_path}.part"
         try:
             response = ModrinthAPI._get(url, stream=True, timeout=30)
             response.raise_for_status()
-            with open(part_path, "wb") as f:
-                for chunk in response.iter_content(chunk_size=8192):
-                    f.write(chunk)
-            if os.path.exists(dest_path):
-                os.remove(dest_path)
-            os.replace(part_path, dest_path)
+            save_response(response, dest_path)
             return True
         except Exception as e:
-            if os.path.exists(part_path):
-                try:
-                    os.remove(part_path)
-                except Exception:
-                    pass
             print(f"İndirme Hatası: {e}")
             return False
 
@@ -429,7 +418,6 @@ class ContentCatalog:
         self.transport = transport or ModrinthAPI
         self.loader_installer = loader_installer or DefaultLoaderInstallerAdapter()
         self.mc_dir = mc_dir or os.path.join(os.getenv("APPDATA", ""), ".minecraft")
-        self._active_runners: list[QThread] = []
 
     def search(
         self,
@@ -588,6 +576,10 @@ class ContentCatalog:
                 message=tx("No project or download URL specified.", "İndirilecek proje veya bağlantı belirtilmedi.", lang)
             )
 
+        filename = os.path.basename((art.filename or "").replace("\\", "/"))
+        if not filename or filename in (".", ".."):
+            return InstallResult(ok=False, message=tx("Invalid file name from the server.", "Sunucudan geçersiz dosya adı geldi.", lang))
+        art = Artifact(art.project_id, art.version_id, filename, art.url, art.content_type)
         dest_dir = os.path.join(str(target_root), policy.target_subdir)
         os.makedirs(dest_dir, exist_ok=True)
         dest_path = os.path.join(dest_dir, art.filename)
@@ -605,16 +597,16 @@ class ContentCatalog:
                 conflicting_file=existing_name,
             )
 
-        if overwrite and existing_files:
+        ok = self.transport.download_file(art.url, dest_path)
+        if ok and overwrite:
+            # only now: a failed download must not cost the user the copy they had
             for old_name in existing_files:
                 old_path = os.path.join(dest_dir, old_name)
-                if old_path != dest_path and os.path.exists(old_path):
+                if os.path.normcase(old_path) != os.path.normcase(dest_path) and os.path.exists(old_path):
                     try:
                         os.remove(old_path)
-                    except Exception:
+                    except OSError:
                         pass
-
-        ok = self.transport.download_file(art.url, dest_path)
         if ok:
             return InstallResult(
                 ok=True,
@@ -665,7 +657,7 @@ class ContentCatalog:
                 file_basename = os.path.basename(path) if path else (tx("Unknown File", "Bilinmeyen Dosya", lang))
                 if not path or not downloads:
                     return False, file_basename + (tx(" (No download link)", " (İndirme linki yok)", lang))
-                dl_url = downloads[0]
+                dl_url = None
                 is_cf = False
 
             for _attempt in range(3):
@@ -673,7 +665,7 @@ class ContentCatalog:
                     return False, cancel_item_msg
                 part_path = None
                 try:
-                    cf_url = dl_url
+                    cf_url = dl_url or downloads[_attempt % len(downloads)]  # retries walk the mirrors
                     with requests.get(
                         cf_url,
                         headers=ModrinthAPI.HEADERS,
@@ -882,7 +874,10 @@ class ContentCatalog:
                         tx(f"Reading requirements: MC {mc_version}, Loader: {new_version_id}", f"Gereksinimler okunuyor: MC {mc_version}, Yükleyici: {new_version_id}", lang)
                     )
 
-                    files = index.get("files", [])
+                    files = [  # server-only entries (env.client "unsupported") do not belong on a client
+                        f for f in index.get("files", [])
+                        if (f.get("env") or {}).get("client") != "unsupported"
+                    ]
                     failed_mods.extend(
                         self._download_archive_entries(
                             files, False, base_prof, _emit_status, _emit_val, _cancelled, cancel_item_msg, lang
@@ -939,6 +934,15 @@ class ContentCatalog:
                     return InstallResult(
                         ok=False,
                         message=cancel_res_msg,
+                        rolled_back=rollback_mgr.rolled_back,
+                    )
+                if files and len(failed_mods) >= len(files):
+                    # nothing downloaded (offline?): keep the old mods instead of committing an empty pack
+                    rollback_mgr.rollback()
+                    return InstallResult(
+                        ok=False,
+                        message=tx("No mod could be downloaded; the profile was left as it was.",
+                                   "Hiçbir mod indirilemedi; profil olduğu gibi bırakıldı.", lang),
                         rolled_back=rollback_mgr.rolled_back,
                     )
 
@@ -1059,51 +1063,10 @@ class ContentCatalog:
                     extracted.append(filename)
         return extracted
 
-    def run_async(
-        self,
-        task_fn: Callable[[], object],
-        on_success: Optional[Callable[[object], None]] = None,
-        on_error: Optional[Callable[[str], None]] = None,
-    ) -> "CatalogTaskRunner":
-        runner = CatalogTaskRunner(task_fn)
-        self._active_runners.append(runner)
-        def _cleanup(*_):
-            if runner in self._active_runners:
-                self._active_runners.remove(runner)
-        runner.task_finished.connect(_cleanup)
-        runner.task_failed.connect(_cleanup)
-        if on_success:
-            runner.task_finished.connect(lambda res=None: on_success(res))
-        if on_error:
-            runner.task_failed.connect(lambda err="": on_error(err))
-        runner.start()
-        return runner
-
 
 DEFAULT_CATALOG = ContentCatalog()
 DEFAULT_CURSEFORGE_CATALOG = ContentCatalog(transport=CurseForgeAPI)
 
-
-# --- Unified Qt Background Task Adapters ---
-
-class CatalogTaskRunner(QThread):
-    """
-    Unified asynchronous task runner for ContentCatalog operations.
-    Hides background thread boilerplate behind a single seam.
-    """
-    task_finished = Signal(object)
-    task_failed = Signal(str)
-
-    def __init__(self, task_fn: Callable[[], object], parent=None):
-        super().__init__(parent)
-        self.task_fn = task_fn
-
-    def run(self):
-        try:
-            res = self.task_fn()
-            self.task_finished.emit(res)
-        except Exception as e:
-            self.task_failed.emit(str(e))
 
 class ModrinthSearchThread(QThread):
     search_finished = Signal(object)
@@ -1210,6 +1173,12 @@ class DownloadModThread(QThread):
         self.last_result: Optional[InstallResult] = None
 
     def run(self):
+        try:
+            self._run()
+        except Exception as e:  # an unanswered signal left the download button disabled for good
+            self.task_finished.emit(False, str(e))
+
+    def _run(self):
         if self.project_id and self.target_root and self.policy:
             res = self.catalog.install_artifact(
                 self.target_root,
@@ -1423,13 +1392,6 @@ def _sha1_file(path: str) -> str:
             h.update(chunk)
     _SHA1_CACHE[key] = digest = h.hexdigest()
     return digest
-
-
-def find_mod_updates(mods_dir: str, filenames: list[str], loader: str, mc_version: str, api=ModrinthAPI,
-                     is_cancelled: Optional[Callable[[], bool]] = None) -> dict[str, str]:
-    """{real_filename: newer version_number} for mods whose latest compatible Modrinth file differs (SHA-1)."""
-    found = find_mod_update_files(mods_dir, filenames, loader, mc_version, api=api, is_cancelled=is_cancelled)
-    return {k: v["version"] for k, v in found.items()}
 
 
 def find_mod_update_files(mods_dir: str, filenames: list[str], loader: str, mc_version: str, api=ModrinthAPI,

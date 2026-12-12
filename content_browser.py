@@ -1240,65 +1240,9 @@ class ModrinthBrowser(QWidget):
         render_chunk(0)
 
 
-class ContentBrowserPanel(QWidget):
-    """
-    Consolidated deep content browsing module.
-    Presents a clean interface combining the catalog grid and detail drawer.
-    """
-    install_requested = Signal(object)
-    profile_selected = Signal(str)
-
-    def __init__(self, project_type: str = "modpack", parent=None):
-        super().__init__(parent)
-        self.project_type = project_type
-        self.layout = QHBoxLayout(self)
-        self.layout.setContentsMargins(0, 0, 0, 0)
-        self.layout.setSpacing(12)
-
-        self.browser = ModrinthBrowser(project_type, self)
-        self.detail_panel = DetailPanel(self)
-        self.detail_panel.hide()
-
-        self.layout.addWidget(self.browser, 1)
-        self.layout.addWidget(self.detail_panel)
-
-        self.browser.item_selected.connect(self._on_item_selected)
-        self.browser.selection_cleared.connect(self.detail_panel.close_drawer)
-        self.detail_panel.drawer_closed.connect(self._on_drawer_closed)
-        self.detail_panel.download_requested.connect(self.install_requested.emit)
-
-    def _on_item_selected(self, data):
-        try:
-            from sound_manager import SoundManager
-            SoundManager.get_instance().play_teleport()
-        except Exception:
-            pass
-        self.browser.set_columns(3)
-        self.detail_panel.update_info(data)
-
-    def _on_drawer_closed(self):
-        self.browser.set_columns(4)
-        self.browser.clear_selection()
-
-    def set_language(self, lang: str):
-        self.browser.set_language(lang)
-        self.detail_panel.set_language(lang)
-
-
-# Semantic Aliases adhering to Deep Module specifications
-ModDetailDrawer = DetailPanel
-ContentBrowserWidget = ContentBrowserPanel
-SearchToolbar = QWidget
-GridScrollArea = QScrollArea
-
 __all__ = [
     "DetailPanel",
-    "ModDetailDrawer",
     "ModrinthBrowser",
-    "ContentBrowserPanel",
-    "ContentBrowserWidget",
-    "SearchToolbar",
-    "GridScrollArea",
     "_MODRINTH_CACHE",
     "_MODRINTH_CACHE_TTL",
 ]
