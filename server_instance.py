@@ -36,6 +36,7 @@ CLIENT_MODS_BLACKLIST = (
     "rubidium",
     "iris",
     "oculus",
+    "colorwheel",  # Flywheel+Oculus shader addon; hard-requires oculus, so the server crashes without it
     "optifine",
     "immediatelyfast",
     "xaero",
