@@ -1,5 +1,6 @@
 """`requests` loaded on first use: importing it (urllib3, charset_normalizer) costs ~0.4 s at startup."""
 import importlib
+import os
 
 
 class _LazyModule:
@@ -12,3 +13,26 @@ class _LazyModule:
 
 
 requests = _LazyModule("requests")
+
+
+def save_response(response, dest_path):
+    """Stream an HTTP response into dest_path through a .part file. A body shorter than its
+    Content-Length (dropped connection) raises instead of leaving a truncated jar."""
+    part = dest_path + ".part"
+    try:
+        written = 0
+        with open(part, "wb") as f:
+            for chunk in response.iter_content(chunk_size=65536):
+                if chunk:
+                    f.write(chunk)
+                    written += len(chunk)
+        expected = response.headers.get("Content-Length")
+        if expected and not response.headers.get("Content-Encoding") and written != int(expected):
+            raise IOError(f"incomplete download: {written} of {expected} bytes")
+        os.replace(part, dest_path)  # replaces an existing file in one step
+    except BaseException:
+        try:
+            os.remove(part)
+        except OSError:
+            pass
+        raise

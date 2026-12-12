@@ -71,7 +71,6 @@ from profile_dialogs import (
 from content_browser import (
     DetailPanel,
     ModrinthBrowser,
-    ContentBrowserPanel,
     _MODRINTH_CACHE,
     _MODRINTH_CACHE_TTL,
 )
@@ -1905,6 +1904,7 @@ oLink.Save
             existing_matches = find_existing_mod_files(dest_dir, slug)
 
         overwrite = False
+        self._replaced_mod_file = None
         if existing_matches:
             old_file = existing_matches[0]
             src_name = "CurseForge" if source == "curseforge" else "Modrinth"
@@ -1918,10 +1918,8 @@ oLink.Save
             if reply != QMessageBox.Yes:
                 return
             overwrite = True
-            try:
-                os.remove(os.path.join(dest_dir, old_file))
-            except Exception:
-                pass
+            # removed in on_download_finished, once the new file is on disk
+            self._replaced_mod_file = os.path.join(dest_dir, old_file)
 
         self.detail_panel.download_btn.setText(tx("Downloading...", "İndiriliyor..."))
         self.detail_panel.download_btn.setEnabled(False)
@@ -1949,6 +1947,12 @@ oLink.Save
         if last_res and getattr(last_res, "already_exists", False):
             QMessageBox.information(self, tx("Already Installed", "Zaten Mevcut"), msg)
             return
+        old_file, self._replaced_mod_file = getattr(self, "_replaced_mod_file", None), None
+        if success and old_file and last_res and os.path.basename(old_file) != last_res.filename:
+            try:
+                os.remove(old_file)
+            except OSError:
+                pass
         if success:
             self._active_selected_profile_id = None
             pid, pdata = self.get_selected_profile()

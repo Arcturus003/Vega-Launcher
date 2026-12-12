@@ -6,7 +6,7 @@ import re
 import html
 import threading
 from typing import Optional, Sequence
-from net import requests
+from net import requests, save_response
 from version_info import __version__
 
 _DEFAULT_CF_KEY = base64.b64decode("JDJhJDEwJHd1QUp1Tlp1dGVkM05PUlZtcGdVQy5tOHNJLnB2MXRPUEtaeUJnTEZHanhGcC9icjBsWkND").decode("ascii")
@@ -317,7 +317,6 @@ class CurseForgeAPI:
     @classmethod
     def download_file(cls, url: str, dest_path: str) -> bool:
         """Download file with support for redirects to Forge CDN mirrors."""
-        part_path = f"{dest_path}.part"
         try:
             r = requests.get(
                 url,
@@ -327,19 +326,8 @@ class CurseForgeAPI:
                 allow_redirects=True,
             )
             r.raise_for_status()
-            with open(part_path, "wb") as f:
-                for chunk in r.iter_content(chunk_size=8192):
-                    if chunk:
-                        f.write(chunk)
-            if os.path.exists(dest_path):
-                os.remove(dest_path)
-            os.replace(part_path, dest_path)
+            save_response(r, dest_path)
             return True
         except Exception as e:
-            if os.path.exists(part_path):
-                try:
-                    os.remove(part_path)
-                except Exception:
-                    pass
             print(f"[CurseForgeAPI] download_file error: {e}")
             return False
