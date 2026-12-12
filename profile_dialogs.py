@@ -16,16 +16,7 @@ import i18n
 from i18n import tx, is_en
 from prism_meta_provider import DEFAULT_META_PROVIDER, MetaFetchWorker
 from prism_instance_importer import PrismInstanceImporter, InstanceImportWorkerThread, PrismInstanceInfo
-
-# Workers whose dialog closed while they still ran. Qt aborts the app if a running QThread is
-# destroyed, so they lose their parent and stay referenced here until they end.
-_PARKED_THREADS = []
-
-
-def _park_thread(thread):
-    _PARKED_THREADS[:] = [t for t in _PARKED_THREADS if not t.isFinished()]
-    thread.setParent(None)
-    _PARKED_THREADS.append(thread)
+from ui_components import park_thread
 
 class TokenValidationThread(QThread):
     validation_finished = Signal(dict)
@@ -915,20 +906,12 @@ class AddProfileDialog(QDialog):
         wait(500) could return while an HTTP fetch or file copy was still going."""
         meta, imp = self._meta_worker, self._import_worker
         self._meta_worker = self._import_worker = None
-        if meta and meta.isRunning():
-            try:
-                meta.versions_ready.disconnect()
-            except Exception:
-                pass
-            _park_thread(meta)
-        if imp and imp.isRunning():
-            try:
-                imp.progress.disconnect()
-                imp.finished_import.disconnect()
-            except Exception:
-                pass
-            imp.cancel()  # the importer removes its half-copied folder
-            _park_thread(imp)
+        if meta:
+            park_thread(meta, meta.versions_ready)
+        if imp:
+            if imp.isRunning():
+                imp.cancel()  # the importer removes its half-copied folder
+            park_thread(imp, imp.progress, imp.finished_import)
 
     def _on_save_clicked(self):
         self._cleanup_workers()

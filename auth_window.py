@@ -18,6 +18,7 @@ minecraft_launcher_lib = _LazyModule("minecraft_launcher_lib")  # loaded on firs
 
 from auth_vault import AuthenticationVault
 from i18n import tx, is_en
+from ui_components import park_thread
 
 CLIENT_ID = "00000000402b5328"
 REDIRECT_URI = "https://login.live.com/oauth20_desktop.srf"
@@ -536,13 +537,9 @@ class AccountLoginDialog(QDialog):
     def _fetch_avatar_preview(self):
         name = self.txt_offline_name.text().strip()
         if len(name) >= 3:
-            if self._preview_worker and self._preview_worker.isRunning():
-                try:
-                    self._preview_worker.preview_loaded.disconnect()
-                except Exception:
-                    pass
-                self._preview_worker.quit()
-                self._preview_worker.wait(300)
+            if self._preview_worker:
+                # dropping a running thread here aborted the app while typing during a slow fetch
+                park_thread(self._preview_worker, self._preview_worker.preview_loaded)
             self._preview_worker = SkinPreviewThread(name, parent=self)
             self._preview_worker.preview_loaded.connect(self._on_avatar_loaded)
             self._preview_worker.start()
@@ -572,21 +569,11 @@ class AccountLoginDialog(QDialog):
             self._clipboard_timer.stop()
         if hasattr(self, "_skin_timer") and self._skin_timer.isActive():
             self._skin_timer.stop()
-        if self._preview_worker and self._preview_worker.isRunning():
-            try:
-                self._preview_worker.preview_loaded.disconnect()
-            except Exception:
-                pass
-            self._preview_worker.quit()
-            self._preview_worker.wait(500)
+        if self._preview_worker:
+            park_thread(self._preview_worker, self._preview_worker.preview_loaded)
             self._preview_worker = None
-        if self._login_worker and self._login_worker.isRunning():
-            try:
-                self._login_worker.finished_login.disconnect()
-            except Exception:
-                pass
-            self._login_worker.quit()
-            self._login_worker.wait(1000)
+        if self._login_worker:
+            park_thread(self._login_worker, self._login_worker.finished_login)
             self._login_worker = None
 
     def accept(self):

@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from i18n import tx
+from ui_components import park_thread, safe_open_path
 
 
 @dataclass
@@ -50,6 +51,7 @@ class CrashAnalyzer:
     """
 
     JAVA_CLASS_VERSION_MAP = {
+        "69.0": "Java 25",
         "65.0": "Java 21",
         "61.0": "Java 17",
         "60.0": "Java 16",
@@ -80,11 +82,14 @@ class CrashAnalyzer:
         # 2. Check logs/latest.log
         latest_log = root / "logs" / "latest.log"
 
-        # 3. Check hs_err_pid*.log
+        # 3. Check hs_err_pid*.log: only when it is from this run, or an old JVM crash
+        #    would hide every later crash report and log
         hs_errs = list(root.glob("hs_err_pid*.log"))
         if hs_errs:
-            hs_errs.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-            return str(hs_errs[0]), True
+            newest_hs = max(hs_errs, key=lambda p: p.stat().st_mtime)
+            others = [os.path.getmtime(p) for p in (latest_crash, str(latest_log)) if p and os.path.isfile(p)]
+            if not others or newest_hs.stat().st_mtime >= max(others) - 10:
+                return str(newest_hs), True
 
         if latest_crash:
             if (
@@ -130,12 +135,14 @@ class CrashAnalyzer:
             file_size = os.path.getsize(log_path)
             buffer_size = min(file_size, 350000)
             with open(log_path, "rb") as f:
-                if file_size > buffer_size:
+                if file_size > buffer_size and not is_crash:
                     f.seek(file_size - buffer_size)
                 raw_bytes = f.read()
             text = raw_bytes.decode("utf-8", errors="replace")
             lines = text.splitlines(keepends=True)
-            content = "".join(lines[-600:])
+            # latest.log: the end matters. Crash reports put the exception at the top and
+            # a long mod list below it, so keep their head.
+            content = "".join(lines[:600] if is_crash else lines[-600:])
         except Exception as e:
             content = f"Error reading log file: {e}"
 
@@ -369,14 +376,15 @@ class CrashAnalyzer:
             return ""
         s = log_content
         # 1. Windows & Unix user directory paths (escape backslashes in replacement string)
-        s = re.sub(r'(?i)([a-z]:\\(?:users|documents and settings)\\[^\\/\s:;,]+)', r'C:\\Users\\<user>', s)
-        s = re.sub(r'(?i)(/(?:home|users)/[^\\/\s:;,]+)', r'/home/<user>', s)
+        s = re.sub(r'(?i)([a-z]:[\\/]+(?:users|documents and settings)[\\/]+)[^\\/\r\n:;,"\']+', r'\g<1><user>', s)
+        s = re.sub(r'(?i)(?<![a-z]:)(/(?:home|users)/[^\\/\s:;,]+)', r'/home/<user>', s)
         # 2. Auth tokens, access tokens, bearer headers
         s = re.sub(r'(?i)(bearer\s+)[a-zA-Z0-9_\-\.]{20,}', r'\g<1><redacted_token>', s)
         s = re.sub(r'(?i)([\?&]?(?:access_token|sessionToken|token|auth)=)[a-zA-Z0-9_\-\.]{16,}', r'\g<1><redacted>', s)
         # 3. Minecraft launcher argument session IDs
         s = re.sub(r'(?i)(--uuid\s+)[a-f0-9\-]{32,36}', r'\g<1><redacted_uuid>', s)
-        s = re.sub(r'(?i)(--accessToken\s+)[^\s]+', r'\g<1><redacted_token>', s)
+        s = re.sub(r'(?i)(--accessToken[\s=]+)[^\s]+', r'\g<1><redacted_token>', s)
+        s = re.sub(r'(?i)("(?:access_?token|refresh_?token)"\s*:\s*")[^"]+', r'\g<1><redacted>', s)
         return s
 
     @classmethod
@@ -733,7 +741,7 @@ class VegaCrashDetectiveModal(QDialog):
             f"Suggested Action: {self.report.suggested_action}\n"
             f"Culprit Mod: {self.report.culprit_mod or 'None'}\n\n"
             f"=== SESSION LOG ===\n"
-            f"{self.report.raw_log}\n"
+            f"{CrashAnalyzer.sanitize_log(self.report.raw_log)}\n"  # pasted into chats; no names or tokens
         )
         QApplication.clipboard().setText(txt)
         try:
@@ -745,17 +753,11 @@ class VegaCrashDetectiveModal(QDialog):
 
     def _on_open_folder_clicked(self):
         if self.report.log_file_path and os.path.exists(self.report.log_file_path):
-            folder = os.path.dirname(self.report.log_file_path)
-            os.startfile(folder)
+            safe_open_path(os.path.dirname(self.report.log_file_path))
 
     def _cleanup_worker(self):
-        if getattr(self, "_upload_thread", None) and self._upload_thread.isRunning():
-            try:
-                self._upload_thread.upload_finished.disconnect()
-            except Exception:
-                pass
-            self._upload_thread.quit()
-            self._upload_thread.wait(500)
+        if getattr(self, "_upload_thread", None):
+            park_thread(self._upload_thread, self._upload_thread.upload_finished)
             self._upload_thread = None
 
     def reject(self):

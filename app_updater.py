@@ -156,7 +156,7 @@ def launch_installer(path):
     if sys.platform == "win32":
         import ctypes
         rc = ctypes.windll.shell32.ShellExecuteW(None, "open", path, args, None, 1)
-        if rc <= 32:
+        if rc <= 32 and rc != 5:  # 5 = the user declined UAC; don't ask a second time
             rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", path, args, None, 1)
         return rc > 32
     return False
@@ -261,8 +261,8 @@ class AppUpdater(QObject):
         was_canceled = dlg.wasCanceled() if dlg else False
         if dlg:
             dlg.close()
-        if not ok:
-            if not was_canceled:
+        if not ok or was_canceled:  # Cancel can race the last chunk; it still means no install
+            if not ok and not was_canceled:
                 QMessageBox.warning(
                     self.window,
                     tx("Update", "Güncelleme", lang),
