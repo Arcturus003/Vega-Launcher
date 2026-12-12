@@ -223,9 +223,11 @@ class TestRepeatedClickGuards(unittest.TestCase):
 
                 panel.load_mods(mods_dir, {"name": "P1", "version": "1.20.1"}, "pid1")
                 self.assertEqual(spy_refresh.call_count, 2)
-                self.assertTrue(panel._is_batch_loading)
+                # Items are created in one pass (row widgets are lazy), so loading is already done
+                self.assertFalse(panel._is_batch_loading)
+                self.assertEqual(panel.mod_list.count(), 20)
 
-                # Calling load_mods while batch loading is still in progress must be a no-op
+                # Calling load_mods again on the unchanged, loaded profile must be a no-op
                 panel.load_mods(mods_dir, {"name": "P1", "version": "1.20.1"}, "pid1")
                 self.assertEqual(spy_refresh.call_count, 2)
                 gen1 = panel._mod_load_gen

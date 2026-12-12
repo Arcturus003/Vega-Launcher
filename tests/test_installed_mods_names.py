@@ -62,7 +62,7 @@ class PanelCase(unittest.TestCase):
 
     def row(self, prefix):
         for i in range(self.panel.mod_list.count()):
-            w = self.panel.mod_list.itemWidget(self.panel.mod_list.item(i))
+            w = self.panel._row_widget(self.panel.mod_list.item(i))  # headless panel: build the row on demand
             if w and os.path.basename(w.filepath).startswith(prefix):
                 return i, w
         raise AssertionError(prefix)
@@ -300,6 +300,65 @@ class TestUpdateAll(PanelCase):
         files = self.run_update_all(QMessageBox.No)
         self.assertEqual(files, ["1277995-9103929.jar", "322506-7588844.jar"])
 
+
+
+class TestLazyRows(unittest.TestCase):
+    """Only on-screen mod rows get a widget; filters and counts work from item data alone."""
+
+    def setUp(self):
+        from unittest import mock
+        i18n.set_language("tr")
+        self._net = mock.patch("mod_manager.ModrinthAPI.check_version_updates", return_value={})
+        self._net.start()
+        self.addCleanup(self._net.stop)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.mods_dir = os.path.join(self.tmp.name, "mods")
+        os.makedirs(self.mods_dir)
+        for i in range(60):
+            name = f"mod_{i:02d}.jar" + (".disabled" if i % 3 == 0 else "")
+            make_jar(os.path.join(self.mods_dir, name), {"x.txt": "x"})
+        self.panel = InstalledModsPanel()
+        self.panel.resize(500, 700)
+        self.panel.show()
+        self.panel.load_mods(self.mods_dir, {"version": "1.21.1", "loader": "fabric"}, "p", None)
+        for _ in range(5):
+            app.processEvents()
+
+    def tearDown(self):
+        import shiboken6
+        self.panel.stop_background_threads()
+        shiboken6.delete(self.panel)
+        self.tmp.cleanup()
+
+    def built(self):
+        lst = self.panel.mod_list
+        return [i for i in range(lst.count()) if lst.itemWidget(lst.item(i)) is not None]
+
+    def test_only_visible_rows_get_widgets(self):
+        built = self.built()
+        self.assertEqual(self.panel.mod_list.count(), 60)
+        self.assertIn(0, built)
+        self.assertLess(len(built), 30)
+        lst = self.panel.mod_list
+        lst.verticalScrollBar().setValue(lst.verticalScrollBar().maximum())
+        for _ in range(5):
+            app.processEvents()
+        self.assertIn(59, self.built())
+
+    def test_disabled_filter_counts_without_widgets(self):
+        self.panel.filter_chips["disabled"].click()
+        lst = self.panel.mod_list
+        visible = [i for i in range(lst.count()) if not lst.item(i).isHidden()]
+        self.assertEqual(len(visible), 20)
+        self.assertTrue(self.panel.filter_chips["disabled"].text().endswith("20"))
+
+    def test_toggle_updates_item_path(self):
+        from installed_mods import MOD_PATH_ROLE
+        item = self.panel.mod_list.item(1)
+        w = self.panel._row_widget(item)
+        w.toggle_mod()
+        self.assertTrue(item.data(MOD_PATH_ROLE).endswith(".disabled"))
+        self.assertTrue(os.path.exists(item.data(MOD_PATH_ROLE)))
 
 if __name__ == "__main__":
     unittest.main()
