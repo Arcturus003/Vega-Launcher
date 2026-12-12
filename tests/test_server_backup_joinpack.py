@@ -6,7 +6,7 @@ import unittest
 import zipfile
 
 from backup_manager import BackupManager, CloudUploadResult
-from join_pack import JoinPackError, build_join_pack, detect_pack_runtime, write_servers_dat
+from join_pack import JoinPackError, address_warning, build_join_pack, detect_pack_runtime, write_servers_dat
 
 
 def _write(path, data=b"x"):
@@ -121,14 +121,19 @@ class BackupTests(unittest.TestCase):
 
 
 class _FakeModrinth:
-    def __init__(self, url_for_sha512=None, fail=False):
+    def __init__(self, url_for_sha512=None, fail=False, client_side=None):
         self.url_for_sha512 = url_for_sha512 or {}
         self.fail = fail
+        self.client_side = client_side or {}  # {sha512: client_side}
 
     def get_versions_by_hashes(self, hashes, algorithm="sha512"):
         if self.fail:
             raise OSError("offline")
-        return {h: {"files": [{"hashes": {"sha512": h}, "url": u}]} for h, u in self.url_for_sha512.items() if h in hashes}
+        return {h: {"project_id": "p" + h[:6], "files": [{"hashes": {"sha512": h}, "url": u}]}
+                for h, u in self.url_for_sha512.items() if h in hashes}
+
+    def get_projects(self, ids):
+        return [{"id": "p" + h[:6], "client_side": side} for h, side in self.client_side.items() if "p" + h[:6] in ids]
 
 
 class JoinPackTests(unittest.TestCase):
@@ -195,6 +200,57 @@ class JoinPackTests(unittest.TestCase):
                               transport=_FakeModrinth(fail=True))
         self.assertEqual((res.linked, res.bundled), (0, 2))
         self.assertTrue(res.warning)
+
+    def test_server_only_mods_are_left_out_and_guide_is_written(self):
+        import hashlib
+        self._forge_server()
+        _write(os.path.join(self.srv, "mods", "srvonly.jar"), b"srvonly")
+        _write(os.path.join(self.srv, "server.properties"), b"online-mode=false\nwhite-list=true\n")
+        known, srv = hashlib.sha512(b"known").hexdigest(), hashlib.sha512(b"srvonly").hexdigest()
+        out = os.path.join(self.tmp.name, "Srv-join.mrpack")
+        res = build_join_pack(self.srv, "Srv", "a.ply.gg:1", out, lang="tr",
+                              transport=_FakeModrinth({known: "https://cdn/k.jar", srv: "https://cdn/s.jar"},
+                                                      client_side={known: "required", srv: "unsupported"}))
+        self.assertEqual((res.linked, res.bundled, res.server_only), (1, 1, ["srvonly.jar"]))
+        with zipfile.ZipFile(out) as z:
+            index = json.loads(z.read("modrinth.index.json"))
+            self.assertNotIn("overrides/mods/srvonly.jar", z.namelist())
+        self.assertEqual([f["path"] for f in index["files"]], ["mods/known.jar"])
+        self.assertEqual(res.guide_path, os.path.join(self.tmp.name, "Srv-join-KURULUM.txt"))
+        with open(res.guide_path, encoding="utf-8-sig") as f:
+            guide = f.read()
+        for needed in ("a.ply.gg:1", "1.20.1", "Forge 47.4.28", "Zip'ten Kur", "Prism", "Modrinth App",
+                       "çevrimdışı", "beyaz liste"):
+            self.assertIn(needed, guide)
+
+    def test_projects_lookup_failure_keeps_every_mod(self):
+        import hashlib
+        self._forge_server()
+        known = hashlib.sha512(b"known").hexdigest()
+        fake = _FakeModrinth({known: "https://cdn/k.jar"})
+        fake.get_projects = lambda ids: (_ for _ in ()).throw(OSError("down"))
+        res = build_join_pack(self.srv, "Srv", "a.ply.gg:1", os.path.join(self.tmp.name, "p.mrpack"), transport=fake)
+        self.assertEqual((res.linked, res.bundled, res.server_only), (1, 1, []))
+
+    def test_environment_field_marks_server_only(self):
+        from join_pack import _client_sides
+        fake = type("T", (), {"get_projects": staticmethod(lambda ids: [
+            {"id": "a", "client_side": "optional", "environment": ["server_only"]},
+            {"id": "b", "client_side": "optional", "environment": ["client_or_server_prefers_both"]}])})
+        sides = _client_sides(fake, {"h1": {"project_id": "a"}, "h2": {"project_id": "b"}})
+        self.assertEqual(sides, {"a": "unsupported", "b": "optional"})
+
+    def test_year_based_server_version_is_detected(self):
+        os.makedirs(os.path.join(self.srv, "versions", "26.1"))
+        os.makedirs(os.path.join(self.srv, "libraries", "net", "neoforged", "neoforge", "26.1.0.5"))
+        self.assertEqual(detect_pack_runtime(self.srv), ("26.1", "neoforge", "26.1.0.5"))
+
+    def test_address_warnings(self):
+        self.assertIsNone(address_warning("abc.ply.gg:25565"))
+        self.assertIsNone(address_warning("85.105.1.2"))
+        for local in ("localhost", "127.0.0.1:25565", "0.0.0.0", "[::1]:25565"):
+            self.assertIn("Playit", address_warning(local, "en"), local)
+        self.assertIn("Wi-Fi", address_warning("192.168.1.20:25565", "en"))
 
     def test_build_join_pack_unknown_version_raises(self):
         os.makedirs(self.srv)

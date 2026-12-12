@@ -5,15 +5,17 @@ Pure logic, no Qt: safe to run in a worker thread.
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import os
 import re
 import struct
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 
 from i18n import tx
+from mc_versions import _YEAR
 
 # libraries/<path> holding one folder per installed loader version; checked in priority order
 _LOADER_LIBS = (
@@ -22,7 +24,7 @@ _LOADER_LIBS = (
     ("quilt-loader", ("org", "quiltmc", "quilt-loader")),
     ("fabric-loader", ("net", "fabricmc", "fabric-loader")),
 )
-_MC_VERSION_RE = re.compile(r"^1\.\d+(\.\d+)?$")
+_MC_VERSION_RE = re.compile(r"^(1|" + _YEAR + r")\.\d+(\.\d+)?$")  # 1.21.1 and year-based 26.1
 
 
 class JoinPackError(Exception):
@@ -35,6 +37,8 @@ class JoinPackResult:
     linked: int
     bundled: int
     warning: Optional[str] = None
+    server_only: list[str] = field(default_factory=list)  # left out: Modrinth marks them unsupported on clients
+    guide_path: Optional[str] = None
 
 
 def _version_key(v: str):
@@ -119,7 +123,7 @@ def build_join_pack(server_dir: str, server_name: str, address: str, out_path: s
                 if name.lower().endswith(".jar") and os.path.isfile(path):
                     jars.append((name, path, *_hash_file(path)))
 
-    matches, warning = {}, None
+    matches, warnings = {}, []
     if jars:
         if transport is None:
             from mod_manager import ModrinthAPI
@@ -128,21 +132,31 @@ def build_join_pack(server_dir: str, server_name: str, address: str, out_path: s
             matches = transport.get_versions_by_hashes([j[3] for j in jars], algorithm="sha512") or {}
         except Exception:
             matches = {}
-            warning = tx("Modrinth could not be reached; all mods were packed as files, so the pack may be large.",
-                         "Modrinth'e ulaşılamadı; tüm modlar dosya olarak eklendi, paket büyük olabilir.", lang)
+            warnings.append(tx("Modrinth could not be reached; all mods were packed as files, so the pack may be large.",
+                               "Modrinth'e ulaşılamadı; tüm modlar dosya olarak eklendi, paket büyük olabilir.", lang))
+    client_side = _client_sides(transport, matches)
 
-    files, bundled = [], []
+    files, bundled, server_only = [], [], []
     for name, path, sha1, sha512, size in jars:
+        version = matches.get(sha512) or {}
+        if client_side.get(version.get("project_id")) == "unsupported":
+            server_only.append(name)  # server-only mods crash or do nothing on a client
+            continue
         url = None
-        for f in (matches.get(sha512) or {}).get("files", []):
+        for f in version.get("files", []):
             if (f.get("hashes") or {}).get("sha512") == sha512 and f.get("url"):
                 url = f["url"]
                 break
         if url:
             files.append({"path": f"mods/{name}", "hashes": {"sha1": sha1, "sha512": sha512},
+                          "env": {"client": "required", "server": "required"},
                           "downloads": [url], "fileSize": size})
         else:
-            bundled.append((name, path))
+            bundled.append((name, path))  # not on Modrinth: its side is unknown, and a missing mod blocks joining
+
+    address_note = address_warning(address, lang)
+    if address_note:
+        warnings.insert(0, address_note)
 
     index = {"formatVersion": 1, "game": "minecraft", "versionId": "1.0.0",
              "name": server_name, "files": files, "dependencies": dependencies}
@@ -158,4 +172,154 @@ def build_join_pack(server_dir: str, server_name: str, address: str, out_path: s
     finally:
         if os.path.exists(tmp_path):
             os.remove(tmp_path)
-    return JoinPackResult(path=out_path, linked=len(files), bundled=len(bundled), warning=warning)
+
+    result = JoinPackResult(path=out_path, linked=len(files), bundled=len(bundled),
+                            warning="\n".join(warnings) or None, server_only=server_only)
+    props = read_server_properties(server_dir)
+    guide = install_guide_text(server_name, address, mc_version, dep_key, loader_version, result,
+                               online_mode=props.get("online-mode", "true").lower() != "false",
+                               whitelist=props.get("white-list", "false").lower() == "true", lang=lang)
+    guide_path = os.path.splitext(out_path)[0] + tx("-INSTALL.txt", "-KURULUM.txt", lang)
+    try:
+        with open(guide_path, "w", encoding="utf-8-sig", newline="\r\n") as f:  # BOM + CRLF: Notepad shows Turkish letters
+            f.write(guide)
+        result.guide_path = guide_path
+    except OSError:
+        pass  # the pack itself is ready; the guide is a convenience
+    return result
+
+
+def _client_sides(transport, matches: dict) -> dict:
+    """{project_id: client_side} for matched mods; empty when the lookup fails (then nothing is left out)."""
+    ids = sorted({v.get("project_id") for v in matches.values() if isinstance(v, dict) and v.get("project_id")})
+    if not ids or not hasattr(transport, "get_projects"):
+        return {}
+    try:
+        projects = [p for p in transport.get_projects(ids) or [] if isinstance(p, dict)]
+    except Exception:
+        return {}
+    # "environment" replaces the deprecated client_side; e.g. LuckPerms: ["server_only"] / "unsupported"
+    return {p.get("id"): "unsupported" if any("server_only" in str(e) for e in p.get("environment") or [])
+            else p.get("client_side") for p in projects}
+
+
+def read_server_properties(server_dir: str) -> dict:
+    props = {}
+    try:
+        with open(os.path.join(server_dir, "server.properties"), encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if line and not line.startswith("#") and "=" in line:
+                    key, val = line.split("=", 1)
+                    props[key.strip()] = val.strip()
+    except OSError:
+        pass
+    return props
+
+
+def address_warning(address: str, lang: str = "tr") -> Optional[str]:
+    """Why friends may not reach `address`, or None for a public address/hostname."""
+    host = address.strip()
+    if host.startswith("["):
+        host = host[1:].split("]", 1)[0]
+    elif host.count(":") == 1:
+        host = host.split(":", 1)[0]
+    if host.lower() == "localhost":
+        return tx("The address is \"localhost\": it only works on this computer. Start Playit and use its address.",
+                  "Adres \"localhost\": yalnızca bu bilgisayarda çalışır. Playit'i başlatıp onun adresini kullan.", lang)
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return None  # a hostname such as xyz.ply.gg
+    if ip.is_loopback or ip.is_unspecified:
+        return tx(f"The address {host} only works on this computer. Start Playit and use its address.",
+                  f"{host} adresi yalnızca bu bilgisayarda çalışır. Playit'i başlatıp onun adresini kullan.", lang)
+    if ip.is_private:
+        return tx(f"{host} is a home-network address: only friends on the same Wi-Fi/network can join with it.",
+                  f"{host} bir ev ağı adresi: yalnızca aynı Wi-Fi/ağdaki arkadaşlar bununla girebilir.", lang)
+    return None
+
+
+def recommended_ram_gb(mod_count: int) -> int:
+    if mod_count == 0:
+        return 2
+    if mod_count <= 40:
+        return 4
+    if mod_count <= 120:
+        return 6
+    return 8
+
+
+_LOADER_NAMES = {"neoforge": "NeoForge", "forge": "Forge", "fabric-loader": "Fabric", "quilt-loader": "Quilt"}
+
+
+def install_guide_text(server_name, address, mc_version, dep_key, loader_version, result: JoinPackResult,
+                       online_mode: bool = True, whitelist: bool = False, lang: str = "tr") -> str:
+    """The step-by-step text that goes next to the pack for friends."""
+    t = lambda en, tr: tx(en, tr, lang)  # noqa: E731
+    pack = os.path.basename(result.path)
+    mods = result.linked + result.bundled
+    loader = f"{_LOADER_NAMES.get(dep_key, dep_key)} {loader_version}" if dep_key else t("none (vanilla)", "yok (vanilla)")
+    lines = [
+        t(f"{server_name} - setup for friends", f"{server_name} - arkadaşlar için kurulum"),
+        "=" * 50,
+        t(f"Server address : {address}", f"Sunucu adresi  : {address}"),
+        f"Minecraft      : {mc_version}",
+        t(f"Mod loader     : {loader}", f"Mod yükleyici  : {loader}"),
+        t(f"Pack file      : {pack} ({mods} mods)", f"Paket dosyası  : {pack} ({mods} mod)"),
+        "",
+        t("WHAT YOU NEED", "GEREKENLER"),
+    ]
+    if online_mode:
+        lines.append(t("- A Minecraft: Java Edition account (the server checks accounts; Bedrock/console accounts cannot join).",
+                       "- Minecraft: Java Edition hesabı (sunucu hesap doğruluyor; Bedrock/konsol hesabıyla girilemez)."))
+    else:
+        lines.append(t("- No Microsoft account check: the server is in offline mode, a player name is enough.",
+                       "- Microsoft hesap kontrolü yok: sunucu çevrimdışı modda, oyuncu adı yeterli."))
+    lines += [
+        t("- One of these launchers: Vega Launcher, Prism Launcher or Modrinth App (the CurseForge app cannot open .mrpack).",
+          "- Şu başlatıcılardan biri: Vega Launcher, Prism Launcher veya Modrinth App (CurseForge uygulaması .mrpack açamaz)."),
+        t(f"- About {recommended_ram_gb(mods)} GB of RAM for the game (set it in the profile/instance settings).",
+          f"- Oyuna yaklaşık {recommended_ram_gb(mods)} GB RAM ayır (profil/örnek ayarlarından)."),
+        t("- No separate Java install: these launchers download the right Java themselves.",
+          "- Ayrıca Java kurmana gerek yok: bu başlatıcılar doğru Java'yı kendileri indirir."),
+    ]
+    if result.linked:
+        lines.append(t(f"- Internet on first install: {result.linked} mods are downloaded from Modrinth.",
+                       f"- İlk kurulumda internet: {result.linked} mod Modrinth'ten indirilir."))
+    lines += [
+        "",
+        t("INSTALL (pick one)", "KURULUM (birini seç)"),
+        t(f"A) Vega Launcher: Profiles screen > \"Install Zip\" > choose {pack} > the profile is created > Play.",
+          f"A) Vega Launcher: Profiller ekranı > \"Zip'ten Kur\" > {pack} dosyasını seç > profil oluşur > Oyna."),
+        t(f"B) Prism Launcher: Add Instance > Import > choose {pack} > OK > Launch.",
+          f"B) Prism Launcher: Add Instance (Örnek Ekle) > Import (İçe Aktar) > {pack} dosyasını seç > OK > Launch."),
+        t(f"C) Modrinth App: + (Create instance) > Import from file > choose {pack} > Play.",
+          f"C) Modrinth App: + (Create instance) > Import from file > {pack} dosyasını seç > Play."),
+        t("Use the new profile/instance as it is: adding, removing or updating mods breaks joining.",
+          "Kurulan profili olduğu gibi kullan: mod eklemek, silmek veya güncellemek sunucuya girmeyi bozar."),
+        "",
+        t("JOIN", "BAĞLANMA"),
+        t(f"1. Start the game > Multiplayer. \"{server_name}\" is already in the list.",
+          f"1. Oyunu başlat > Çok Oyunculu (Multiplayer). \"{server_name}\" listede hazır gelir."),
+        t(f"2. If it is missing: Add Server > address: {address}",
+          f"2. Listede yoksa: Sunucu Ekle (Add Server) > adres: {address}"),
+    ]
+    if whitelist:
+        lines.append(t("3. The server has a whitelist: send your exact player name to the server owner before joining.",
+                       "3. Sunucuda beyaz liste açık: girmeden önce oyuncu adını tam olarak sunucu sahibine gönder."))
+    if result.warning:
+        lines += ["", t("NOTE", "NOT"), *[f"- {w}" for w in result.warning.splitlines()]]
+    lines += [
+        "",
+        t("PROBLEMS", "SORUN ÇÖZME"),
+        t("- \"Mismatched mods\" / \"missing registry entries\": the server's mods changed; ask for the new pack and install it.",
+          "- \"Mismatched mods\" / \"missing registry entries\": sunucunun modları değişmiş; yeni paketi iste ve onu kur."),
+        t("- \"Outdated client/server\": do not change the Minecraft or loader version of the installed profile.",
+          "- \"Outdated client/server\": kurulan profilin Minecraft veya yükleyici sürümünü değiştirme."),
+        t("- \"Connection timed out\" / \"refused\": make sure the server is running; a Playit address can change, ask for the current one.",
+          "- \"Connection timed out\" / \"refused\": sunucunun açık olduğundan emin ol; Playit adresi değişebilir, güncel adresi sor."),
+        t("- \"Failed to verify username\": sign in with your Microsoft account in the launcher.",
+          "- \"Failed to verify username\": başlatıcıda Microsoft hesabınla giriş yap."),
+    ]
+    return "\n".join(lines) + "\n"

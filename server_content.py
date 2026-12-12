@@ -220,6 +220,12 @@ class ServerContentMixin:
                  "Send it to your friends; they install it with \"Install Zip\" (or Prism / Modrinth App).",
                  f"Paket hazır: {result.linked} mod Modrinth bağlantısı, {result.bundled} mod dosya olarak eklendi.\n{result.path}\n\n"
                  "Arkadaşlarına gönder; \"Zip'ten Kur\" ile (veya Prism / Modrinth App ile) kurabilirler.")
+        if result.server_only:
+            msg += "\n\n" + tx(f"Left out {len(result.server_only)} server-only mod(s): {', '.join(result.server_only)}",
+                              f"Yalnızca sunucuda çalışan {len(result.server_only)} mod pakete konmadı: {', '.join(result.server_only)}")
+        if result.guide_path:
+            msg += "\n\n" + tx(f"Setup guide for your friends (send it with the pack):\n{result.guide_path}",
+                              f"Arkadaşların için kurulum metni (paketle birlikte gönder):\n{result.guide_path}")
         if result.warning:
             msg += "\n\n" + result.warning
         self.lbl_mod_status.setText(tx("Join pack ready!", "Katılım paketi hazır!"))

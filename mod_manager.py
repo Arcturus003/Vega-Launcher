@@ -248,6 +248,17 @@ class ModrinthAPI:
         return response.json()
 
     @staticmethod
+    def get_projects(project_ids):
+        """Project objects (with client_side/server_side) for many ids in one request. Raises on errors."""
+        response = ModrinthAPI._get(
+            f"{ModrinthAPI.BASE_URL}/projects",
+            params={"ids": json.dumps(list(project_ids))},
+            timeout=30,
+        )
+        response.raise_for_status()
+        return response.json()
+
+    @staticmethod
     def check_version_updates(file_hashes, loaders=None, game_versions=None, algorithm="sha1"):
         """{hash: latest compatible version} via /version_files/update. Raises on network/API errors."""
         payload = {"hashes": list(file_hashes), "algorithm": algorithm}
