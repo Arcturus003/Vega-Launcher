@@ -7,11 +7,14 @@ from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QThread, Signal  # noqa: E402
-from PySide6.QtWidgets import QApplication, QProgressDialog  # noqa: E402
+from PySide6.QtWidgets import QApplication, QProgressDialog, QPushButton  # noqa: E402
 
 import java_provisioner  # noqa: E402
+import settings_page  # noqa: E402
+import theme_manager  # noqa: E402
 from java_provisioner import JavaProvisioner, is_java_executable_name, swap_in_dir  # noqa: E402
 from launch_pipeline import GameLaunchPipeline  # noqa: E402
+from settings_page import compute_ram_safe_range, get_total_ram_gb  # noqa: E402
 
 
 class JavaPathTests(unittest.TestCase):
@@ -138,6 +141,240 @@ class SettingsWindowTests(unittest.TestCase):
         self.assertIn(th, stopped)
         th.release.set()
         self.assertTrue(QThread.wait(th, 5000))
+
+    def test_theme_names_and_keys(self):
+        expected_keys = [
+            "electric_amethyst", "ender_pearl", "nether_crimson", "emerald_lush", "sculk_dark"
+        ]
+        self.assertEqual(list(theme_manager.THEMES.keys()), expected_keys)
+        self.assertEqual(
+            dict(theme_manager.get_theme_names("tr")),
+            {
+                "electric_amethyst": "End Ametisti",
+                "ender_pearl": "Ender Gözü",
+                "nether_crimson": "Nether Közü",
+                "emerald_lush": "Yemyeşil Mağara",
+                "sculk_dark": "Sculk Yankısı",
+            },
+        )
+        self.assertEqual(
+            dict(theme_manager.get_theme_names("en")),
+            {
+                "electric_amethyst": "End Amethyst",
+                "ender_pearl": "Eye of Ender",
+                "nether_crimson": "Nether Ember",
+                "emerald_lush": "Lush Cave",
+                "sculk_dark": "Sculk Echo",
+            },
+        )
+
+    def test_theme_cards_selection_and_language_update(self):
+        w = self.w
+        self.assertEqual(len(w.theme_cards), 5)
+        self.assertTrue(w.theme_button_group.exclusive())
+        for key, btn in w.theme_cards.items():
+            self.assertIsInstance(btn, QPushButton)
+            self.assertTrue(btn.isCheckable())
+
+        # Clicking a card updates settings, saves config, and keeps exclusive selection
+        w.theme_cards["nether_crimson"].click()
+        self.assertEqual(w.settings["theme"], "nether_crimson")
+        self.assertEqual(w.combo_theme.currentData(), "nether_crimson")
+        self.assertTrue(w.theme_cards["nether_crimson"].isChecked())
+        self.assertEqual(sum(1 for b in w.theme_cards.values() if b.isChecked()), 1)
+
+        # Language change updates every card label without losing active theme
+        w.apply_language("en")
+        self.assertEqual(w.combo_theme.labels["nether_crimson"].text(), "Nether Ember")
+        self.assertEqual(w.combo_theme.labels["sculk_dark"].text(), "Sculk Echo")
+        self.assertTrue(w.theme_cards["nether_crimson"].isChecked())
+
+        w.apply_language("tr")
+        self.assertEqual(w.combo_theme.labels["nether_crimson"].text(), "Nether Közü")
+        self.assertEqual(w.combo_theme.labels["emerald_lush"].text(), "Yemyeşil Mağara")
+        self.assertTrue(w.theme_cards["nether_crimson"].isChecked())
+
+        # Restore default theme for subsequent tests
+        w.theme_cards["electric_amethyst"].click()
+        self.assertEqual(w.settings["theme"], "electric_amethyst")
+
+    def test_category_sidebar_stack_and_field_distribution(self):
+        w = self.w
+        self.assertEqual(w.settings_cat_nav.width(), 212)
+        self.assertEqual(w.settings_content_col.maximumWidth(), 720)
+        self.assertEqual(len(w.settings_cat_buttons), 6)
+        self.assertEqual(w.settings_stack.count(), 6)
+        self.assertTrue(w.settings_cat_group.exclusive())
+        for btn in w.settings_cat_buttons:
+            self.assertTrue(btn.icon().isNull())
+
+        w.apply_language("tr")
+        self.assertEqual(
+            [b.text() for b in w.settings_cat_buttons],
+            [
+                "Genel && Dil",
+                "Java && Bellek",
+                "Hesaplar",
+                "Görünüm && Tema",
+                "Ses && Performans",
+                "Depolama && Güncelleme",
+            ],
+        )
+
+        # Clicking each category button switches the QStackedWidget
+        for idx, btn in enumerate(w.settings_cat_buttons):
+            btn.click()
+            self.assertEqual(w.settings_stack.currentIndex(), idx)
+            self.assertTrue(btn.isChecked())
+
+        # Verify every existing setting control lives in its expected category page
+        expected_parents = [
+            (0, [w.combo_lang, w.combo_winsize, w.combo_onlaunch]),
+            (1, [w.temurin_container, w.line_java_path, w.spin_default_ram, w.btn_apply_ram_all, w.line_jvm_args]),
+            (2, [w.lbl_acc_status, w.btn_acc_login, w.btn_acc_logout]),
+            (3, [w.combo_theme, w.check_particles, w.combo_particle_preset, w.slider_particle_opacity, w.btn_choose_bg, w.btn_reset_bg]),
+            (4, [w.check_sounds, w.slider_volume, w.btn_test_sound]),
+            (5, [w.btn_f_mc, w.btn_f_prof, w.btn_f_srv, w.btn_clear_cache, w.btn_check_updates]),
+        ]
+        for idx, widgets in expected_parents:
+            page = w.settings_stack.widget(idx)
+            for widget in widgets:
+                self.assertTrue(page.isAncestorOf(widget), f"{widget} not in category {idx}")
+
+        # Language switch translates category buttons without changing active index
+        w.settings_cat_buttons[1].click()
+        w.apply_language("en")
+        self.assertEqual(w.settings_cat_buttons[1].text(), "Java && Memory")
+        self.assertEqual(w.settings_stack.currentIndex(), 1)
+        w.apply_language("tr")
+        self.assertEqual(w.settings_cat_buttons[1].text(), "Java && Bellek")
+
+        # Theme switch syncs category nav left accent bar
+        w.theme_cards["emerald_lush"].click()
+        self.assertIn("#34D399", w.settings_cat_nav.styleSheet())
+        w.theme_cards["electric_amethyst"].click()
+        self.assertIn("#A855F7", w.settings_cat_nav.styleSheet())
+
+    def test_java_runtime_status_chips(self):
+        w = self.w
+        self.assertEqual(sorted(w._temurin_rows.keys()), [8, 17, 21, 25])
+        w.apply_language("tr")
+        w._apply_temurin_statuses({
+            8: {"installed": True, "is_portable": True, "version_str": "1.8.0_402"},
+            17: {"installed": True, "is_portable": False, "version_str": "17.0.10"},
+            21: {"installed": False, "is_portable": False, "version_str": ""},
+            25: {"installed": False, "is_portable": False, "version_str": ""},
+        })
+        self.assertEqual(w._temurin_rows[8]["status"].text(), "Kurulu")
+        self.assertIn("#34D399", w._temurin_rows[8]["status"].styleSheet())
+        self.assertEqual(w._temurin_rows[8]["btn"].text(), "Yeniden kur")
+
+        self.assertIn("#34D399", w._temurin_rows[17]["status"].styleSheet())
+        self.assertEqual(w._temurin_rows[17]["btn"].text(), "Dahili kur")
+
+        self.assertEqual(w._temurin_rows[21]["status"].text(), "Eksik")
+        self.assertIn("#FBBF24", w._temurin_rows[21]["status"].styleSheet())
+        self.assertEqual(w._temurin_rows[21]["btn"].text(), "İndir")
+
+    def test_ram_safe_range_indicator_ui(self):
+        w = self.w
+        prev_total = w._total_ram_gb
+        prev_ram = w.spin_default_ram.value()
+        try:
+            # Hidden when total physical RAM is unavailable
+            w._total_ram_gb = None
+            w._update_ram_safe_indicator(4096, "tr")
+            self.assertTrue(w.ram_safe_container.isHidden())
+
+            # Visible and updates live with spin_default_ram on a 16 GB system
+            w._total_ram_gb = 16
+            w.apply_language("tr")
+            w.spin_default_ram.setValue(6144)
+            self.assertFalse(w.ram_safe_container.isHidden())
+            self.assertEqual(w.ram_safe_bar.height(), 6)
+            self.assertEqual(w.lbl_ram_safe_range.text(), "Sistemde 16 GB var · güvenli aralık 2–12 GB")
+            self.assertIn("#94A3B8", w.lbl_ram_safe_range.styleSheet())
+
+            # Out of safe range (too high & too low) -> yellow warning + suffix
+            w.spin_default_ram.setValue(14336)
+            self.assertEqual(
+                w.lbl_ram_safe_range.text(),
+                "Sistemde 16 GB var · güvenli aralık 2–12 GB · önerilenin dışında",
+            )
+            self.assertIn("#FBBF24", w.lbl_ram_safe_range.styleSheet())
+
+            w.spin_default_ram.setValue(1536)
+            self.assertIn("önerilenin dışında", w.lbl_ram_safe_range.text())
+            self.assertIn("#FBBF24", w.lbl_ram_safe_range.styleSheet())
+
+            # Language switch updates label
+            w.apply_language("en")
+            self.assertEqual(
+                w.lbl_ram_safe_range.text(),
+                "System has 16 GB · safe range 2–12 GB · outside recommended",
+            )
+            w.apply_language("tr")
+
+            # Theme switch updates 2px marker color and paintEvent renders cleanly
+            w.theme_cards["emerald_lush"].click()
+            self.assertEqual(w.ram_safe_bar._marker_color.name().lower(), "#34d399")
+            w.ram_safe_bar.resize(300, 6)
+            self.assertFalse(w.ram_safe_bar.grab().isNull())
+            w.theme_cards["electric_amethyst"].click()
+        finally:
+            w._total_ram_gb = prev_total
+            w.spin_default_ram.setValue(prev_ram)
+
+
+class RamSafeRangeCalculationTests(unittest.TestCase):
+    def test_unavailable_total_returns_none(self):
+        self.assertIsNone(compute_ram_safe_range(None, 4096))
+        self.assertIsNone(compute_ram_safe_range(0, 4096))
+        self.assertIsNone(compute_ram_safe_range(-8, 4096))
+
+    def test_safe_range_formula_bounds(self):
+        self.assertEqual(
+            (compute_ram_safe_range(4, 2048)["min_gb"], compute_ram_safe_range(4, 2048)["max_gb"]),
+            (2, 2),
+        )
+        self.assertEqual(
+            (compute_ram_safe_range(8, 4096)["min_gb"], compute_ram_safe_range(8, 4096)["max_gb"]),
+            (2, 4),
+        )
+        self.assertEqual(
+            (compute_ram_safe_range(16, 6144)["min_gb"], compute_ram_safe_range(16, 6144)["max_gb"]),
+            (2, 12),
+        )
+        # 32 - 4 = 28, capped at 75% of 32 = 24
+        self.assertEqual(
+            (compute_ram_safe_range(32, 8192)["min_gb"], compute_ram_safe_range(32, 8192)["max_gb"]),
+            (2, 24),
+        )
+
+    def test_in_safe_range_and_ratios(self):
+        low = compute_ram_safe_range(16, 1536)
+        self.assertFalse(low["in_safe_range"])
+        self.assertAlmostEqual(low["safe_start"], 2 / 16)
+        self.assertAlmostEqual(low["safe_end"], 12 / 16)
+        self.assertAlmostEqual(low["selected_ratio"], 1.5 / 16)
+
+        edge_lo = compute_ram_safe_range(16, 2048)
+        edge_hi = compute_ram_safe_range(16, 12288)
+        self.assertTrue(edge_lo["in_safe_range"])
+        self.assertTrue(edge_hi["in_safe_range"])
+
+        high = compute_ram_safe_range(16, 12800)
+        self.assertFalse(high["in_safe_range"])
+
+        over_total = compute_ram_safe_range(8, 16384)
+        self.assertEqual(over_total["selected_ratio"], 1.0)
+
+    def test_get_total_ram_gb_returns_positive_int_or_none_on_error(self):
+        val = get_total_ram_gb()
+        self.assertIsInstance(val, int)
+        self.assertGreater(val, 0)
+        with mock.patch.object(settings_page.ctypes, "sizeof", side_effect=OSError("fail")):
+            self.assertIsNone(get_total_ram_gb())
 
 
 if __name__ == "__main__":

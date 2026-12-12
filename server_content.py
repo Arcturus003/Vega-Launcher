@@ -516,11 +516,34 @@ class ServerContentMixin:
             and props == current
             and os.path.exists(os.path.join(self.server_dir, "server.properties"))
         ):
+            self._flash_save_button(tx("No changes", "Değişiklik yok"))
             return
-        inst.write_properties(props)
+        try:
+            inst.write_properties(props)
+        except (OSError, UnicodeError) as e:
+            self.log(tx(f"[ERROR] Could not save settings: {e}", f"[HATA] Ayarlar kaydedilemedi: {e}"))
+            QMessageBox.warning(self, tx("Save failed", "Kaydedilemedi"), str(e))
+            return
         self._last_saved_props = (self.server_dir, props)
         self.log(tx("[INFO] Settings saved.", "[BİLGİ] Ayarlar kaydedildi."))
+        running = bool(self.server_thread and self.server_thread.is_running)
+        self._flash_save_button(tx("Saved — restart to apply", "Kaydedildi — uygulamak için yeniden başlat")
+                                if running else tx("Saved ✓", "Kaydedildi ✓"))
         self.update_dashboard_cards()
+
+    def _flash_save_button(self, text):
+        """The save button lives on the Settings tab, the log on Console; show the result where the click was."""
+        btn = getattr(self, "btn_save_settings", None)
+        if btn is None:
+            return
+        btn.setText(text)
+        timer = getattr(self, "_save_flash_timer", None)
+        if timer is None:  # one timer, restarted per click, so a second save isn't wiped early
+            from PySide6.QtCore import QTimer
+            timer = self._save_flash_timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.timeout.connect(lambda: btn.setText(tx("Save Settings", "Ayarları Kaydet")))
+        timer.start(2500)
 
     def refresh_backup_list(self):
         self.backup_list.clear()
@@ -638,6 +661,7 @@ class ServerContentMixin:
             except Exception:
                 pass
             self.btn_restore_backup.setEnabled(False)
+            self._set_restore_lock(True)  # starting/switching/deleting mid-extract would corrupt the world
             self.log(tx(f"[INFO] Restoring {selected.text()}...", f"[BİLGİ] {selected.text()} geri yükleniyor..."))
             
             if not hasattr(self, '_api_threads'): self._api_threads = []
@@ -649,8 +673,74 @@ class ServerContentMixin:
             thread.restore_finished.connect(self.on_restore_finished)
             thread.start()
 
+    def delete_backup(self):
+        if not self.server_dir:
+            return
+        selected = self.backup_list.currentItem()
+        if not selected:
+            QMessageBox.information(
+                self,
+                tx("No backup selected", "Yedek seçilmedi"),
+                tx("Please select a backup to delete.", "Lütfen silinecek bir yedek seçin."),
+            )
+            return
+
+        filename = selected.text().strip()
+        backups_dir = os.path.join(self.server_dir, "backups")
+        real_backups_dir = os.path.realpath(backups_dir)
+        real_target = os.path.realpath(os.path.join(backups_dir, filename))
+        in_backups = os.path.normcase(real_target).startswith(os.path.normcase(real_backups_dir + os.sep))
+        if not in_backups or not real_target.lower().endswith(".zip") or not os.path.isfile(real_target):
+            QMessageBox.warning(
+                self,
+                tx("Security Warning", "Güvenlik Uyarısı"),
+                tx(
+                    "Selected backup file is invalid or outside the backups folder.",
+                    "Seçilen yedek dosyası geçersiz veya yedekler klasörü dışında.",
+                ),
+            )
+            return
+
+        reply = QMessageBox.question(
+            self,
+            tx("Delete Backup", "Yedeği Sil"),
+            tx(
+                f"Delete backup '{filename}' permanently? This action cannot be undone.",
+                f"'{filename}' yedeği kalıcı olarak silinsin mi? Bu işlem geri alınamaz.",
+            ),
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if reply != QMessageBox.Yes:
+            return
+
+        try:
+            os.remove(real_target)
+            try:
+                SoundManager.get_instance().play_break()
+            except Exception:
+                pass
+            self.log(tx(f"[INFO] Backup deleted: {filename}", f"[BİLGİ] Yedek silindi: {filename}"))
+            self.refresh_backup_list()
+        except OSError as e:
+            self.log(tx(f"[ERROR] Could not delete backup: {e}", f"[HATA] Yedek silinemedi: {e}"))
+            QMessageBox.warning(
+                self,
+                tx("Error", "Hata"),
+                tx(f"Could not delete backup:\n{e}", f"Yedek silinemedi:\n{e}"),
+            )
+
+    def _set_restore_lock(self, locked):
+        for name in ("btn_start", "server_selector", "btn_delete_server", "btn_take_backup", "btn_delete_backup",
+                     "btn_change_software", "btn_new_server", "btn_import_profile", "btn_save_settings",
+                     "btn_download_mod", "btn_join_pack", "btn_remove_installed_mod"):
+            w = getattr(self, name, None)
+            if w is not None:
+                w.setEnabled(not locked and (bool(self.server_dir) or name in ("btn_new_server", "btn_import_profile", "server_selector")))
+
     def on_restore_finished(self, success, message):
         self.btn_restore_backup.setEnabled(True)
+        self._set_restore_lock(False)
         if success:
             try:
                 from sound_manager import SoundManager
@@ -660,8 +750,10 @@ class ServerContentMixin:
             self.log(tx(f"[INFO] {message}", f"[BİLGİ] {message}"))
             # The archive may have restored server.properties, mods and player files
             self.load_server_properties()
+            self.refresh_installed_mods_list()
             self.refresh_player_list()
             self.update_dashboard_cards()
+            QMessageBox.information(self, tx("Restore complete", "Geri yükleme tamamlandı"), message)
         else:
             try:
                 from sound_manager import SoundManager
@@ -669,6 +761,7 @@ class ServerContentMixin:
             except Exception:
                 pass
             self.log(tx(f"[ERROR] {message}", f"[HATA] {message}"))
+            QMessageBox.warning(self, tx("Restore failed", "Geri yükleme başarısız"), message)
 
     def search_modrinth(self):
         if not self.btn_search_mod.isEnabled(): return
@@ -756,6 +849,7 @@ class ServerContentMixin:
                 pass
             self.lbl_mod_status.setText(tx("Download completed!", "İndirme tamamlandı!"))
             self.log(tx(f"[INFO] {message}", f"[BİLGİ] {message}"))
+            self.refresh_installed_mods_list()
             self.update_dashboard_cards()
         else:
             try:
@@ -765,6 +859,133 @@ class ServerContentMixin:
                 pass
             self.lbl_mod_status.setText(tx("Download failed!", "İndirme başarısız!"))
             self.log(tx(f"[ERROR] {message}", f"[HATA] {message}"))
+
+    def _get_installed_mods_dir(self) -> str:
+        if not self.server_dir:
+            return ""
+        mods_dir = os.path.join(self.server_dir, "mods")
+        if os.path.isdir(mods_dir):
+            return mods_dir
+        plugins_dir = os.path.join(self.server_dir, "plugins")
+        if os.path.isdir(plugins_dir):
+            return plugins_dir
+        return ""
+
+    def refresh_installed_mods_list(self):
+        if not hasattr(self, "installed_mod_list"):
+            return
+        self.installed_mod_list.clear()
+        target_dir = self._get_installed_mods_dir()
+        if not target_dir:
+            return
+        try:
+            entries = sorted(
+                (
+                    f for f in os.listdir(target_dir)
+                    if f.lower().endswith((".jar", ".jar.disabled"))
+                    and os.path.isfile(os.path.join(target_dir, f))
+                ),
+                key=str.lower,
+            )
+        except OSError:
+            entries = []
+        from urllib.parse import unquote
+        for fname in entries:
+            disabled = fname.lower().endswith(".disabled")
+            # CurseForge/Modrinth downloads keep URL escapes (%5B, %20) in file names
+            shown = unquote(fname[:-len(".jar.disabled")] if disabled else fname[:-len(".jar")])
+            if disabled:
+                shown += "  " + tx("(disabled)", "(kapalı)")
+            item = QListWidgetItem(shown)
+            item.setToolTip(fname)
+            item.setData(Qt.UserRole, os.path.join(target_dir, fname))
+            self.installed_mod_list.addItem(item)
+        if hasattr(self, "lbl_installed_mods_title"):
+            self.lbl_installed_mods_title.setText(
+                f"{tx('Installed Mods / Plugins', 'Yüklü Modlar / Eklentiler')} ({len(entries)})")
+
+    def open_installed_mods_folder(self):
+        if not self.server_dir or not os.path.isdir(self.server_dir):
+            return
+        target = self._get_installed_mods_dir() or self.server_dir
+        from ui_components import safe_open_path
+        safe_open_path(target)
+
+    def remove_installed_mod(self):
+        if not self.server_dir:
+            return
+        th = getattr(self, "server_thread", None)
+        if th and (getattr(th, "is_running", False) or (hasattr(th, "isRunning") and th.isRunning())):
+            QMessageBox.warning(
+                self,
+                tx("Warning", "Uyarı"),
+                tx(
+                    "Cannot remove mods/plugins while the server is running. Please stop the server first.",
+                    "Sunucu çalışırken mod/eklenti kaldırılamaz. Lütfen önce sunucuyu durdurun.",
+                ),
+            )
+            return
+
+        selected = self.installed_mod_list.currentItem()
+        if not selected:
+            QMessageBox.information(
+                self,
+                tx("No mod selected", "Mod seçilmedi"),
+                tx(
+                    "Please select an installed mod or plugin to remove.",
+                    "Lütfen kaldırılacak yüklü bir mod veya eklenti seçin.",
+                ),
+            )
+            return
+
+        target_dir = self._get_installed_mods_dir()
+        if not target_dir:
+            return
+        filename = selected.text().strip()
+        raw_path = selected.data(Qt.UserRole) or os.path.join(target_dir, filename)
+        real_dir = os.path.realpath(target_dir)
+        real_target = os.path.realpath(raw_path)
+        in_dir = os.path.normcase(real_target).startswith(os.path.normcase(real_dir + os.sep))
+        if not in_dir or not real_target.lower().endswith((".jar", ".jar.disabled")) or not os.path.isfile(real_target):
+            QMessageBox.warning(
+                self,
+                tx("Security Warning", "Güvenlik Uyarısı"),
+                tx(
+                    "Selected file is invalid or outside the mods/plugins folder.",
+                    "Seçilen dosya geçersiz veya mods/plugins klasörü dışında.",
+                ),
+            )
+            return
+
+        reply = QMessageBox.question(
+            self,
+            tx("Remove Mod / Plugin", "Modu / Eklentiyi Kaldır"),
+            tx(
+                f"Remove '{filename}' from this server? This action cannot be undone.",
+                f"'{filename}' bu sunucudan kaldırılsın mı? Bu işlem geri alınamaz.",
+            ),
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if reply != QMessageBox.Yes:
+            return
+
+        try:
+            os.remove(real_target)
+            try:
+                SoundManager.get_instance().play_break()
+            except Exception:
+                pass
+            self.log(tx(f"[INFO] Mod/plugin removed: {filename}", f"[BİLGİ] Mod/eklenti kaldırıldı: {filename}"))
+            self.refresh_installed_mods_list()
+            self.update_dashboard_cards()
+        except OSError as e:
+            self.log(tx(f"[ERROR] Could not remove mod/plugin: {e}", f"[HATA] Mod/eklenti kaldırılamadı: {e}"))
+            QMessageBox.warning(
+                self,
+                tx("Error", "Hata"),
+                tx(f"Could not remove mod/plugin:\n{e}", f"Mod/eklenti kaldırılamadı:\n{e}"),
+            )
 
     def open_software_dialog(self):
         if not self.server_dir:

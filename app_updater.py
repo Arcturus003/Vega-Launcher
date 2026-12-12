@@ -124,7 +124,7 @@ class UpdateDownloadThread(QThread):
                 done = 0
                 while True:
                     if self._cancel:
-                        raise RuntimeError(tx("Cancelled", "Iptal edildi", self.lang))
+                        raise RuntimeError(tx("Cancelled", "İptal edildi", self.lang))
                     chunk = resp.read(64 * 1024)
                     if not chunk:
                         break
@@ -133,7 +133,7 @@ class UpdateDownloadThread(QThread):
                     done += len(chunk)
                     self.progress.emit(int(done * 100 / total) if total else -1)
             if total and done != total:
-                raise RuntimeError(tx("Incomplete download", "Indirme eksik kaldi", self.lang))
+                raise RuntimeError(tx("Incomplete download", "İndirme eksik kaldı", self.lang))
             expected_hex = self.expected_digest.lower().removeprefix("sha256:")
             if not expected_hex or hasher.hexdigest() != expected_hex:
                 raise RuntimeError(tx("Installer SHA-256 verification failed", "Kurulum dosyası SHA-256 doğrulaması başarısız", self.lang))
@@ -269,13 +269,16 @@ class AppUpdater(QObject):
                     tx(f"Could not download update:\n{result}", f"Güncelleme indirilemedi:\n{result}", lang)
                 )
             return
+        # Close first: closeEvent may be refused (game/server running), and a silent installer
+        # started before that "No" would still replace files under the running app.
+        if self.window is not None and not self.window.close():
+            return
         if not launch_installer(result):
             QMessageBox.warning(
-                self.window,
+                None,
                 tx("Update", "Güncelleme", lang),
                 tx(f"Could not start installer. You can run it manually:\n{result}", f"Kurulum başlatılamadı. Elle çalıştırabilirsiniz:\n{result}", lang)
             )
-            return
-        # Kurulum dosyalari degistirebilsin diye uygulamayi kapat.
-        self.window.close()
-        QApplication.instance().quit()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()

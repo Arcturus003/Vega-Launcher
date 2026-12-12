@@ -26,8 +26,8 @@ BASE_SECONDARY_RGBA_PREFIX = "rgba(6, 182, 212,"
 
 THEMES: Dict[str, Dict[str, Any]] = {
     "electric_amethyst": {
-        "name_tr": "Elektrik Ametist (Mor)",
-        "name_en": "Electric Amethyst (Purple)",
+        "name_tr": "End Ametisti",
+        "name_en": "End Amethyst",
         "primary": "#8B5CF6",
         "primary_light": "#A855F7",
         "glow": "#C084FC",
@@ -50,8 +50,8 @@ THEMES: Dict[str, Dict[str, Any]] = {
         ],
     },
     "ender_pearl": {
-        "name_tr": "Ender İncisi (Turkuaz)",
-        "name_en": "Ender Pearl (Cyan)",
+        "name_tr": "Ender Gözü",
+        "name_en": "Eye of Ender",
         "primary": "#06B6D4",
         "primary_light": "#22D3EE",
         "glow": "#67E8F9",
@@ -74,8 +74,8 @@ THEMES: Dict[str, Dict[str, Any]] = {
         ],
     },
     "nether_crimson": {
-        "name_tr": "Nether Kızılı (Kırmızı)",
-        "name_en": "Nether Crimson (Red)",
+        "name_tr": "Nether Közü",
+        "name_en": "Nether Ember",
         "primary": "#EF4444",
         "primary_light": "#F87171",
         "glow": "#FCA5A5",
@@ -98,8 +98,8 @@ THEMES: Dict[str, Dict[str, Any]] = {
         ],
     },
     "emerald_lush": {
-        "name_tr": "Zümrüt Yeşili (Yeşil)",
-        "name_en": "Emerald Lush (Green)",
+        "name_tr": "Yemyeşil Mağara",
+        "name_en": "Lush Cave",
         "primary": "#10B981",
         "primary_light": "#34D399",
         "glow": "#6EE7B7",
@@ -122,8 +122,8 @@ THEMES: Dict[str, Dict[str, Any]] = {
         ],
     },
     "sculk_dark": {
-        "name_tr": "Derin Karanlık (Sculk Mavisi)",
-        "name_en": "Deep Dark (Sculk Blue)",
+        "name_tr": "Sculk Yankısı",
+        "name_en": "Sculk Echo",
         "primary": "#0EA5E9",
         "primary_light": "#38BDF8",
         "glow": "#7DD3FC",

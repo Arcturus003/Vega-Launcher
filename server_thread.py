@@ -27,6 +27,36 @@ class MinecraftServerThread(QThread):
         # Private parser for this thread's signals; the shared coordinator is fed only by the GUI's log() slot.
         self._parser = ServerConsoleParser()
 
+    def _write_forge_heap_args(self):
+        """Forge/NeoForge run.bat reads heap flags from user_jvm_args.txt, not from our command line."""
+        path = os.path.join(self.server_dir, "user_jvm_args.txt")
+        try:
+            lines = []
+            if os.path.exists(path):
+                with open(path, "r", encoding="utf-8", errors="replace") as f:
+                    import re
+                    # drop only -Xms/-Xmx tokens; other flags on the same line stay
+                    lines = [ln if ln.lstrip().startswith("#") else re.sub(r'(?:^|\s)-Xm[sx]\S*', '', ln).strip()
+                             for ln in f.read().splitlines()]
+                    lines = [ln for ln in lines if ln]
+            lines += [f"-Xms{self.ram_gb}G", f"-Xmx{self.ram_gb}G"]
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines) + "\n")
+            os.replace(tmp, path)
+        except OSError as e:
+            self.log_ready.emit(tx(f"[WARN] Could not set RAM in user_jvm_args.txt: {e}",
+                                   f"[UYARI] user_jvm_args.txt içine RAM yazılamadı: {e}", self.lang))
+
+    def _launch_env(self, cmd, java_exe=None):
+        """run.bat calls plain `java`; put the resolved (or user-chosen) Java first on PATH so it is the one used."""
+        exe = java_exe if (java_exe and os.path.isfile(java_exe)) else self.java_path
+        if cmd and cmd[0] == "cmd.exe" and exe and os.path.isfile(exe):
+            env = dict(os.environ)
+            env["PATH"] = os.path.dirname(os.path.abspath(exe)) + os.pathsep + env.get("PATH", "")
+            return env
+        return None
+
     def _resolve_java_executable(self) -> str:
         try:
             from java_provisioner import DEFAULT_JAVA_PROVISIONER
@@ -76,6 +106,7 @@ class MinecraftServerThread(QThread):
                         f.write(content)
             except Exception:
                 pass
+            self._write_forge_heap_args()
             cmd = ["cmd.exe", "/c", run_bat, "nogui"]
         else:
             cmd = [
@@ -101,6 +132,7 @@ class MinecraftServerThread(QThread):
                 encoding='utf-8',
                 errors='replace',
                 bufsize=1,
+                env=self._launch_env(cmd, java_exe),
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
             )
             

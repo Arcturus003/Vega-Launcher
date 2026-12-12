@@ -1,9 +1,10 @@
 import os
 import shutil
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QComboBox,
-                               QListWidget, QStackedWidget, QListWidgetItem, QMessageBox,
-                               QApplication, QFrame)
-from PySide6.QtCore import Qt, QFileSystemWatcher, QTimer
+                               QPushButton, QButtonGroup, QStackedWidget, QMessageBox,
+                               QApplication, QFrame, QSizePolicy)
+from PySide6.QtCore import Qt, QFileSystemWatcher, QTimer, Signal
+from PySide6.QtGui import QGuiApplication
 from profile_store import ProfileAndConfigStore
 from server_instance import (
     ServerInstance,
@@ -14,16 +15,101 @@ from server_console_parser import ServerConsoleParser
 from server_process_coordinator import ServerProcessCoordinator
 from server_console import ServerConsoleMixin
 from server_lifecycle import ServerLifecycleMixin
-from server_pages import ServerPagesMixin
+from server_net import get_local_ip
+from server_pages import (ServerPagesMixin, _btn_neutral_qss, _btn_cyan_outline_qss,
+                          _btn_amber_hover_qss, _btn_danger_hover_qss, _filter_pill_qss, _input_qss)
 from server_content import (ServerContentMixin, BackupThread, RestoreThread, ProfileSelectDialog,
                             get_base_dir, detect_server_loader_and_version)
 from i18n import tx, is_en
 
 
+class ServerTabBar(QFrame):
+    """44px horizontal segmented tab bar replacing the legacy vertical side_tabs QListWidget."""
 
+    currentRowChanged = Signal(int)
 
+    def __init__(self, labels, parent=None):
+        super().__init__(parent)
+        self.setObjectName("ServerTabBar")
+        self.setFixedHeight(44)
+        self._accent = "#A855F7"
+        self._current = -1
+        self._buttons = []
+        self._group = QButtonGroup(self)
+        self._group.setExclusive(True)
 
+        self.setStyleSheet("""
+            QFrame#ServerTabBar {
+                background-color: #0D0E18;
+                border: 1px solid rgba(255, 255, 255, 0.06);
+                border-radius: 12px;
+            }
+        """)
 
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(4, 4, 4, 4)
+        layout.setSpacing(4)
+
+        for idx, text in enumerate(labels):
+            btn = QPushButton(text)
+            btn.setCheckable(True)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setFocusPolicy(Qt.NoFocus)
+            btn.setFixedHeight(34)
+            btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            btn.clicked.connect(lambda checked=False, i=idx: self.setCurrentRow(i))
+            self._group.addButton(btn, idx)
+            self._buttons.append(btn)
+            layout.addWidget(btn, 1)
+
+        self._apply_button_styles()
+
+    def _apply_button_styles(self):
+        qss = f"""
+            QPushButton {{
+                background-color: transparent;
+                color: #94A3B8;
+                border: none;
+                border-radius: 8px;
+                padding: 0 10px;
+                font-family: 'Segoe UI', sans-serif;
+                font-size: 13px;
+                font-weight: 600;
+            }}
+            QPushButton:hover {{
+                background-color: #111322;
+                color: #F1F5F9;
+            }}
+            QPushButton:checked {{
+                background-color: #171A2B;
+                color: #F1F5F9;
+                border-bottom: 2px solid {self._accent};
+            }}
+        """
+        for btn in self._buttons:
+            btn.setStyleSheet(qss)
+
+    def set_accent(self, accent_hex: str):
+        self._accent = accent_hex or "#A855F7"
+        self._apply_button_styles()
+
+    def count(self) -> int:
+        return len(self._buttons)
+
+    def currentRow(self) -> int:
+        return self._current
+
+    def setCurrentRow(self, idx: int):
+        if idx < 0 or idx >= len(self._buttons):
+            return
+        self._buttons[idx].setChecked(True)
+        if idx != self._current:
+            self._current = idx
+            self.currentRowChanged.emit(idx)
+
+    def setTabText(self, idx: int, text: str):
+        if 0 <= idx < len(self._buttons):
+            self._buttons[idx].setText(text)
 
 
 class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, ServerContentMixin, QWidget):
@@ -31,110 +117,172 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
         super().__init__(parent)
         self.server_thread = None
         self._api_threads = []
+        self._active_accent = "#A855F7"
+        self._active_upnp_mapping = None
+        self._upnp_busy = False
+        self._cached_local_ip = None
+        self._server_is_online = False
+        self._pending_restart = False
+        self._supports_tps_cmd = False
+        self._last_tps_value = None
+        self._overload_events = []
+        self._pending_silent_tps_until = 0.0
+        self.lang = "tr"
         self.console_parser = ServerConsoleParser()
         self.process_coordinator = ServerProcessCoordinator(parser=self.console_parser)
         self.servers_dir = os.path.join(get_base_dir(), "servers")
         os.makedirs(self.servers_dir, exist_ok=True)
         self.profiles_dir = os.path.join(get_base_dir(), "profiles")
         os.makedirs(self.profiles_dir, exist_ok=True)
-        
+
         # Eski masaüstü sunucusunu (varsa) yeni dizine taşı
         old_desktop_dir = os.path.join(os.path.expanduser("~"), "Desktop", "MinecraftServer")
         if os.path.exists(old_desktop_dir) and not os.path.exists(os.path.join(self.servers_dir, "AnaSunucu")):
             try:
                 shutil.move(old_desktop_dir, os.path.join(self.servers_dir, "AnaSunucu"))
-            except Exception: pass
-            
-        main_layout = QHBoxLayout(self)
-        main_layout.setContentsMargins(15, 15, 15, 15)
-        main_layout.setSpacing(14)
-        
-        # Sol Panel (Başlık + Sunucu Seçici + Sekmeler)
-        left_panel = QFrame()
-        left_panel.setFixedWidth(280)
-        left_panel.setStyleSheet("""
-            QFrame#ServerLeftPanel {
-                background-color: rgba(20, 20, 25, 0.95);
-                border: 1px solid rgba(255, 255, 255, 0.08);
-                border-radius: 12px;
-            }
-        """)
-        left_panel.setObjectName("ServerLeftPanel")
-        left_layout = QVBoxLayout(left_panel)
-        left_layout.setContentsMargins(14, 16, 14, 16)
-        left_layout.setSpacing(10)
-        
-        self.lang = "tr"
-        self.lbl_srv_title = QLabel("Sunucu Profilleri")
-        self.lbl_srv_title.setStyleSheet("font-size: 20px; font-weight: 800; color: #F8FAFC; background: transparent; border: none;")
-        left_layout.addWidget(self.lbl_srv_title)
-        
-        self.lbl_srv_info = QLabel("Farklı sunucular oluşturun ve istediğiniz zaman aralarında geçiş yapın.")
-        self.lbl_srv_info.setWordWrap(True)
-        self.lbl_srv_info.setStyleSheet("color: #94A3B8; font-size: 12px; margin-bottom: 4px; background: transparent; border: none;")
-        left_layout.addWidget(self.lbl_srv_info)
-        
-        # Kırmızı Kısım: Sunucu Seçici
-        server_sel_box = QVBoxLayout()
-        server_sel_box.setSpacing(6)
-        self.lbl_srv_sel = QLabel("Sunucu Seç:")
-        self.lbl_srv_sel.setStyleSheet("font-size: 13px; font-weight: bold; color: #94A3B8; margin-left: 4px; background: transparent; border: none;")
+            except Exception:
+                pass
+
+        main_layout = QVBoxLayout(self)
+        main_layout.setContentsMargins(20, 20, 20, 20)
+        main_layout.setSpacing(12)
+
+        # --- Üst 40px Araç Çubuğu: Durum Noktalı Sunucu Seçici + Kur/İçe Aktar | Sağda Güç Grubu ---
+        top_bar = QWidget()
+        top_bar.setFixedHeight(40)
+        top_bar.setStyleSheet("background: transparent;")
+        top_layout = QHBoxLayout(top_bar)
+        top_layout.setContentsMargins(0, 0, 0, 0)
+        top_layout.setSpacing(8)
+
+        self._selector_wrap = QFrame()
+        self._selector_wrap.setObjectName("ServerSelectorWrap")
+        self._selector_wrap.setFixedHeight(40)
+        self._apply_selector_wrap_style()
+        sel_layout = QHBoxLayout(self._selector_wrap)
+        sel_layout.setContentsMargins(12, 0, 10, 0)
+        sel_layout.setSpacing(8)
+
+        self.status_dot = QLabel()
+        self.status_dot.setFixedSize(8, 8)
+        self.status_dot.setStyleSheet("background-color: #64748B; border-radius: 4px; border: none;")
+        sel_layout.addWidget(self.status_dot)
+
         self.server_selector = QComboBox()
+        self.server_selector.setMinimumWidth(150)
+        self.server_selector.setSizeAdjustPolicy(QComboBox.AdjustToContents)
         self.server_selector.setStyleSheet("""
             QComboBox {
-                background-color: rgba(22, 22, 32, 0.95);
-                color: #F8FAFC;
-                padding: 10px 14px;
-                border-radius: 8px;
-                font-size: 13px;
-                font-weight: bold;
-                border: 1px solid rgba(139, 92, 246, 0.35);
+                background-color: transparent;
+                color: #F1F5F9;
+                border: none;
+                padding: 0 22px 0 0;
+                font-family: 'Segoe UI', sans-serif;
+                font-size: 14px;
+                font-weight: 800;
             }
-            QComboBox:hover {
-                border: 1px solid #A855F7;
+            QComboBox:disabled {
+                color: #94A3B8;
             }
             QComboBox::drop-down {
                 border: none;
-                padding-right: 8px;
+                width: 20px;
+            }
+            QComboBox QAbstractItemView {
+                background-color: #111322;
+                color: #F1F5F9;
+                border: 1px solid rgba(255, 255, 255, 0.10);
+                border-radius: 8px;
+                selection-background-color: #171A2B;
+                selection-color: #F1F5F9;
+                padding: 4px;
+                outline: none;
+                font-family: 'Segoe UI', sans-serif;
+                font-size: 13px;
+                font-weight: 600;
             }
         """)
         self.server_selector.currentTextChanged.connect(self.on_server_selected)
-        server_sel_box.addWidget(self.lbl_srv_sel)
-        server_sel_box.addWidget(self.server_selector)
-        left_layout.addLayout(server_sel_box)
-        
-        # Yeşil Kısım: Sol Menü (QListWidget - En soldaki menüyle birebir aynı 18px bold font)
-        self.side_tabs = QListWidget()
-        self.side_tabs.setFocusPolicy(Qt.NoFocus)
-        self.side_tabs.setObjectName("ServerSideTabs")
+        sel_layout.addWidget(self.server_selector)
+
+        self.lbl_server_badge = QLabel("")
+        self.lbl_server_badge.setStyleSheet(
+            "font-family: Consolas, monospace; font-size: 11px; color: #CBD5E1; "
+            "background-color: #111322; border: 1px solid rgba(255, 255, 255, 0.07); "
+            "border-radius: 6px; padding: 2px 8px;"
+        )
+        self.lbl_server_badge.setVisible(False)
+        sel_layout.addWidget(self.lbl_server_badge)
+
+        top_layout.addWidget(self._selector_wrap)
+
+        self.btn_new_server = QPushButton("+ Kur")
+        self.btn_new_server.setCursor(Qt.PointingHandCursor)
+        self.btn_new_server.setFixedHeight(36)
+        self.btn_new_server.setToolTip("Yeni Sunucu Oluştur")
+        self.btn_new_server.setStyleSheet(_btn_neutral_qss(height=36, padding="0 14px", font_size=13))
+        self.btn_new_server.clicked.connect(self.create_new_server)
+        top_layout.addWidget(self.btn_new_server)
+
+        self.btn_import_profile = QPushButton("İçe aktar")
+        self.btn_import_profile.setCursor(Qt.PointingHandCursor)
+        self.btn_import_profile.setFixedHeight(36)
+        self.btn_import_profile.setToolTip("İstemci Profilini Sunucuya Aktar")
+        self.btn_import_profile.setStyleSheet(_btn_neutral_qss(height=36, padding="0 14px", font_size=13))
+        self.btn_import_profile.clicked.connect(self.import_client_profile)
+        top_layout.addWidget(self.btn_import_profile)
+
+        top_layout.addStretch(1)
+
+        # Sağ: Güç Grubu (Başlat: siyan outline #22D3EE | Yeniden Başlat: amber hover | Durdur: nötr, hover'da kırmızı)
+        self.btn_start = QPushButton("Başlat")
+        self.btn_start.setCursor(Qt.PointingHandCursor)
+        self.btn_start.setFixedHeight(36)
+        self.btn_start.setStyleSheet(_btn_cyan_outline_qss(height=36, padding="0 16px", font_size=13))
+        self.btn_start.clicked.connect(lambda checked=False: self.start_server())
+        top_layout.addWidget(self.btn_start)
+
+        self.btn_restart = QPushButton(tx("Restart", "Yeniden Başlat", self.lang))
+        self.btn_restart.setCursor(Qt.PointingHandCursor)
+        self.btn_restart.setFixedHeight(36)
+        self.btn_restart.setStyleSheet(_btn_amber_hover_qss(height=36, padding="0 14px", font_size=13))
+        self.btn_restart.clicked.connect(lambda checked=False: self.restart_server())
+        self.btn_restart.setEnabled(False)
+        top_layout.addWidget(self.btn_restart)
+
+        self.btn_stop = QPushButton("Durdur")
+        self.btn_stop.setCursor(Qt.PointingHandCursor)
+        self.btn_stop.setFixedHeight(36)
+        self.btn_stop.setStyleSheet(_btn_danger_hover_qss(height=36, padding="0 16px", font_size=13))
+        self.btn_stop.clicked.connect(lambda checked=False: self.stop_server())
+        self.btn_stop.setEnabled(False)
+        top_layout.addWidget(self.btn_stop)
+
+        main_layout.addWidget(top_bar)
+
+        # --- 44px Segmented Sekme Çubuğu (6 sekme) ---
         tabs = [
             "Kontrol Paneli",
             "Konsol",
             "Ayarlar",
             "Oyuncular",
             "Yedekler",
-            "Modlar/Eklentiler"
+            "Modlar / Eklentiler",
         ]
-        from PySide6.QtCore import QSize
-        for t in tabs:
-            item = QListWidgetItem(t)
-            item.setSizeHint(QSize(100, 50))
-            self.side_tabs.addItem(item)
-            
-        left_layout.addWidget(self.side_tabs, 1)
-        main_layout.addWidget(left_panel)
-        
-        # Sağ İçerik (Mavi Kısım: QStackedWidget)
+        self.tab_bar = ServerTabBar(tabs, self)
+        main_layout.addWidget(self.tab_bar)
+
+        # --- İçerik Alanı (QStackedWidget) ---
         self.stacked_widget = QStackedWidget()
         main_layout.addWidget(self.stacked_widget, 1)
-        
+
         self._build_control_page()
         self._build_console_page()
         self._build_settings_page()
         self._build_players_page()
         self._build_backups_page()
         self._build_mods_page()
-        
+
         # Canlı dosya sistemi izleyicisi (sekme değiştirmeden anlık güncelleme)
         self._fs_watcher = QFileSystemWatcher(self)
         self._fs_watcher.directoryChanged.connect(self._on_fs_changed)
@@ -148,22 +296,131 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
                 self._shortcut_teleport_nav = False
             else:
                 try:
-                    from sound_manager import SoundManager
                     SoundManager.get_instance().play_book_flip()
                 except Exception:
                     pass
             self.stacked_widget.setCurrentIndex(idx)
             self.update_dashboard_cards()
 
-        self.side_tabs.setCurrentRow(0)
-        self.side_tabs.currentRowChanged.connect(_on_tab_change)
-        
+        self.tab_bar.setCurrentRow(0)
+        self.tab_bar.currentRowChanged.connect(_on_tab_change)
+
         self.refresh_server_list()
-        
-        from PySide6.QtWidgets import QApplication
+        self._sync_status_ui()
+        self._sync_upnp_ui()
+        self._update_tps_card()
+        self._update_filter_counts()
+
         app = QApplication.instance()
         if app:
             app.aboutToQuit.connect(self.cleanup)
+
+    def _apply_selector_wrap_style(self):
+        accent = getattr(self, "_active_accent", "#A855F7")
+        self._selector_wrap.setStyleSheet(f"""
+            QFrame#ServerSelectorWrap {{
+                background-color: #171A2B;
+                border: 1px solid rgba(255, 255, 255, 0.10);
+                border-radius: 10px;
+            }}
+            QFrame#ServerSelectorWrap:hover {{
+                border: 1px solid {accent};
+            }}
+        """)
+
+    def _sync_status_ui(self):
+        """Normalize status badge text, metric color, top status dot, and compact Stop label."""
+        lang = getattr(self, "lang", "tr")
+        if hasattr(self, "lbl_server_status"):
+            raw = self.lbl_server_status.text()
+            if "Başlatılıyor" in raw or "Starting" in raw:
+                text = tx("Starting...", "Başlatılıyor...", lang)
+                dot_color, text_color = "#F59E0B", "#FBBF24"
+                sub = tx("Booting server process", "Sunucu süreci açılıyor", lang)
+            elif "Kapatılıyor" in raw or "Stopping" in raw:
+                text = tx("Stopping...", "Kapatılıyor...", lang)
+                dot_color, text_color = "#F59E0B", "#FBBF24"
+                sub = tx("Saving world data", "Dünya verileri kaydediliyor", lang)
+            elif ("Açık" in raw or "Online" in raw) and ("Kapalı" not in raw and "Offline" not in raw):
+                text = tx("Online", "Açık", lang)
+                dot_color, text_color = "#10B981", "#34D399"
+                sub = tx("Server is running", "Sunucu çalışıyor", lang)
+            else:
+                text = tx("Offline", "Kapalı", lang)
+                dot_color, text_color = "#64748B", "#94A3B8"
+                sub = tx("Server is stopped", "Sunucu beklemede", lang)
+
+            if self.lbl_server_status.text() != text:
+                self.lbl_server_status.setText(text)
+            self.lbl_server_status.setStyleSheet(
+                f"font-family: 'Segoe UI', sans-serif; font-size: 18px; font-weight: 800; "
+                f"color: {text_color}; background: transparent; border: none; margin: 0; padding: 0;"
+            )
+            if hasattr(self, "lbl_card_status_sub"):
+                self.lbl_card_status_sub.setText(sub)
+            if hasattr(self, "status_dot"):
+                self.status_dot.setStyleSheet(
+                    f"background-color: {dot_color}; border-radius: 4px; border: none;"
+                )
+
+        if hasattr(self, "btn_stop"):
+            stop_txt = self.btn_stop.text()
+            if stop_txt in ("Sunucuyu Durdur", "Stop Server"):
+                self.btn_stop.setText(tx("Stop", "Durdur", lang))
+
+        if hasattr(self, "lbl_ram_idle_sub") and hasattr(self, "_resource_widget"):
+            self.lbl_ram_idle_sub.setVisible(not self._resource_widget.isVisible())
+
+    def _get_local_ip_cached(self) -> str:
+        if not self._cached_local_ip:
+            self._cached_local_ip = get_local_ip()
+        return self._cached_local_ip
+
+    def _sync_upnp_ui(self):
+        if not hasattr(self, "lbl_external_address"):
+            return
+        lang = getattr(self, "lang", "tr")
+        mapping = getattr(self, "_active_upnp_mapping", None)
+        if mapping is not None:
+            self.lbl_external_address.setText(mapping.external_address)
+            self.lbl_external_address.setStyleSheet(
+                "font-family: Consolas, monospace; font-size: 12px; color: #34D399; "
+                "background-color: #0D0E18; border: 1px solid rgba(52, 211, 153, 0.30); "
+                "border-radius: 8px; padding: 7px 10px;"
+            )
+            if hasattr(self, "btn_copy_ext_addr"):
+                self.btn_copy_ext_addr.setVisible(True)
+                self.btn_copy_ext_addr.setText(tx("Copy", "Kopyala", lang))
+            if hasattr(self, "btn_upnp_toggle"):
+                self.btn_upnp_toggle.setText(tx("Close", "Kapat", lang))
+                self.btn_upnp_toggle.setStyleSheet(_btn_danger_hover_qss(height=32, padding="0 10px", font_size=12))
+        else:
+            if not getattr(self, "_upnp_busy", False):
+                self.lbl_external_address.setText(tx("Port forwarding off", "Port yönlendirme kapalı", lang))
+            self.lbl_external_address.setStyleSheet(
+                "font-family: Consolas, monospace; font-size: 12px; color: #8391A7; "
+                "background-color: #0D0E18; border: 1px solid rgba(255, 255, 255, 0.06); "
+                "border-radius: 8px; padding: 7px 10px;"
+            )
+            if hasattr(self, "btn_copy_ext_addr"):
+                self.btn_copy_ext_addr.setVisible(False)
+            if hasattr(self, "btn_upnp_toggle"):
+                self.btn_upnp_toggle.setText(tx("Open port (UPnP)", "Port aç (UPnP)", lang))
+                self.btn_upnp_toggle.setStyleSheet(
+                    _btn_neutral_qss(accent=getattr(self, "_active_accent", "#A855F7"), height=32, padding="0 10px", font_size=12)
+                )
+
+    def _do_start_server(self):
+        super()._do_start_server()
+        self._sync_status_ui()
+
+    def stop_server(self):
+        super().stop_server()
+        self._sync_status_ui()
+
+    def on_server_stopped(self):
+        super().on_server_stopped()
+        self._sync_status_ui()
 
     def is_running(self) -> bool:
         th = getattr(self, "server_thread", None)
@@ -181,19 +438,48 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
         try:
             import theme_manager
             t = theme_manager.get_theme(theme_key)
-            glow = t["glow"]
-            if hasattr(self, "side_tabs"):
-                self.side_tabs.style().unpolish(self.side_tabs)
-                self.side_tabs.style().polish(self.side_tabs)
-                self.side_tabs.update()
-            if hasattr(self, "summary_cards"):
-                for card in self.summary_cards:
-                    card.style().unpolish(card)
-                    card.style().polish(card)
-                    card.update()
-            if hasattr(self, "summary_card_subs"):
-                for lbl in self.summary_card_subs:
-                    lbl.setStyleSheet(f"font-size: 11px; color: {glow}; background: transparent; border: none;")
+            accent = t.get("primary_light", "#A855F7")
+            self._active_accent = accent
+
+            if hasattr(self, "tab_bar"):
+                self.tab_bar.set_accent(accent)
+            if hasattr(self, "_selector_wrap"):
+                self._apply_selector_wrap_style()
+            if hasattr(self, "progress_ram"):
+                self.progress_ram.setStyleSheet(
+                    f"QProgressBar {{ border: none; border-radius: 2px; background: #171A2B; }}"
+                    f"QProgressBar::chunk {{ background-color: {accent}; border-radius: 2px; }}"
+                )
+            for attr in ("lbl_cmd_prompt", "lbl_mini_prompt"):
+                lbl = getattr(self, attr, None)
+                if lbl is not None:
+                    lbl.setStyleSheet(
+                        f"font-family: Consolas, monospace; font-size: 13px; font-weight: 700; "
+                        f"color: {accent}; background: transparent; border: none;"
+                    )
+            for btn_attr, h, pad, fs in (
+                ("btn_new_server", 36, "0 14px", 13),
+                ("btn_import_profile", 36, "0 14px", 13),
+                ("btn_copy_addr", 32, "0 12px", 12),
+                ("btn_copy_ext_addr", 32, "0 10px", 12),
+                ("btn_change_software", 32, "0 10px", 12),
+                ("btn_open_folder", 32, "0 10px", 12),
+                ("btn_goto_console", 28, "0 10px", 12),
+                ("btn_autoscroll", 28, "0 10px", 12),
+                ("btn_mini_send", 34, "0 14px", 12),
+                ("btn_send", 36, "0 16px", 13),
+                ("btn_msg", 36, "0 14px", 13),
+                ("btn_search_mod", 36, "0 14px", 13),
+                ("btn_open_mods_folder", 36, "0 14px", 13),
+            ):
+                btn = getattr(self, btn_attr, None)
+                if btn is not None:
+                    btn.setStyleSheet(_btn_neutral_qss(accent=accent, height=h, padding=pad, font_size=fs))
+            if hasattr(self, "btn_filter_all"):
+                self.btn_filter_all.setStyleSheet(_filter_pill_qss("#F1F5F9", accent))
+            if hasattr(self, "console_search_input"):
+                self.console_search_input.setStyleSheet(_input_qss(accent=accent, mono=False, height=28))
+            self._sync_upnp_ui()
         except Exception:
             pass
 
@@ -202,58 +488,92 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
         en = is_en(lang)
         if self.server_thread:
             self.server_thread.lang = lang
-        self.lbl_srv_title.setText(tx("Server Profiles", "Sunucu Profilleri", lang))
-        self.lbl_srv_info.setText(
-            tx("Create different servers and switch between them anytime.", "Farklı sunucular oluşturun ve istediğiniz zaman aralarında geçiş yapın.", lang)
-        )
-        self.lbl_srv_sel.setText(tx("Select Server:", "Sunucu Seç:", lang))
+
         tab_texts = (
-            ["Dashboard", "Console", "Settings", "Players", "Backups", "Mods/Plugins"]
+            ["Dashboard", "Console", "Settings", "Players", "Backups", "Mods / Plugins"]
             if en else
-            ["Kontrol Paneli", "Konsol", "Ayarlar", "Oyuncular", "Yedekler", "Modlar/Eklentiler"]
+            ["Kontrol Paneli", "Konsol", "Ayarlar", "Oyuncular", "Yedekler", "Modlar / Eklentiler"]
         )
         for i, txt in enumerate(tab_texts):
-            if i < self.side_tabs.count():
-                self.side_tabs.item(i).setText(txt)
+            self.tab_bar.setTabText(i, txt)
 
-        self.lbl_card_sw_hdr.setText(tx("SOFTWARE & WORLD", "YAZILIM & DÜNYA", lang))
-        self.lbl_card_addr_hdr.setText(tx("SERVER ADDRESS", "BAĞLANTI ADRESİ", lang))
+        self.lbl_card_status_hdr.setText(tx("STATUS", "DURUM", lang))
+        self.lbl_card_mem_hdr.setText(tx("MEMORY", "BELLEK", lang))
+        self.lbl_ram_idle_sub.setText(tx("Allocated RAM", "Ayrılan bellek", lang))
+        if hasattr(self, "lbl_card_tps_hdr"):
+            self.lbl_card_tps_hdr.setText("TPS")
+        self.lbl_conn_title.setText(tx("Connection", "Bağlantı", lang))
+        self.lbl_card_sw_hdr.setText(tx("Software & World", "Yazılım & Dünya", lang))
+        self.lbl_card_addr_hdr.setText(tx("Local network", "Yerel ağ", lang))
         self.lbl_card_address_sub.setText(tx("Copy", "Kopyala", lang))
+        if hasattr(self, "lbl_ext_addr_hdr"):
+            self.lbl_ext_addr_hdr.setText(tx("External address", "Dış adres", lang))
+        self._sync_upnp_ui()
+        if hasattr(self, "lbl_dash_players_title"):
+            self.lbl_dash_players_title.setText(tx("Online players", "Çevrimiçi oyuncular", lang))
+            self.btn_dash_all_players.setText(tx("All", "Tümü", lang))
+            self.lbl_dash_players_empty.setText(tx("No players online.", "Şu an çevrimiçi oyuncu yok.", lang))
         self.lbl_card_pl_hdr.setText(tx("PLAYERS", "OYUNCULAR", lang))
         self.lbl_card_players_sub.setText(tx("Go to Players ➔", "Oyunculara git ➔", lang))
         self.lbl_card_cnt_hdr.setText(tx("MODS & BACKUPS", "MOD & YEDEK", lang))
         self.lbl_card_content_sub.setText(tx("Mods & Backups ➔", "Modlar & Yedekler ➔", lang))
+        self.lbl_join_pack_hint.setText(
+            tx("Mod list and address are shared in a single file.", "Mod listesi ve adres tek dosyada paylaşılır.", lang)
+        )
 
         self.lbl_mc_title.setText(tx("Console", "Konsol", lang))
         self.btn_goto_console.setText(tx("Full Console ➔", "Tam Konsol ➔", lang))
         self.mini_console.setPlaceholderText(tx("Live server logs will stream here...", "Sunucu logları burada canlı olarak akacaktır...", lang))
         self.mini_cmd_input.setPlaceholderText(tx("Send command to server... (e.g. op yourname)", "Sunucuya komut gönder... (örn: op isminiz)", lang))
         self.btn_mini_send.setText(tx("Send", "Gönder", lang))
+        if hasattr(self, "console_search_input"):
+            self.console_search_input.setPlaceholderText(tx("Search logs…", "Günlükte ara…", lang))
+        if hasattr(self, "btn_autoscroll"):
+            self.btn_autoscroll.setText(
+                tx("Scroll: on", "Kaydır: açık", lang)
+                if getattr(self, "_autoscroll_enabled", True)
+                else tx("Scroll: off", "Kaydır: kapalı", lang)
+            )
+        self._update_filter_counts()
+        self._update_tps_card()
 
         self.lbl_ram_gb.setText(tx("Memory (RAM) GB:", "Bellek (RAM) GB:", lang))
         is_running = bool(self.server_thread and getattr(self.server_thread, "is_running", False))
         cur_status = self.lbl_server_status.text()
         if "Başlatılıyor" in cur_status or "Starting" in cur_status:
-            self.lbl_server_status.setText(tx("🟡 Status: Starting...", "🟡 Durum: Başlatılıyor...", lang))
+            self.lbl_server_status.setText(tx("Starting...", "Başlatılıyor...", lang))
+        elif "Kapatılıyor" in cur_status or "Stopping" in cur_status:
+            self.lbl_server_status.setText(tx("Stopping...", "Kapatılıyor...", lang))
         elif is_running:
-            self.lbl_server_status.setText(tx("🟢 Status: Online", "🟢 Durum: Açık", lang))
+            self.lbl_server_status.setText(tx("Online", "Açık", lang))
         else:
-            self.lbl_server_status.setText(tx("🔴 Status: Offline", "🔴 Durum: Kapalı", lang))
+            self.lbl_server_status.setText(tx("Offline", "Kapalı", lang))
+        self._sync_status_ui()
 
-        self.btn_start.setText(tx("Start Server", "Sunucuyu Başlat", lang))
+        self.btn_start.setText(tx("Start", "Başlat", lang))
+        self.btn_restart.setText(tx("Restart", "Yeniden Başlat", lang))
         if self.btn_stop.text() in ("Kapatmaya Zorla", "Force Stop"):
             self.btn_stop.setText(tx("Force Stop", "Kapatmaya Zorla", lang))
+        elif self.btn_stop.text() in ("Kapatılıyor...", "Stopping..."):
+            self.btn_stop.setText(tx("Stopping...", "Kapatılıyor...", lang))
         else:
-            self.btn_stop.setText(tx("Stop Server", "Sunucuyu Durdur", lang))
-        self.btn_new_server.setText(tx("Create New Server", "Yeni Sunucu Oluştur", lang))
-        self.btn_change_software.setText(tx("Change Software/Version", "Yazılım/Sürüm Değiştir", lang))
-        self.btn_open_folder.setText(tx("Open Server Folder (Mods/Plugins)", "Sunucu Dosyalarını Aç (Mod/Plugin Yükle)", lang))
-        self.btn_import_profile.setText(tx("Export Client Profile to Server", "İstemci Profilini Sunucuya Aktar", lang))
-        self.btn_delete_server.setText(tx("Delete Server Permanently", "Sunucuyu Tamamen Sil", lang))
+            self.btn_stop.setText(tx("Stop", "Durdur", lang))
+        self.btn_new_server.setText(tx("+ Create", "+ Kur", lang))
+        self.btn_new_server.setToolTip(tx("Create New Server", "Yeni Sunucu Oluştur", lang))
+        self.btn_import_profile.setText(tx("Import", "İçe aktar", lang))
+        self.btn_import_profile.setToolTip(tx("Export Client Profile to Server", "İstemci Profilini Sunucuya Aktar", lang))
+        self.btn_change_software.setText(tx("Change Software", "Yazılım Değiştir", lang))
+        self.btn_change_software.setToolTip(tx("Change Software/Version", "Yazılım/Sürüm Değiştir", lang))
+        self.btn_open_folder.setText(tx("Open Folder", "Klasörü Aç", lang))
+        self.btn_open_folder.setToolTip(tx("Open Server Folder (Mods/Plugins)", "Sunucu Dosyalarını Aç (Mod/Plugin Yükle)", lang))
+        self.btn_delete_server.setText(tx("Delete Server", "Sunucuyu Sil", lang))
+        self.btn_delete_server.setToolTip(tx("Delete Server Permanently", "Sunucuyu Tamamen Sil", lang))
 
         self.cmd_input.setPlaceholderText(tx("Send command to server... (e.g. op yourname)", "Sunucuya komut gönder... (örn: op isminiz)", lang))
         self.btn_send.setText(tx("Send", "Gönder", lang))
 
+        if hasattr(self, "lbl_settings_title"):
+            self.lbl_settings_title.setText(tx("Server Settings", "Sunucu Ayarları", lang))
         if hasattr(self, "lbl_prop_max_players"):
             self.lbl_prop_max_players.setText(tx("Max Players:", "Maksimum Oyuncu:", lang))
             self.lbl_prop_view_dist.setText(tx("View Distance:", "Görüş Mesafesi:", lang))
@@ -286,19 +606,27 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
         )
         self.btn_take_backup.setText(tx("Take New Backup", "Yeni Yedek Al", lang))
         self.btn_restore_backup.setText(tx("Restore Backup", "Geri Yükle", lang))
+        self.btn_delete_backup.setText(tx("Delete Backup", "Yedeği Sil", lang))
+        for hint in ("_player_empty_hint", "_backup_empty_hint", "_mod_empty_hint", "_installed_mod_empty_hint"):
+            if hasattr(self, hint):
+                getattr(self, hint).refresh()
 
         self.lbl_mod_title.setText(tx("Download Mod/Plugin from Modrinth", "Modrinth'den Mod/Eklenti İndir", lang))
         self.mod_search_input.setPlaceholderText(tx("Search Mod or Plugin...", "Mod veya Eklenti ara...", lang))
         self.btn_search_mod.setText(tx("Search", "Ara", lang))
         self.btn_download_mod.setText(tx("Download & Install", "İndir ve Kur", lang))
+        self.lbl_installed_mods_title.setText(tx("Installed Mods / Plugins", "Yüklü Modlar / Eklentiler", lang))
+        self.refresh_installed_mods_list()  # re-adds the count and "(disabled)" in the new language
+        self.btn_open_mods_folder.setText(tx("Open Folder", "Klasörü Aç", lang))
+        self.btn_remove_installed_mod.setText(tx("Remove", "Kaldır", lang))
         self.btn_join_pack.setText(tx("Create pack for friends", "Arkadaşlar için paket oluştur", lang))
         self.btn_join_pack.setToolTip(tx("Puts the server's mods and address into a .mrpack your friends can install.",
                                          "Sunucunun modlarını ve adresini, arkadaşlarının kurabileceği bir .mrpack dosyasına koyar.", lang))
         self.refresh_player_list()
         self.update_dashboard_cards()
-            
 
     def cleanup(self):
+        self._pending_restart = False
         if hasattr(self, '_stop_watchdog_timer') and self._stop_watchdog_timer.isActive():
             self._stop_watchdog_timer.stop()
         if self.server_thread and (self.server_thread.isRunning() or getattr(self.server_thread, 'is_running', False)):
@@ -315,6 +643,9 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
                 self._fs_watcher.removePaths(paths)
         if hasattr(self, '_resource_timer') and self._resource_timer.isActive():
             self._resource_timer.stop()
+        if hasattr(self, '_tps_timer') and self._tps_timer.isActive():
+            self._tps_timer.stop()
+        self.cleanup_upnp_mapping()
         if hasattr(self, '_api_threads'):
             for th in list(self._api_threads):
                 try:
@@ -327,8 +658,6 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
                     pass
             self._api_threads.clear()
 
-
-                
     def delete_server(self):
         if self.server_dir and os.path.exists(self.server_dir):
             if self.server_thread and self.server_thread.is_running:
@@ -354,11 +683,9 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
                 QMessageBox.Yes | QMessageBox.No
             )
             if reply == QMessageBox.Yes:
-                import shutil
                 try:
                     shutil.rmtree(real_target)
                     try:
-                        from sound_manager import SoundManager
                         SoundManager.get_instance().play_break()
                     except Exception:
                         pass
@@ -367,11 +694,12 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
                     QMessageBox.critical(
                         self,
                         tx("Error", "Hata"),
-                        (
-                            tx(f"Deletion failed. One of the files may be in use by another program.\n\nDetails: {str(e)}", f"Silme işlemi başarısız oldu. Dosyalardan biri başka bir program tarafından kullanılıyor olabilir.\n\nDetay: {str(e)}")
-                        )
+                        tx(
+                            f"Deletion failed. One of the files may be in use by another program.\n\nDetails: {str(e)}",
+                            f"Silme işlemi başarısız oldu. Dosyalardan biri başka bir program tarafından kullanılıyor olabilir.\n\nDetay: {str(e)}",
+                        ),
                     )
-        
+
     def _get_config_path(self):
         for target in (self.window(), self.parent()):
             if target and hasattr(target, "config_file") and getattr(target, "config_file"):
@@ -439,10 +767,11 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
             self._sync_fs_watcher()
             self.load_server_properties()
             self.refresh_backup_list()
+            self.refresh_installed_mods_list()
             self.refresh_player_list()
             self.update_dashboard_cards()
             self._save_last_server("")
-            
+
     def on_server_selected(self, text):
         if text:
             self.server_dir = os.path.join(self.servers_dir, text)
@@ -453,6 +782,7 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
             self.log(tx(f"[INFO] Active server profile: {text}", f"[BİLGİ] Aktif sunucu profili: {text}"))
             self.load_server_properties()
             self.refresh_backup_list()
+            self.refresh_installed_mods_list()
             self.refresh_player_list()
             self.update_dashboard_cards()
             self._save_last_server(text)
@@ -482,6 +812,7 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
     def _on_fs_changed(self, path=""):
         self._sync_fs_watcher()
         self.refresh_backup_list()
+        self.refresh_installed_mods_list()
         self.update_dashboard_cards()
         QTimer.singleShot(250, self.update_dashboard_cards)
 
@@ -490,91 +821,86 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
             return
         addr = self.lbl_card_address.text().strip()
         if addr:
-            QApplication.clipboard().setText(addr)
-            self.lbl_card_address_sub.setText(tx("Copied!", "Kopyalandı!"))
+            cb = QGuiApplication.clipboard()
+            if cb is not None:
+                cb.setText(addr)
+            self.lbl_card_address_sub.setText(tx("Copied!", "Kopyalandı!", getattr(self, "lang", "tr")))
             QTimer.singleShot(
                 2000,
-                lambda: self.lbl_card_address_sub.setText(tx("Copy", "Kopyala"))
-                if hasattr(self, 'lbl_card_address_sub') else None
+                lambda: self.lbl_card_address_sub.setText(tx("Copy", "Kopyala", getattr(self, "lang", "tr")))
+                if hasattr(self, 'lbl_card_address_sub') else None,
+            )
+
+    def copy_external_address(self):
+        mapping = getattr(self, "_active_upnp_mapping", None)
+        if not mapping:
+            return
+        cb = QGuiApplication.clipboard()
+        if cb is not None:
+            cb.setText(mapping.external_address)
+        if hasattr(self, "btn_copy_ext_addr"):
+            self.btn_copy_ext_addr.setText(tx("Copied!", "Kopyalandı!", getattr(self, "lang", "tr")))
+            QTimer.singleShot(
+                2000,
+                lambda: self.btn_copy_ext_addr.setText(tx("Copy", "Kopyala", getattr(self, "lang", "tr")))
+                if hasattr(self, "btn_copy_ext_addr") else None,
             )
 
     def update_dashboard_cards(self):
         if not hasattr(self, 'lbl_card_software'):
             return
+        lang = getattr(self, "lang", "tr")
+        if hasattr(self, "lbl_ram_alloc") and hasattr(self, "ram_spinbox"):
+            self.lbl_ram_alloc.setText(f"{self.ram_spinbox.value()} GB")
+
+        local_ip = self._get_local_ip_cached()
         if not self.server_dir or not os.path.exists(self.server_dir):
-            self.lbl_card_software.setText(tx("No Server Selected", "Sunucu Seçilmedi"))
-            self.lbl_card_software_sub.setText(tx("Create a new server", "Yeni sunucu oluşturun"))
-            self.lbl_card_address.setText("localhost:25565")
-            self.lbl_card_players.setText(tx("0 / 20 Online", "0 / 20 Çevrimiçi"))
-            self.lbl_card_content.setText(tx("0 Mods • 0 Backups", "0 Mod • 0 Yedek"))
+            self.lbl_card_software.setText(tx("No Server Selected", "Sunucu Seçilmedi", lang))
+            self.lbl_card_software_sub.setText(tx("Create a new server", "Yeni sunucu oluşturun", lang))
+            self.lbl_card_address.setText(f"{local_ip}:25565")
+            self.lbl_card_players.setText(tx("0 / 20 Online", "0 / 20 Çevrimiçi", lang))
+            self.lbl_card_content.setText(tx("0 Mods • 0 Backups", "0 Mod • 0 Yedek", lang))
+            if hasattr(self, "lbl_server_badge"):
+                self.lbl_server_badge.setVisible(False)
             return
 
         inst = self._get_server_instance()
 
         # 1. Software & World
-        sw_name = tx("Not Installed", "Kurulmadı")
+        sw_name = tx("Not Installed", "Kurulmadı", lang)
+        badge_text = ""
         if os.path.exists(os.path.join(self.server_dir, "libraries", "net", "neoforged")):
             sw_name = "NeoForge"
+            badge_text = "NeoForge"
         elif os.path.exists(os.path.join(self.server_dir, "libraries", "net", "minecraftforge")):
             sw_name = "Forge"
+            badge_text = "Forge"
         elif os.path.exists(os.path.join(self.server_dir, "fabric-server-launch.jar")) or os.path.exists(os.path.join(self.server_dir, ".fabric")):
             sw_name = "Fabric"
+            badge_text = "Fabric"
         elif inst.has_launch_artifact():
-            sw_name = tx("Installed (Jar/Engine)", "Kurulu (Jar/Motor)")
+            sw_name = tx("Installed (Jar/Engine)", "Kurulu (Jar/Motor)", lang)
+            badge_text = "Jar"
         world_name = self.line_level_name.text().strip() or "world"
         diff_name = self.combo_difficulty.currentText()
         self.lbl_card_software.setText(sw_name)
         self.lbl_card_software_sub.setText(f"{world_name} • {diff_name} ➔")
+        if hasattr(self, "lbl_server_badge"):
+            self.lbl_server_badge.setText(badge_text)
+            self.lbl_server_badge.setVisible(bool(badge_text))
 
-        # 2. Address / Port
+        # 2. Local LAN Address / Port (or detected tunnel)
         port = inst.read_properties().server_port
         tunnel = getattr(self, '_detected_tunnel_addr', None)
-        self.lbl_card_address.setText(tunnel if tunnel else f"localhost:{port}")
+        self.lbl_card_address.setText(tunnel if tunnel else f"{local_ip}:{port}")
 
         # 3. Players
         online_cnt = len(getattr(self, 'online_players', set()))
         max_cnt = self.spin_max_players.value()
-        self.lbl_card_players.setText(f"{online_cnt} / {max_cnt} {tx('Online', 'Çevrimiçi')}")
+        self.lbl_card_players.setText(f"{online_cnt} / {max_cnt} {tx('Online', 'Çevrimiçi', lang)}")
 
         # 4. Mods & Backups
         mod_cnt, bkp_cnt = inst.count_content_and_backups()
         self.lbl_card_content.setText(
-            f"{mod_cnt} {tx('Mods', 'Mod')} • {bkp_cnt} {tx('Backups', 'Yedek')}"
+            f"{mod_cnt} {tx('Mods', 'Mod', lang)} • {bkp_cnt} {tx('Backups', 'Yedek', lang)}"
         )
-
-
-
-
-
-
-        
-
-        
-
-
-
-
-
-
-
-
-            
-        
-        
-                
-
-
-
-
-
-
-                    
-
-
-
-
-
-
-
-
-

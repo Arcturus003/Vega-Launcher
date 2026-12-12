@@ -1,5 +1,5 @@
 ; MyAppVersion version_info.py icindeki __version__ ile AYNI olmalidir (bkz. RELEASING.md)
-#define MyAppVersion "2.0.7"
+#define MyAppVersion "3.0.0"
 
 [Setup]
 AppName=Vega Launcher

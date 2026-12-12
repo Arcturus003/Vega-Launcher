@@ -56,7 +56,14 @@ class GameLaunchPipeline:
     def build_jvm_arguments(self, ram_mb: int = 4096, extra_args: str = "") -> list[str]:
         """Build JVM flags including min/max heap allocations and custom arguments."""
         effective_ram = max(512, int(ram_mb or 4096))
-        extra = extra_args.split() if extra_args else []
+        import re
+        # split on whitespace outside "..." (also mid-token: -javaagent:"C:\Program Files\a.jar"),
+        # then drop the quotes: '"' can't appear in a Windows path. An unbalanced quote falls back to split().
+        raw = extra_args or ""
+        if raw.count('"') % 2 == 0:
+            extra = [c for t in re.findall(r'(?:[^\s"]+|"[^"]*")+', raw) if (c := t.replace('"', ''))]
+        else:
+            extra = raw.split()
         # The user's own heap flags win: ours plus a smaller user -Xmx makes the JVM refuse to start.
         has_xmx = any(a.startswith("-Xmx") for a in extra)
         has_xms = any(a.startswith("-Xms") for a in extra)

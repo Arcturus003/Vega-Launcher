@@ -69,6 +69,25 @@ class ServerWidgetTests(unittest.TestCase):
         self.assertFalse(self.w.btn_start.isEnabled())
         self.assertFalse(self.w.btn_delete_server.isEnabled())
 
+    def test_empty_list_hints_follow_rows_and_language(self):
+        import i18n
+        from PySide6.QtWidgets import QListWidgetItem
+        hint = self.w._mod_empty_hint
+        self.w.mod_result_list.clear()
+        self.assertFalse(hint.label.isHidden())
+        self.w.mod_result_list.addItem(QListWidgetItem("x"))
+        self.assertTrue(hint.label.isHidden())
+        self.w.mod_result_list.clear()
+        self.assertFalse(hint.label.isHidden())
+        try:
+            i18n.set_language("en")
+            self.w.set_language("en")
+            self.assertTrue(hint.label.text().startswith("Search Modrinth"))
+        finally:
+            i18n.set_language("tr")
+            self.w.set_language("tr")
+        self.assertTrue(hint.label.text().startswith("Bu sunucu"))
+
     def test_save_settings_writes_properties(self):
         self.w.refresh_server_list(preferred_name="Alpha")
         self.w.spin_max_players.setValue(12)
@@ -168,13 +187,332 @@ class ServerWidgetTests(unittest.TestCase):
         self.w.refresh_server_list(preferred_name="Alpha")
         with open(os.path.join(self.servers, "Alpha", "server.properties"), "w", encoding="utf-8") as f:
             f.write("motd=Restored\n")
-        self.w.on_restore_finished(True, "ok")
+        self.w._set_restore_lock(True)
+        self.assertFalse(self.w.btn_start.isEnabled())
+        with mock.patch("server_content.QMessageBox.information") as info:
+            self.w.on_restore_finished(True, "ok")
+        info.assert_called_once()
+        self.assertTrue(self.w.btn_start.isEnabled())
         self.assertEqual(self.w.line_motd.text(), "Restored")
+
+    def test_ban_asks_first_and_offline_player_actions_warn(self):
+        from PySide6.QtWidgets import QListWidgetItem, QMessageBox
+        from PySide6.QtCore import Qt
+        self.w.refresh_server_list(preferred_name="Alpha")
+        self.w.player_list.clear()
+        item = QListWidgetItem("Steve")
+        item.setData(Qt.UserRole, "Steve")
+        self.w.player_list.addItem(item)
+        self.w.player_list.setCurrentItem(item)
+        sent = []
+        with mock.patch.object(self.w, "_send_server_command", side_effect=lambda c: sent.append(c) or True), \
+             mock.patch("server_console.QMessageBox.information") as info:
+            self.w.server_thread = None
+            self.w.execute_player_command("ban")  # offline -> warning, nothing sent
+            info.assert_called_once()
+            self.w.server_thread = mock.Mock(is_running=True)
+            with mock.patch("server_console.QMessageBox.question", return_value=QMessageBox.No):
+                self.w.execute_player_command("ban")
+            self.assertEqual(sent, [])
+            with mock.patch("server_console.QMessageBox.question", return_value=QMessageBox.Yes):
+                self.w.execute_player_command("ban")
+            self.assertEqual(sent, ["ban Steve"])
+        self.w.server_thread = None
 
     def test_language_switch_relabels_offline_status(self):
         self.w.refresh_server_list(preferred_name="Alpha")
         self.w.set_language("en")
         self.assertIn("Offline", self.w.lbl_server_status.text())
+        self.assertEqual(self.w.tab_bar.count(), 6)
+        self.assertEqual(self.w.tab_bar._buttons[0].text(), "Dashboard")
+        self.assertEqual(self.w.tab_bar._buttons[1].text(), "Console")
+
+    def test_segmented_tab_bar_switches_pages_and_theme(self):
+        self.assertEqual(self.w.tab_bar.currentRow(), 0)
+        self.assertEqual(self.w.stacked_widget.currentIndex(), 0)
+        self.w.tab_bar.setCurrentRow(1)
+        self.assertEqual(self.w.stacked_widget.currentIndex(), 1)
+        self.w.btn_goto_console.click()
+        self.assertEqual(self.w.tab_bar.currentRow(), 1)
+        self.w.tab_bar.setCurrentRow(4)
+        self.assertEqual(self.w.stacked_widget.currentIndex(), 4)
+        self.w.set_theme("ender_pearl")
+        self.assertEqual(self.w.tab_bar._accent, "#22D3EE")
+
+    def test_tps_silent_poll_updates_card_and_hides_from_console(self):
+        open(os.path.join(self.servers, "Alpha", "paper.yml"), "w", encoding="utf-8").close()
+        self.w.refresh_server_list(preferred_name="Alpha")
+        self.assertTrue(self.w._detect_tps_support())
+
+        class _Running:
+            is_running = True
+            sent = []
+            def isRunning(self): return True
+            def send_command(self, cmd): self.sent.append(cmd)
+
+        fake = _Running()
+        self.w.server_thread = fake
+        self.w._supports_tps_cmd = True
+        self.w.log('[Server/INFO]: Done (2.1s)! For help, type "help"')
+        self.assertTrue(self.w._tps_timer.isActive())
+        self.assertEqual(self.w._tps_timer.interval(), 30000)
+        self.assertIn("tps", fake.sent)
+
+        self.w.log("[Server/INFO]: TPS from last 1m, 5m, 15m: 19.72, 19.85, 19.90")
+        self.assertEqual(self.w.lbl_card_tps.text(), "19.7")
+        self.assertEqual(self.w.lbl_card_tps_sub.text(), "Akıcı")
+        self.assertNotIn("TPS from last 1m", self._console())
+
+        self.w._user_stopped = True
+        self.w.server_thread = None
+        self.w.on_server_stopped()
+        self.assertFalse(self.w._tps_timer.isActive())
+        self.assertEqual(self.w.lbl_card_tps.text(), "—")
+
+    def test_tps_overload_fallback_without_tps_command(self):
+        self.w.refresh_server_list(preferred_name="Alpha")
+        self.assertFalse(self.w._detect_tps_support())
+        self.w.log('[Server/INFO]: Done (3.0s)! For help, type "help"')
+        self.assertEqual(self.w.lbl_card_tps.text(), "—")
+        self.assertEqual(self.w.lbl_card_tps_sub.text(), "Akıcı")
+
+        self.w.log("[Server/WARN]: Can't keep up! Is the server overloaded? Running 2450ms behind")
+        self.assertEqual(self.w.lbl_card_tps.text(), "—")
+        self.assertEqual(self.w.lbl_card_tps_sub.text(), "Yavaş")
+        self.assertIn("Can't keep up!", self._console())
+
+        # Older than 5 minutes -> recovers to Akıcı
+        self.w._overload_events = [(self.w._overload_events[0][0] - 400.0, 2450)]
+        self.w._update_tps_card()
+        self.assertEqual(self.w.lbl_card_tps_sub.text(), "Akıcı")
+
+    def test_console_filter_pills_counts_search_and_autoscroll(self):
+        self.w.refresh_server_list(preferred_name="Alpha")
+        self.w.log("[Server/WARN]: lag warning alpha")
+        self.w.log("[Server/ERROR]: fatal crash beta")
+        self.assertIn("WARN 1", self.w.chk_warn.text())
+        self.assertIn("ERROR 1", self.w.chk_error.text())
+
+        self.w.console_search_input.setText("beta")
+        self.assertTrue(self.w._console_search_timer.isActive())  # debounced
+        self.w._console_search_timer.stop()
+        self.w._refilter_consoles()
+        self.assertIn("fatal crash beta", self._console())
+        self.assertNotIn("lag warning alpha", self._console())
+
+        # New log line must obey active search filter
+        self.w.log("[Server/INFO]: unrelated gamma")
+        self.assertNotIn("unrelated gamma", self._console())
+        self.w.log("[Server/INFO]: beta second line")
+        self.assertIn("beta second line", self._console())
+
+        self.w.console_search_input.clear()
+        self.assertTrue(self.w._console_search_timer.isActive())  # debounced
+        self.w._console_search_timer.stop()
+        self.w._refilter_consoles()
+        self.assertIn("lag warning alpha", self._console())
+
+        self.w.btn_autoscroll.setChecked(False)
+        self.assertFalse(self.w._autoscroll_enabled)
+        self.assertIn("kapalı", self.w.btn_autoscroll.text())
+
+    def test_online_player_row_kick_button_confirms_and_sends_command(self):
+        from PySide6.QtWidgets import QMessageBox, QPushButton
+        self.w.refresh_server_list(preferred_name="Alpha")
+
+        class _Running:
+            is_running = True
+            sent = []
+            def send_command(self, cmd): self.sent.append(cmd)
+
+        fake = _Running()
+        self.w.server_thread = fake
+        self.w.on_player_joined("Defne")
+
+        item = self.w.player_list.item(0)
+        row_widget = self.w.player_list.itemWidget(item)
+        kick_btn = row_widget.findChild(QPushButton, "PlayerRowKickBtn")
+        self.assertIsNotNone(kick_btn)
+
+        with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.No):
+            kick_btn.click()
+        self.assertEqual(fake.sent, [])
+
+        with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            kick_btn.click()
+        self.assertEqual(fake.sent, ["kick Defne"])
+        self.w.server_thread = None
+
+    def test_upnp_ui_state_and_shutdown_cleanup_mocked(self):
+        from server_net import UpnpMapping
+        mapping = UpnpMapping(
+            control_url="http://192.168.1.1:5000/ctl/IPConn",
+            service_type="urn:schemas-upnp-org:service:WANIPConnection:1",
+            port=25565,
+            protocol="TCP",
+            external_ip="203.0.113.9",
+            internal_ip="192.168.1.24",
+        )
+        self.w._on_upnp_finished("open", True, mapping, "UPnP portu açıldı: 203.0.113.9:25565")
+        self.assertEqual(self.w.lbl_external_address.text(), "203.0.113.9:25565")
+        self.assertEqual(self.w.btn_upnp_toggle.text(), "Kapat")
+        self.assertTrue(self.w.btn_copy_ext_addr.isVisibleTo(self.w) or not self.w.btn_copy_ext_addr.isHidden())
+
+        with mock.patch("server_lifecycle.close_port_upnp") as mock_close:
+            self.w.cleanup_upnp_mapping()
+            mock_close.assert_called_once_with(mapping, timeout=1.5, lang="tr")
+        self.assertIsNone(self.w._active_upnp_mapping)
+
+        self.w._on_upnp_finished("open", False, None, "UPnP destekli yönlendirici bulunamadı")
+        self.assertIn("yönlendirici", self.w.lbl_upnp_status.text())
+
+    def test_restart_button_restarts_once_and_clears_on_force_stop(self):
+        self.w.refresh_server_list(preferred_name="Alpha")
+        self.assertFalse(self.w.btn_restart.isEnabled())
+
+        fake = mock.Mock(is_running=True)
+        fake.isRunning.return_value = True
+        self.w.server_thread = fake
+        self.w.btn_stop.setEnabled(True)
+        self.w.btn_restart.setEnabled(True)
+
+        with mock.patch.object(self.w, "stop_server", wraps=self.w.stop_server) as mock_stop, \
+             mock.patch.object(self.w, "start_server") as mock_start:
+            self.w.btn_restart.click()
+            mock_stop.assert_called_once()
+            self.assertTrue(self.w._pending_restart)
+            self.assertFalse(self.w.btn_restart.isEnabled())
+
+            self.w.server_thread = None
+            self.w.on_server_stopped()
+            mock_start.assert_called_once()
+            self.assertFalse(self.w._pending_restart)
+
+            # Flag is one-shot: a subsequent stop does not restart again
+            self.w._user_stopped = True
+            self.w.on_server_stopped()
+            mock_start.assert_called_once()
+
+            # Force stop clears the pending restart flag
+            self.w.server_thread = fake
+            self.w._pending_restart = True
+            self.w.btn_stop.setText("Kapatmaya Zorla")
+            self.w.stop_server()
+            self.assertFalse(self.w._pending_restart)
+            self.w.server_thread = None
+            self.w.on_server_stopped()
+            mock_start.assert_called_once()
+
+        self.w.set_language("en")
+        self.assertEqual(self.w.btn_restart.text(), "Restart")
+
+    def test_delete_backup_validates_confirms_deletes_and_respects_restore_lock(self):
+        from PySide6.QtWidgets import QListWidgetItem, QMessageBox
+        self.w.refresh_server_list(preferred_name="Beta")
+        b1_path = os.path.join(self.servers, "Beta", "backups", "b1.zip")
+        self.assertTrue(os.path.isfile(b1_path))
+
+        # Restore lock disables and re-enables btn_delete_backup
+        self.w._set_restore_lock(True)
+        self.assertFalse(self.w.btn_delete_backup.isEnabled())
+        self.w._set_restore_lock(False)
+        self.assertTrue(self.w.btn_delete_backup.isEnabled())
+
+        # No selection -> info message
+        self.w.backup_list.setCurrentRow(-1)
+        with mock.patch("server_content.QMessageBox.information") as info:
+            self.w.delete_backup()
+        info.assert_called_once()
+        self.assertTrue(os.path.isfile(b1_path))
+
+        # Path traversal outside backups/ -> warning, file untouched
+        outside = os.path.join(self.servers, "Beta", "outside.zip")
+        open(outside, "wb").close()
+        bad_item = QListWidgetItem("../outside.zip")
+        self.w.backup_list.addItem(bad_item)
+        self.w.backup_list.setCurrentItem(bad_item)
+        with mock.patch("server_content.QMessageBox.warning") as warn:
+            self.w.delete_backup()
+        warn.assert_called_once()
+        self.assertTrue(os.path.isfile(outside))
+
+        # Cancel confirmation -> kept; accept -> deleted and list refreshed
+        self.w.refresh_backup_list()
+        self.w.backup_list.setCurrentRow(0)
+        with mock.patch("server_content.QMessageBox.question", return_value=QMessageBox.No):
+            self.w.delete_backup()
+        self.assertTrue(os.path.isfile(b1_path))
+
+        with mock.patch("server_content.QMessageBox.question", return_value=QMessageBox.Yes):
+            self.w.delete_backup()
+        self.assertFalse(os.path.exists(b1_path))
+        self.assertEqual(self.w.backup_list.count(), 0)
+
+    def test_installed_mods_list_refresh_remove_and_open_folder(self):
+        from PySide6.QtWidgets import QListWidgetItem, QMessageBox
+        alpha_mods = os.path.join(self.servers, "Alpha", "mods")
+        beta_plugins = os.path.join(self.servers, "Beta", "plugins")
+        os.makedirs(alpha_mods)
+        os.makedirs(beta_plugins)
+        open(os.path.join(alpha_mods, "alpha.jar"), "wb").close()
+        open(os.path.join(alpha_mods, "beta.jar.disabled"), "wb").close()
+        open(os.path.join(alpha_mods, "notes.txt"), "w", encoding="utf-8").close()
+        plugin_path = os.path.join(beta_plugins, "essentials.jar")
+        open(plugin_path, "wb").close()
+
+        # Server selection refreshes mods/ list and hides empty hint
+        self.w.refresh_server_list(preferred_name="Alpha")
+        items = [self.w.installed_mod_list.item(i).toolTip() for i in range(self.w.installed_mod_list.count())]
+        self.assertEqual(items, ["alpha.jar", "beta.jar.disabled"])
+        shown = [self.w.installed_mod_list.item(i).text() for i in range(self.w.installed_mod_list.count())]
+        self.assertEqual(shown[0], "alpha")
+        self.assertTrue(shown[1].startswith("beta  ("))
+        self.assertTrue(self.w._installed_mod_empty_hint.label.isHidden())
+
+        # Falls back to plugins/ when mods/ does not exist
+        self.w.refresh_server_list(preferred_name="Beta")
+        items = [self.w.installed_mod_list.item(i).toolTip() for i in range(self.w.installed_mod_list.count())]
+        self.assertEqual(items, ["essentials.jar"])
+
+        # Open folder calls safe_open_path with resolved plugins folder
+        with mock.patch("ui_components.safe_open_path", return_value=True) as mock_open:
+            self.w.open_installed_mods_folder()
+        mock_open.assert_called_once_with(beta_plugins)
+
+        # Blocked while server is running
+        self.w.installed_mod_list.setCurrentRow(0)
+        self.w.server_thread = mock.Mock(is_running=True)
+        with mock.patch("server_content.QMessageBox.warning") as warn:
+            self.w.remove_installed_mod()
+        warn.assert_called_once()
+        self.assertTrue(os.path.isfile(plugin_path))
+        self.w.server_thread = None
+
+        # Path traversal blocked
+        escape = os.path.join(self.servers, "Beta", "escape.jar")
+        open(escape, "wb").close()
+        bad_item = QListWidgetItem("../escape.jar")
+        self.w.installed_mod_list.addItem(bad_item)
+        self.w.installed_mod_list.setCurrentItem(bad_item)
+        with mock.patch("server_content.QMessageBox.warning") as warn:
+            self.w.remove_installed_mod()
+        warn.assert_called_once()
+        self.assertTrue(os.path.isfile(escape))
+
+        # Confirmed removal deletes file and shows empty hint
+        self.w.refresh_installed_mods_list()
+        self.w.installed_mod_list.setCurrentRow(0)
+        with mock.patch("server_content.QMessageBox.question", return_value=QMessageBox.Yes):
+            self.w.remove_installed_mod()
+        self.assertFalse(os.path.exists(plugin_path))
+        self.assertEqual(self.w.installed_mod_list.count(), 0)
+        self.assertFalse(self.w._installed_mod_empty_hint.label.isHidden())
+
+        # Mod download completion refreshes list
+        open(os.path.join(beta_plugins, "new_plugin.jar"), "wb").close()
+        self.w.on_download_finished(True, "ok")
+        items = [self.w.installed_mod_list.item(i).toolTip() for i in range(self.w.installed_mod_list.count())]
+        self.assertEqual(items, ["new_plugin.jar"])
 
 
 class ServerThreadTests(unittest.TestCase):
@@ -207,6 +545,22 @@ class ServerThreadTests(unittest.TestCase):
         # The GUI's log() slot is the coordinator's only feeder; the worker thread must not touch its parser.
         self.assertEqual(coord.parser.history, [])
         self.assertEqual(coord.online_players, set())
+
+    def test_forge_run_bat_gets_ram_and_custom_java(self):
+        from server_thread import MinecraftServerThread
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "user_jvm_args.txt"), "w", encoding="utf-8") as f:
+                f.write("# -Xmx4G\n-Xmx2G\n-XX:+UseG1GC\n")
+            java = os.path.join(d, "jdk", "bin", "java.exe")
+            os.makedirs(os.path.dirname(java))
+            open(java, "w").close()
+            t = MinecraftServerThread(d, ram_gb=6, java_path=java)
+            t._write_forge_heap_args()
+            with open(os.path.join(d, "user_jvm_args.txt"), encoding="utf-8") as f:
+                self.assertEqual(f.read().split(), ["#", "-Xmx4G", "-XX:+UseG1GC", "-Xms6G", "-Xmx6G"])
+            env = t._launch_env(["cmd.exe", "/c", "run.bat", "nogui"])
+            self.assertTrue(env["PATH"].startswith(os.path.dirname(java)))
+            self.assertIsNone(t._launch_env(["java", "-jar", "server.jar"]))
 
 
 if __name__ == "__main__":

@@ -164,7 +164,7 @@ class CurseForgeAPI:
                 "categories": categories,
                 "project_type": project_type,
                 "source": "curseforge",
-                "website_url": (m.get("links") or {}).get("websiteUrl") or f"https://www.curseforge.com/minecraft/{'mc-mods' if project_type == 'mod' else 'modpacks'}/{slug}",
+                "website_url": (m.get("links") or {}).get("websiteUrl") or f"https://www.curseforge.com/minecraft/{ {'mod': 'mc-mods', 'shader': 'shaders'}.get(project_type, 'modpacks') }/{slug}",
                 "client_side": "optional",
             })
         return results

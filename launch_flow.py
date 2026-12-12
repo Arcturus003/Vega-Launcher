@@ -85,6 +85,8 @@ class LaunchFlowMixin:
                 if dialog.exec() == QDialog.Accepted:
                     self.ms_login = dialog.get_account_data()
                     self.save_config()
+                    if hasattr(self, "_refresh_account_status_label"):
+                        self._refresh_account_status_label()  # nav user card still said "Guest"
                     self._continue_launch(pid, pdata)
                 else:
                     self._reset_play_button()
@@ -98,14 +100,6 @@ class LaunchFlowMixin:
                 )
                 self._continue_launch(pid, pdata)
                 return
-            if hasattr(self, 'auth_vault') and not self.auth_vault.is_network_available():
-                self.statusBar().showMessage(
-                    tx("Offline mode: Launching with cached credentials...", "Çevrimdışı mod: Kayıtlı oturumla başlatılıyor..."),
-                    3000
-                )
-                self._continue_launch(pid, pdata)
-                return
-
             if hasattr(self, 'action_bar'):
                 self.action_bar.play_btn.setEnabled(False)
                 self.action_bar.play_btn.setText(tx("Validating login...", "Giriş doğrulanıyor..."))
@@ -132,6 +126,12 @@ class LaunchFlowMixin:
                     self.ms_login = res["refreshed_login"]
                 self.save_config()
             self._continue_launch(pid, pdata)
+        elif status == "offline":
+            self.statusBar().showMessage(
+                tx("Offline mode: Launching with cached credentials...", "Çevrimdışı mod: Kayıtlı oturumla başlatılıyor..."),
+                3000
+            )
+            self._continue_launch(pid, pdata)
         elif status == "network_error":
             self.statusBar().showMessage(
                 tx("Network error: Session could not be verified, launching with existing credentials...", "Ağ hatası: Oturum doğrulanamadı, mevcut bilgilerle başlatılıyor..."),
@@ -150,6 +150,8 @@ class LaunchFlowMixin:
             if dialog.exec() == QDialog.Accepted:
                 self.ms_login = dialog.get_account_data()
                 self.save_config()
+                if hasattr(self, "_refresh_account_status_label"):
+                    self._refresh_account_status_label()  # nav user card still said "Guest"
                 self._continue_launch(pid, pdata)
             else:
                 self._reset_play_button()
