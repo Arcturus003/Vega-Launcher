@@ -1,0 +1,272 @@
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtWidgets import QApplication, QMainWindow, QMessageBox, QProgressBar, QPushButton  # noqa: E402
+
+import i18n  # noqa: E402
+from launch_pipeline import GameLaunchPipeline, recommended_ram_mb  # noqa: E402
+
+
+def _touch(path, data=b"x"):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(data)
+
+
+class _Backend:
+    def __init__(self):
+        self.calls = []
+
+    def get_minecraft_command(self, version, mc_dir, options):
+        self.calls.append((version, mc_dir, options))
+        return ["java", "-version"]
+
+
+class LaunchPipelineTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.mc = os.path.join(self.tmp.name, ".minecraft")
+        self.game = os.path.join(self.tmp.name, "profile")
+        self.backend = _Backend()
+        self.p = GameLaunchPipeline(mc_dir=self.mc, backend=self.backend)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_jvm_arguments(self):
+        self.assertEqual(self.p.build_jvm_arguments(2048), ["-Xmx2048m", "-Xms2048m"])
+        self.assertEqual(self.p.build_jvm_arguments(100), ["-Xmx512m", "-Xms512m"])
+        self.assertEqual(self.p.build_jvm_arguments(4096, " -XX:+UseG1GC  -Dfoo=1 "),
+                         ["-Xmx4096m", "-Xms4096m", "-XX:+UseG1GC", "-Dfoo=1"])
+
+    def test_user_heap_flags_replace_ours(self):
+        # ours (-Xms4096m) plus a smaller user -Xmx makes the JVM refuse to start
+        self.assertEqual(self.p.build_jvm_arguments(4096, "-Xmx2G -XX:+UseZGC"), ["-Xmx2G", "-XX:+UseZGC"])
+
+    def test_recommended_ram_floor(self):
+        self.assertEqual(recommended_ram_mb(self.game, total_mb=32768), 0)  # no mods dir
+        for i in range(120):
+            _touch(os.path.join(self.game, "mods", f"m{i}.jar"))
+        self.assertEqual(recommended_ram_mb(self.game, total_mb=32768), 6144)
+        self.assertEqual(recommended_ram_mb(self.game, total_mb=8192), 4096)  # leaves the OS 4 GB
+        for i in range(120, 260):
+            _touch(os.path.join(self.game, "mods", f"m{i}.jar"))
+        self.assertEqual(recommended_ram_mb(self.game, total_mb=32768), 8192)
+
+    def test_launch_options(self):
+        java = os.path.join(self.tmp.name, "java.exe")
+        _touch(java)
+        opts = self.p.build_launch_options({"name": "Steve", "id": "u1", "access_token": "t"}, self.game,
+                                           ram_mb=3000, java_path=java, launcher_version="9.9")
+        self.assertEqual((opts["username"], opts["uuid"], opts["token"]), ("Steve", "u1", "t"))
+        self.assertEqual(opts["executablePath"], java)
+        self.assertEqual(opts["launcherVersion"], "9.9")
+        self.assertIn("-Xmx3000m", opts["jvmArguments"])
+        opts = self.p.build_launch_options({}, self.game, java_path=os.path.join(self.tmp.name, "missing.exe"))
+        self.assertNotIn("executablePath", opts)
+        self.assertEqual(opts["username"], "Player")
+
+    def test_engine_installed_needs_version_json(self):
+        os.makedirs(os.path.join(self.mc, "versions", "1.21.1"))
+        self.assertFalse(self.p.is_engine_installed("1.21.1"))
+        _touch(os.path.join(self.mc, "versions", "1.21.1", "1.21.1.json"))
+        self.assertTrue(self.p.is_engine_installed("1.21.1"))
+
+    def test_loader_detection(self):
+        self.assertTrue(self.p.is_loader_version("fabric-loader-0.16-1.21.1"))
+        self.assertFalse(self.p.is_loader_version("1.21.1"))
+        self.assertEqual(self.p.detect_loader_type("neoforge-21.1.77"), "neoforge")
+        self.assertEqual(self.p.detect_loader_type("1.20.1-forge-47.4.0"), "forge")
+        self.assertEqual(self.p.detect_loader_type("1.21"), "vanilla")
+
+    def test_launch_spawns_process_in_game_dir(self):
+        proc = mock.Mock(pid=4321)
+        with mock.patch("launch_pipeline.subprocess.Popen", return_value=proc) as popen:
+            session = self.p.launch("pid1", {"version": "1.21.1", "path": self.game}, {}, options={"x": 1})
+        self.assertEqual((session.pid, session.version, session.profile_id), ("4321", "1.21.1", "pid1"))
+        self.assertEqual(popen.call_args.kwargs["cwd"], self.game)
+        self.assertEqual(self.backend.calls[0][2], {"x": 1})
+        self.assertTrue(os.path.isdir(self.game))
+
+    def test_launch_rejects_incomplete_profile(self):
+        with self.assertRaises(ValueError):
+            self.p.launch("p", {"path": self.game}, {})
+        with self.assertRaises(ValueError):
+            self.p.launch("p", {"version": "1.21.1"}, {})
+
+
+from launch_flow import LaunchFlowMixin  # noqa: E402
+
+
+class _ActionBar:
+    def __init__(self):
+        self.play_btn = QPushButton("OYNA")
+        self.progress = QProgressBar()
+
+
+class _Host(LaunchFlowMixin, QMainWindow):
+    def __init__(self, mc_dir):
+        super().__init__()
+        self.mc_dir = mc_dir
+        self.settings = {"language": "tr"}
+        self.profiles = {}
+        self.ms_login = {"type": "offline", "name": "Steve"}
+        self.action_bar = _ActionBar()
+        self.sound_mgr = mock.Mock()
+        self._active_threads = []
+        self.launch_pipeline = GameLaunchPipeline(mc_dir=mc_dir, backend=_Backend())
+        self.save_config = mock.Mock()
+        self.install_engine_for_profile = mock.Mock()
+        self._do_launch = mock.Mock()
+
+
+class LaunchFlowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        i18n.set_language("tr")
+        self.tmp = tempfile.TemporaryDirectory()
+        self.mc = os.path.join(self.tmp.name, ".minecraft")
+        self.w = _Host(self.mc)
+        self.java = mock.patch("java_provisioner.DEFAULT_JAVA_PROVISIONER.resolve_java_runtime",
+                               return_value=(21, "C:/java/bin/javaw.exe"))
+        self.java.start()
+
+    def tearDown(self):
+        self.java.stop()
+        self.w.deleteLater()
+        self.tmp.cleanup()
+
+    def _launching(self):
+        self.w._is_launching = True
+        self.w.action_bar.play_btn.setEnabled(False)
+        self.w.action_bar.play_btn.setText("...")
+
+    def _assert_play_restored(self):
+        self.assertFalse(self.w._is_launching)
+        self.assertTrue(self.w.action_bar.play_btn.isEnabled())
+        self.assertEqual(self.w.action_bar.play_btn.text(), "OYNA")
+
+    def test_token_thread_always_answers(self):
+        from profile_dialogs import TokenValidationThread
+        t = TokenValidationThread({"type": "msa"})
+        got = []
+        t.validation_finished.connect(got.append)
+        with mock.patch("profile_dialogs.AuthenticationVault.validate_or_refresh_session",
+                        side_effect=RuntimeError("vault broken")):
+            t.run()
+        self.assertEqual(got, [{"status": "error", "error_msg": "vault broken"}])
+
+    def test_failed_validation_restores_play_and_explains(self):
+        self._launching()
+        self.w._on_token_validated({"status": "error", "error_msg": "vault broken"}, "p", {})
+        self._assert_play_restored()
+        self.assertIn("vault broken", self.w.statusBar().currentMessage())
+        self.w.sound_mgr.play_error.assert_called_once()
+
+    def test_play_is_ignored_while_launching(self):
+        self.w._is_launching = True
+        with mock.patch.object(self.w, "get_selected_profile", create=True) as sel:
+            self.w.on_play()
+        sel.assert_not_called()
+
+    def test_offline_account_launches_installed_vanilla(self):
+        _touch(os.path.join(self.mc, "versions", "1.21.1", "1.21.1.json"))
+        pdata = {"version": "1.21.1", "path": os.path.join(self.tmp.name, "p")}
+        self.w.get_selected_profile = mock.Mock(return_value=("p", pdata))
+        self.w.on_play()
+        options, version = self.w._do_launch.call_args.args[:2]
+        self.assertEqual(version, "1.21.1")
+        self.assertEqual(options["username"], "Steve")
+
+    def test_loader_profile_uses_installed_engine(self):
+        _touch(os.path.join(self.mc, "versions", "fabric-loader-0.16.10-1.21.1", "fabric-loader-0.16.10-1.21.1.json"))
+        self.w._find_installed_engine_version = lambda mc, loader: __import__("runtime_provisioner").RuntimeProvisioner(
+            mc_dir=self.mc).find_installed_loader_version(mc, loader)
+        self._launching()
+        self.w._continue_launch("p", {"version": "1.21.1", "loader": "fabric", "path": self.tmp.name})
+        self.assertEqual(self.w._do_launch.call_args.args[1], "fabric-loader-0.16.10-1.21.1")
+
+    def test_missing_loader_engine_offers_install_of_real_loader(self):
+        self._launching()
+        pdata = {"version": "fabric-loader-0.16.10-1.21.1", "loader": "vanilla", "path": self.tmp.name}
+        with mock.patch("launch_flow.QMessageBox.question", return_value=QMessageBox.Yes):
+            self.w._continue_launch("p", pdata)
+        self.w.install_engine_for_profile.assert_called_once_with("p", "1.21.1", "fabric")
+        self.w._do_launch.assert_not_called()
+        self._assert_play_restored()
+
+    def test_declined_java_download_restores_play(self):
+        self.java.stop()
+        with mock.patch("java_provisioner.DEFAULT_JAVA_PROVISIONER.resolve_java_runtime", return_value=(17, None)), \
+             mock.patch("launch_flow.QMessageBox.question", return_value=QMessageBox.No):
+            self._launching()
+            self.w._continue_launch("p", {"version": "1.20.1", "path": self.tmp.name})
+        self.java.start()
+        self._assert_play_restored()
+        self.w._do_launch.assert_not_called()
+
+    def test_launch_error_resets_state(self):
+        self._launching()
+        self.w._is_game_running = True
+        self.w.on_launch_error("boom")
+        self._assert_play_restored()
+        self.assertFalse(self.w._is_game_running)
+        self.assertIn("boom", self.w.statusBar().currentMessage())
+
+
+class EngineInstallDialogTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        i18n.set_language("tr")
+        self.main = mock.Mock(settings={"language": "tr"}, mc_dir="C:/mc", _api_threads=[])
+
+    def test_offers_only_supported_loaders(self):
+        from engine_installer import EngineInstallDialog
+        d = EngineInstallDialog({"name": "P", "version": "1.20.1", "loader": "neoforge"}, "p", self.main)
+        items = [d.engine_combo.itemText(i) for i in range(d.engine_combo.count())]
+        self.assertEqual(items, ["Fabric", "Forge"])
+        self.assertEqual(d.engine_combo.currentText(), "Forge")
+        d.deleteLater()
+
+    def test_install_runs_runtime_thread_and_saves_result(self):
+        from engine_installer import EngineInstallDialog
+        d = EngineInstallDialog({"name": "P", "version": "1.21.1", "loader": "fabric"}, "p", self.main)
+        with mock.patch("engine_installer.RuntimeInstallThread") as thread_cls:
+            d.start_install()
+        spec = thread_cls.call_args.args[0]
+        self.assertEqual((spec.mc_version, spec.loader), ("1.21.1", "fabric"))
+        self.assertEqual(thread_cls.call_args.kwargs["mc_dir"], "C:/mc")
+        self.assertFalse(d.install_btn.isEnabled())
+        with mock.patch("engine_installer.QMessageBox.information"):
+            d.on_install_finished(True, "fabric-loader-0.16.10-1.21.1")
+        self.main.update_profile_runtime.assert_called_once_with("p", "fabric-loader-0.16.10-1.21.1", "fabric")
+        d.deleteLater()
+
+    def test_runtime_install_thread_reports_result(self):
+        from runtime_provisioner import RuntimeInstallThread, RuntimeSpec
+        prov = mock.Mock()
+        prov.install_client_runtime.side_effect = lambda spec, **kw: (kw["on_progress"](40, 100, "half"), "1.21.1")[1]
+        t = RuntimeInstallThread(RuntimeSpec("1.21.1"), mc_dir="C:/mc", provisioner=prov)
+        vals, texts, done = [], [], []
+        t.progress_val.connect(vals.append)
+        t.progress_update.connect(texts.append)
+        t.task_finished.connect(lambda ok, msg: done.append((ok, msg)))
+        t.run()
+        self.assertEqual((vals, texts, done), ([40, 100], ["half"], [(True, "1.21.1")]))
+        prov.install_client_runtime.side_effect = RuntimeError("no net")
+        t.run()
+        self.assertEqual(done[-1], (False, "no net"))
+
+
+if __name__ == "__main__":
+    unittest.main()

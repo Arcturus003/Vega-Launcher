@@ -1,0 +1,246 @@
+import io
+import os
+import tempfile
+import unittest
+import zipfile
+from unittest import mock
+
+import runtime_provisioner
+from java_provisioner import JavaProvisioner
+from runtime_provisioner import (RuntimeProvisioner, RuntimeSpec, is_version_installed,
+                                 resolve_forge_version_id)
+
+
+def _touch(path, data=b"x"):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(data)
+
+
+def _install_version(mc_dir, version_id, with_json=True):
+    os.makedirs(os.path.join(mc_dir, "versions", version_id), exist_ok=True)
+    if with_json:
+        _touch(os.path.join(mc_dir, "versions", version_id, f"{version_id}.json"), b"{}")
+
+
+class JavaProvisionerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.mc = self.tmp.name
+        self.prov = JavaProvisioner(default_mc_dir=self.mc)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _majors(self, mapping):
+        def major(exe):
+            return next((v for k, v in mapping.items() if k in exe.replace("\\", "/")), None)
+        p1 = mock.patch("java_provisioner.get_java_major_version", side_effect=major)
+        p2 = mock.patch("runtime_provisioner.get_java_major_version", side_effect=major)
+        p1.start(), p2.start()
+        self.addCleanup(p1.stop)
+        self.addCleanup(p2.stop)
+
+    def test_java_16_no_longer_accepted_for_17(self):
+        self._majors({"jdk16": 16, "jdk17": 17})
+        self.assertFalse(JavaProvisioner.is_java_compatible("C:/jdk16/bin/java.exe", 17))
+        self.assertTrue(JavaProvisioner.is_java_compatible("C:/jdk17/bin/java.exe", 17))
+
+    def test_portable_temurin_prefers_javaw(self):
+        base = os.path.join(self.mc, "runtime", "temurin-17", "jdk-17", "bin")
+        _touch(os.path.join(base, "java.exe"))
+        _touch(os.path.join(base, "javaw.exe"))
+        self._majors({"temurin-17": 17})
+        found = self.prov.find_portable_temurin(17, self.mc)
+        self.assertEqual(os.path.basename(found), "javaw.exe")
+        self.assertIsNone(self.prov.find_portable_temurin(21, self.mc))
+
+    def test_resolve_prefers_compatible_custom_java_then_portable(self):
+        custom = os.path.join(self.mc, "custom", "jdk21", "bin", "java.exe")
+        _touch(custom)
+        portable = os.path.join(self.mc, "runtime", "temurin-21", "bin", "javaw.exe")
+        _touch(portable)
+        self._majors({"jdk21": 21, "temurin-21": 21})
+        with mock.patch.object(JavaProvisioner, "find_system_compatible_java", return_value=None):
+            self.assertEqual(self.prov.resolve_java_runtime("1.21.1", self.mc, custom_java=custom), (21, custom))
+            self.assertEqual(self.prov.resolve_java_runtime("1.21.1", self.mc)[1], portable)
+            # incompatible custom Java (21 for a Java 17 version) is skipped
+            self.assertEqual(self.prov.resolve_java_runtime("1.20.1", self.mc, custom_java=custom), (17, None))
+
+    def test_resolve_neoforge_id_needs_java_17(self):
+        with mock.patch.object(JavaProvisioner, "find_system_compatible_java", return_value=None):
+            self.assertEqual(self.prov.resolve_java_runtime("neoforge-20.4.237", self.mc)[0], 17)
+
+    def _fake_download(self, payload: bytes):
+        resp = mock.MagicMock()
+        resp.__enter__.return_value = resp
+        resp.headers = {"Content-Length": str(len(payload))}
+        stream = io.BytesIO(payload)
+        resp.read.side_effect = lambda n=-1: stream.read(n)
+        return mock.patch("java_provisioner.urllib.request.urlopen", return_value=resp)
+
+    def _zip(self, members):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            for name in members:
+                z.writestr(name, "bin")
+        return buf.getvalue()
+
+    def test_temurin_install_extracts_and_swaps_in(self):
+        self._majors({"temurin-17": 17})
+        payload = self._zip(["jdk-17.0.9/bin/javaw.exe", "jdk-17.0.9/bin/java.exe", "jdk-17.0.9/lib/modules"])
+        progress = []
+        with self._fake_download(payload):
+            exe = self.prov.download_and_install_temurin(17, self.mc, on_progress=lambda c, t, s: progress.append(c))
+        final_dir = os.path.join(self.mc, "runtime", "temurin-17")
+        self.assertTrue(exe.startswith(final_dir))
+        self.assertFalse(os.path.exists(final_dir + ".partial"))
+        self.assertFalse(any(f.endswith(".tmp") for f in os.listdir(final_dir)))
+        self.assertEqual(progress[-1], 100)
+
+    def test_cancelled_temurin_leaves_no_half_jdk(self):
+        self._majors({"temurin-17": 17})
+        payload = self._zip(["jdk/bin/javaw.exe"] + [f"jdk/lib/f{i}" for i in range(5)])
+        calls = {"n": 0}
+
+        def cancel_during_extract():
+            calls["n"] += 1
+            return calls["n"] > 3  # download finishes, extraction is cancelled midway
+        with self._fake_download(payload), self.assertRaises(Exception):
+            self.prov.download_and_install_temurin(17, self.mc, is_cancelled=cancel_during_extract)
+        self.assertFalse(os.path.exists(os.path.join(self.mc, "runtime", "temurin-17")))
+        self.assertFalse(os.path.exists(os.path.join(self.mc, "runtime", "temurin-17.partial")))
+        self.assertIsNone(self.prov.find_portable_temurin(17, self.mc))
+
+
+class _FakeBackend:
+    def __init__(self):
+        self.calls = []
+
+    def install_vanilla(self, mc, mc_dir, callback=None):
+        callback["setMax"](10)
+        for i in range(11):
+            callback["setProgress"](i)
+        self.calls.append(("vanilla", mc, None, None))
+
+    def _loader(name):
+        def install(self, mc, mc_dir, loader_version=None, callback=None, java=None):
+            self.calls.append((name, mc, loader_version, java))
+            return f"{name}-id"
+        return install
+
+    install_fabric = _loader("fabric")
+    install_quilt = _loader("quilt")
+    install_forge = _loader("forge")
+    install_neoforge = _loader("neoforge")
+
+
+class RuntimeProvisionerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.mc = self.tmp.name
+        self.backend = _FakeBackend()
+        self.prov = RuntimeProvisioner(installer_backend=self.backend, mc_dir=self.mc)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_is_version_installed_requires_json(self):
+        _install_version(self.mc, "1.20.1", with_json=False)
+        self.assertFalse(is_version_installed(self.mc, "1.20.1"))
+        _install_version(self.mc, "1.20.1")
+        self.assertTrue(is_version_installed(self.mc, "1.20.1"))
+        self.assertFalse(is_version_installed(self.mc, ""))
+
+    def test_find_installed_loader_matches_exact_mc_version(self):
+        for vid in ("fabric-loader-0.16.10-1.21.4", "fabric-loader-0.16.10-1.21",
+                    "1.20.1-forge-47.4.0", "neoforge-21.1.77", "neoforge-21.0.167", "1.21.1"):
+            _install_version(self.mc, vid)
+        _install_version(self.mc, "fabric-loader-0.15.0-1.20.1", with_json=False)  # aborted download
+        find = self.prov.find_installed_loader_version
+        self.assertEqual(find("1.21", "fabric"), "fabric-loader-0.16.10-1.21")
+        self.assertEqual(find("1.21.4", "fabric"), "fabric-loader-0.16.10-1.21.4")
+        self.assertIsNone(find("1.20.1", "fabric"))
+        self.assertEqual(find("1.20.1", "forge"), "1.20.1-forge-47.4.0")
+        self.assertIsNone(find("1.21.1", "forge"))  # neoforge is not forge
+        self.assertEqual(find("1.21.1", "neoforge"), "neoforge-21.1.77")
+        self.assertEqual(find("1.21", "neoforge"), "neoforge-21.0.167")
+        self.assertEqual(find("1.21.1", "vanilla"), "1.21.1")
+        self.assertIsNone(find("", "fabric"))
+
+    def test_resolve_forge_version_id(self):
+        _install_version(self.mc, "1.20.1-forge-47.4.0")
+        self.assertEqual(resolve_forge_version_id(self.mc, "1.20.1", "47.4.0"), "1.20.1-forge-47.4.0")
+        _install_version(self.mc, "1.12.2-forge1.12.2-14.23.5.2860")  # legacy naming
+        _install_version(self.mc, "neoforge-20.2.88")
+        self.assertEqual(resolve_forge_version_id(self.mc, "1.12.2", "14.23.5.2860"), "1.12.2-forge1.12.2-14.23.5.2860")
+        self.assertEqual(resolve_forge_version_id(self.mc, "1.19.2", "43.0.0"), "1.19.2-forge-43.0.0")
+
+    def test_install_dispatch_passes_java_and_loader_version(self):
+        with mock.patch.object(RuntimeProvisioner, "ensure_java_runtime", return_value="C:/java.exe"):
+            for loader in ("fabric", "quilt", "forge", "neoforge"):
+                out = self.prov.install_client_runtime(RuntimeSpec("1.20.4", loader, loader_version="9.9"))
+                self.assertEqual(out, f"{loader}-id")
+        self.assertEqual([c[0] for c in self.backend.calls], ["fabric", "quilt", "forge", "neoforge"])
+        self.assertTrue(all(c[2] == "9.9" and c[3] == "C:/java.exe" for c in self.backend.calls))
+
+    def test_vanilla_and_unknown_loader_install_vanilla_with_forward_only_progress(self):
+        progress = []
+        out = self.prov.install_client_runtime(RuntimeSpec("1.21.1", "vanilla"),
+                                               on_progress=lambda c, t, s: progress.append(c) if t else None)
+        self.assertEqual(out, "1.21.1")
+        self.assertEqual(progress, sorted(progress))
+        self.assertLess(progress[-1], 100)
+        self.assertEqual(self.prov.install_client_runtime(RuntimeSpec("1.21.1", "rift")), "1.21.1")
+
+    def test_cancel_stops_install(self):
+        with self.assertRaises(Exception):
+            self.prov.install_client_runtime(RuntimeSpec("1.21.1"), is_cancelled=lambda: True)
+        self.assertEqual(self.backend.calls, [])
+
+    def test_find_system_java_strict_rejects_16_for_17(self):
+        exe16 = os.path.join(self.mc, "jdk16", "bin", "java.exe")
+        _touch(exe16)
+        with mock.patch("runtime_provisioner.get_java_major_version", return_value=16), \
+             mock.patch("runtime_provisioner.shutil.which", return_value=None), \
+             mock.patch.dict(os.environ, {"JAVA_HOME": ""}), \
+             mock.patch("runtime_provisioner.glob.glob", return_value=[]):
+            self.assertIsNone(self.prov.find_system_java(preferred=exe16, strict_major=17))
+            self.assertEqual(self.prov.find_system_java(preferred=exe16, strict_major=16), exe16)
+
+    def test_jvm_component_fallback(self):
+        with mock.patch("minecraft_launcher_lib.runtime.get_version_runtime_information", side_effect=OSError):
+            self.assertEqual(runtime_provisioner.get_required_jvm_info("1.17.1", self.mc), ("java-runtime-alpha", 16))
+            self.assertEqual(runtime_provisioner.get_required_jvm_info("1.20.1", self.mc), ("java-runtime-gamma", 17))
+            self.assertEqual(runtime_provisioner.get_required_jvm_info("1.21.1", self.mc), ("java-runtime-delta", 21))
+            self.assertEqual(runtime_provisioner.get_required_jvm_info("1.12.2", self.mc), ("jre-legacy", 8))
+
+    def test_quilt_without_version_returns_real_installed_id(self):
+        from runtime_provisioner import DefaultClientInstallerBackend
+        with mock.patch("minecraft_launcher_lib.quilt.get_latest_loader_version", return_value="0.26.4"), \
+             mock.patch("minecraft_launcher_lib.quilt.install_quilt") as inst, \
+             mock.patch("runtime_provisioner.ensure_safe_natives_extraction"):
+            vid = DefaultClientInstallerBackend().install_quilt("1.20.1", self.mc)
+        self.assertEqual(vid, "quilt-loader-0.26.4-1.20.1")
+        self.assertEqual(inst.call_args.kwargs["loader_version"], "0.26.4")
+
+    def test_detect_client_runtime(self):
+        detect = RuntimeProvisioner.detect_client_runtime
+        self.assertEqual(detect({"version": "1.21.1", "loader": "Fabric"}), RuntimeSpec("1.21.1", "fabric"))
+        self.assertEqual(detect({"version": "neoforge-21.1.77"}), RuntimeSpec("1.21.1", "neoforge"))
+        self.assertEqual(detect(None), RuntimeSpec("1.20.1", "vanilla"))
+        prof = os.path.join(self.mc, "prof")
+        for name in ("a-forge.jar", "b-forge.jar", "c-fabric.jar"):
+            _touch(os.path.join(prof, "mods", name))
+        self.assertEqual(detect({"version": "1.20.1", "path": prof}).loader, "forge")
+
+    def test_guess_mc_version_from_mods(self):
+        mods = os.path.join(self.mc, "mods")
+        for name in ("create-1.20.1-6.0.jar", "jei-1.20.1-15.jar", "ftb-1.20.1.jar", "other.jar"):
+            _touch(os.path.join(mods, name))
+        self.assertEqual(RuntimeProvisioner.guess_mc_version_from_mods(mods), "1.20.1")
+        self.assertIsNone(RuntimeProvisioner.guess_mc_version_from_mods(os.path.join(self.mc, "none")))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -15,6 +15,7 @@ from typing import Callable, Optional
 
 from PySide6.QtCore import QThread, Signal
 
+import mc_versions
 from java_provisioner import DEFAULT_WINDOWS_JAVA_GLOBS, get_java_major_version
 from i18n import tx
 
@@ -46,7 +47,7 @@ def get_required_jvm_info(mc_version: Optional[str], mc_dir: Optional[str] = Non
             if minor >= 18:
                 return "java-runtime-gamma", 17
             if minor == 17:
-                return "java-runtime-beta", 16
+                return "java-runtime-alpha", 16  # "beta" is Mojang's early Java 17 build
     except Exception:
         pass
 
@@ -64,6 +65,35 @@ class RuntimeSpec:
     @property
     def normalized_loader(self) -> str:
         return self.loader.lower().strip()
+
+
+def is_version_installed(mc_dir: Optional[str], version_id: Optional[str]) -> bool:
+    """`versions/<id>/<id>.json` exists. A bare folder is what an aborted download leaves behind,
+    and launching it fails with VersionNotFound instead of offering a reinstall."""
+    if not mc_dir or not version_id:
+        return False
+    return os.path.isfile(os.path.join(mc_dir, "versions", version_id, f"{version_id}.json"))
+
+
+def resolve_forge_version_id(mc_dir: str, mc_version: str, forge_version: str) -> str:
+    """Id of the Forge engine just installed for `mc_version`: the standard `<mc>-forge-<ver>` if present,
+    else the newest installed Forge (not NeoForge) of exactly that Minecraft version."""
+    expected = f"{mc_version}-forge-{forge_version}"
+    if is_version_installed(mc_dir, expected):
+        return expected
+    versions_dir = os.path.join(mc_dir, "versions")
+    try:
+        candidates = [
+            d for d in os.listdir(versions_dir)
+            if "forge" in d.lower() and "neoforge" not in d.lower()
+            and mc_versions.extract_base_version(d, default=None) == mc_version
+            and is_version_installed(mc_dir, d)
+        ]
+    except OSError:
+        candidates = []
+    if candidates:
+        return max(candidates, key=lambda d: os.path.getmtime(os.path.join(versions_dir, d)))
+    return expected
 
 
 _NATIVES_PATCHED = False
@@ -184,12 +214,10 @@ class DefaultClientInstallerBackend:
     ) -> str:
         ensure_safe_natives_extraction()
         import minecraft_launcher_lib
-        if loader_version:
-            minecraft_launcher_lib.quilt.install_quilt(mc_version, mc_dir, loader_version=loader_version, callback=callback, java=java)
-            return f"quilt-loader-{loader_version}-{mc_version}"
-        else:
-            minecraft_launcher_lib.quilt.install_quilt(mc_version, mc_dir, callback=callback, java=java)
-            return f"quilt-loader-{mc_version}"
+        # Resolve "latest" up front: the installed id always contains the loader version.
+        loader_version = loader_version or minecraft_launcher_lib.quilt.get_latest_loader_version()
+        minecraft_launcher_lib.quilt.install_quilt(mc_version, mc_dir, loader_version=loader_version, callback=callback, java=java)
+        return f"quilt-loader-{loader_version}-{mc_version}"
 
     def install_forge(
         self,
@@ -207,20 +235,7 @@ class DefaultClientInstallerBackend:
                 raise Exception(f"Forge {mc_version} için bulunamadı.")
         target_version_arg = forge_version if f"{mc_version}-" in str(forge_version) else f"{mc_version}-{forge_version}"
         minecraft_launcher_lib.forge.install_forge_version(target_version_arg, mc_dir, callback=callback, java=java)
-
-        # Forge sürüm adını klasör mtime veya doğrudan ID ile doğrula
-        versions_dir = os.path.join(mc_dir, "versions")
-        if os.path.isdir(versions_dir):
-            forge_dirs = []
-            for d in os.listdir(versions_dir):
-                if "forge" in d.lower() and mc_version in d:
-                    dpath = os.path.join(versions_dir, d)
-                    if os.path.isdir(dpath):
-                        forge_dirs.append((d, os.path.getmtime(dpath)))
-            if forge_dirs:
-                forge_dirs.sort(key=lambda x: x[1], reverse=True)
-                return forge_dirs[0][0]
-        return f"{mc_version}-forge-{forge_version}"
+        return resolve_forge_version_id(mc_dir, mc_version, target_version_arg[len(mc_version) + 1:])
 
     def install_neoforge(
         self,
@@ -277,70 +292,11 @@ class RuntimeProvisioner:
         self.backend = installer_backend or DefaultClientInstallerBackend()
         self.mc_dir = mc_dir or os.path.join(os.getenv("APPDATA", ""), ".minecraft")
 
-    @staticmethod
-    def extract_base_version(ver_str: Optional[str], default: Optional[str] = "1.20.1") -> Optional[str]:
-        if not ver_str:
-            return default
-        s = str(ver_str)
-        neo_match = re.search(r'neoforge[-_\s]*(\d{2})\.(\d+)(?:\.\d+)?', s, re.IGNORECASE)
-        if neo_match:
-            minor, patch = neo_match.group(1), neo_match.group(2)
-            return f"1.{minor}" if patch == "0" else f"1.{minor}.{patch}"
-        match = re.search(r'(?<![\d\.])(1\.(?:[7-9]|\d{2})(?:\.\d+)?)(?![\d\.])', s)
-        if match:
-            return match.group(1)
-        forge_match = re.search(r'forge[-_\s]*(\d+)\.\d+\.\d+', s, re.IGNORECASE)
-        if forge_match:
-            m = int(forge_match.group(1))
-            f_map = {
-                47: "1.20.1", 48: "1.20.2", 49: "1.20.4", 50: "1.20.6",
-                51: "1.21", 52: "1.21.1", 53: "1.21.3", 54: "1.21.4",
-                43: "1.19.2", 44: "1.19.3", 45: "1.19.4",
-                40: "1.18.2", 36: "1.16.5", 31: "1.15.2",
-            }
-            if m in f_map:
-                return f_map[m]
-        fallback = re.search(r'(?<![\d\.])(1\.\d+(?:\.\d+)?)(?![\d\.])', s)
-        if fallback:
-            return fallback.group(1)
-        return default
-
-    @staticmethod
-    def parse_mc_semver(ver_str: Optional[str]) -> tuple[int, int, int]:
-        if not ver_str:
-            return (0, 0, 0)
-        nums = [int(n) for n in re.findall(r"\d+", str(ver_str))]
-        while len(nums) < 3:
-            nums.append(0)
-        return (nums[0], nums[1], nums[2])
-
-    @staticmethod
-    def is_loader_supported_for_version(loader: str, mc_version: str) -> bool:
-        norm = (loader or "").lower().strip()
-        base_ver = RuntimeProvisioner.extract_base_version(mc_version) or mc_version
-        major, minor, patch = RuntimeProvisioner.parse_mc_semver(base_ver)
-
-        if norm == "neoforge":
-            # NeoForge officially branched starting at 1.20.2+
-            return (major > 1) or (major == 1 and minor > 20) or (major == 1 and minor == 20 and patch >= 2)
-        elif norm in ("fabric", "quilt"):
-            return (major > 1) or (major == 1 and minor >= 14)
-        elif norm in ("forge", "vanilla"):
-            return True
-        return True
-
-    @staticmethod
-    def get_supported_loaders(mc_version: str) -> list[str]:
-        base_ver = RuntimeProvisioner.extract_base_version(mc_version) or mc_version
-        major, minor, patch = RuntimeProvisioner.parse_mc_semver(base_ver)
-        
-        loaders = []
-        if (major > 1) or (major == 1 and minor >= 14):
-            loaders.append("Fabric")
-        loaders.append("Forge")
-        if (major > 1) or (major == 1 and minor > 20) or (major == 1 and minor == 20 and patch >= 2):
-            loaders.append("NeoForge")
-        return loaders
+    # Pure version logic lives in mc_versions; kept here because many callers use RuntimeProvisioner.<name>.
+    extract_base_version = staticmethod(mc_versions.extract_base_version)
+    parse_mc_semver = staticmethod(mc_versions.parse_mc_semver)
+    is_loader_supported_for_version = staticmethod(mc_versions.is_loader_supported_for_version)
+    get_supported_loaders = staticmethod(mc_versions.get_supported_loaders)
 
     @staticmethod
     def guess_mc_version_from_mods(mods_dir: str) -> Optional[str]:
@@ -465,182 +421,32 @@ class RuntimeProvisioner:
             is_server=True,
         )
 
-    def find_installed_loader_version(
-        self,
-        mc_version_or_dir: Optional[str],
-        loader_or_mc_version: Optional[str] = None,
-        loader: Optional[str] = None,
-        mc_dir: Optional[str] = None,
-    ) -> Optional[str]:
-        """
-        Scans `<mc_dir>/versions/` to locate an installed engine/loader version ID
-        matching `mc_version` and `loader`.
-        Supports calling as:
-          - `find_installed_loader_version(mc_version, loader, mc_dir=...)`
-          - `find_installed_loader_version(mc_dir, mc_version, loader)`
-        """
-        default_dir = getattr(self, "mc_dir", None) if not isinstance(self, str) else self
-        if loader is not None:
-            target_mc_dir = mc_version_or_dir or mc_dir or default_dir
-            mc_version = str(loader_or_mc_version or "")
-            loader_str = str(loader or "vanilla")
-        else:
-            target_mc_dir = mc_dir or default_dir
-            mc_version = str(mc_version_or_dir or "")
-            loader_str = str(loader_or_mc_version or "vanilla")
-
+    def find_installed_loader_version(self, mc_version: Optional[str], loader: Optional[str],
+                                      mc_dir: Optional[str] = None) -> Optional[str]:
+        """Installed engine id in `<mc_dir>/versions/` for exactly this Minecraft version and loader, or None.
+        Matches the parsed Minecraft version, so "1.21" no longer picks "fabric-loader-x-1.21.4"."""
+        target_mc_dir = mc_dir or self.mc_dir
+        mc_version = str(mc_version or "")
+        loader_norm = str(loader or "vanilla").strip().lower()
         if not target_mc_dir or not mc_version:
             return None
-        versions_dir = os.path.join(str(target_mc_dir), "versions")
-        if not os.path.isdir(versions_dir):
-            return None
-
-        loader_norm = loader_str.strip().lower()
         if loader_norm == "vanilla":
-            vanilla_dir = os.path.join(versions_dir, mc_version)
-            return mc_version if os.path.isdir(vanilla_dir) else None
+            return mc_version if is_version_installed(target_mc_dir, mc_version) else None
 
         try:
-            entries = sorted(os.listdir(versions_dir), reverse=True)
+            entries = sorted(os.listdir(os.path.join(str(target_mc_dir), "versions")), reverse=True)
         except OSError:
             return None
-
         for entry in entries:
-            full_p = os.path.join(versions_dir, entry)
-            if not os.path.isdir(full_p):
-                continue
             low = entry.lower()
-            if loader_norm == "fabric" and "fabric" in low and mc_version in low:
-                return entry
-            if loader_norm == "quilt" and "quilt" in low and mc_version in low:
-                return entry
-            if loader_norm == "neoforge" and "neoforge" in low:
-                m = re.match(r"^1\.(\d+)(?:\.(\d+))?$", mc_version)
-                prefix = f"neoforge-{m.group(1)}.{m.group(2) or '0'}." if m else f"neoforge-{mc_version}."
-                if mc_version in low or low.startswith(prefix):
-                    return entry
-            if loader_norm == "forge" and "forge" in low and "neoforge" not in low and mc_version in low:
+            if loader_norm == "forge":
+                is_loader = "forge" in low and "neoforge" not in low
+            else:
+                is_loader = loader_norm in low
+            if (is_loader and mc_versions.extract_base_version(entry, default=None) == mc_version
+                    and is_version_installed(target_mc_dir, entry)):
                 return entry
         return None
-
-    @classmethod
-    def inspect_version_dir(
-        cls,
-        version_name_or_dir: str | Path,
-        version_dir_or_name: Optional[str | Path] = None,
-    ) -> RuntimeSpec:
-        """
-        Inspects a `.minecraft/versions/<id>` directory and its `<id>.json` metadata
-        to determine `(mc_version, loader, loader_version)` as a `RuntimeSpec`.
-        Accepts either `(version_name, version_dir)` or `(versions_dir, version_name)`.
-        """
-        a1 = str(version_name_or_dir)
-        a2 = str(version_dir_or_name or "")
-        if a2 and os.path.isdir(os.path.join(a1, a2)) and not os.path.isfile(os.path.join(a2, f"{a1}.json")):
-            version_name = a2
-            version_dir = os.path.join(a1, a2)
-        elif a2:
-            version_name = a1
-            version_dir = a2
-        else:
-            version_dir = a1
-            version_name = os.path.basename(os.path.normpath(a1))
-
-        loader = "vanilla"
-        mc_version: Optional[str] = None
-        loader_version: Optional[str] = None
-
-        json_path = os.path.join(version_dir, f"{version_name}.json")
-        if os.path.isfile(json_path):
-            try:
-                with open(json_path, "r", encoding="utf-8", errors="ignore") as f:
-                    vdata = json.load(f)
-                if isinstance(vdata, dict):
-                    inherits = vdata.get("inheritsFrom")
-                    if isinstance(inherits, str) and inherits.strip():
-                        mc_version = inherits.strip()
-
-                    libs = vdata.get("libraries", [])
-                    if isinstance(libs, list):
-                        for lib in libs:
-                            if not isinstance(lib, dict):
-                                continue
-                            lib_name = str(lib.get("name", ""))
-                            lib_low = lib_name.lower()
-                            parts = lib_name.split(":")
-                            ver_part = parts[2] if len(parts) >= 3 else None
-                            if "neoforge" in lib_low:
-                                loader = "neoforge"
-                                if ver_part and not loader_version:
-                                    loader_version = ver_part
-                                break
-                            if "minecraftforge" in lib_low or "net.minecraftforge:forge" in lib_low:
-                                loader = "forge"
-                                if ver_part and not loader_version:
-                                    loader_version = ver_part
-                                break
-                            if "fabricmc" in lib_low or "fabric-loader" in lib_low:
-                                loader = "fabric"
-                                if ver_part and not loader_version:
-                                    loader_version = ver_part
-                                break
-                            if "quiltmc" in lib_low or "quilt-loader" in lib_low:
-                                loader = "quilt"
-                                if ver_part and not loader_version:
-                                    loader_version = ver_part
-                                break
-
-                    if not mc_version:
-                        raw_id = vdata.get("id")
-                        if isinstance(raw_id, str):
-                            mc_version = cls.extract_base_version(raw_id, default=None)
-            except Exception:
-                pass
-
-        low_name = version_name.lower()
-        if not loader_version:
-            m_fab = re.match(r"^fabric-loader-([0-9\.\w\-]+)-([0-9\.]+)$", version_name, re.IGNORECASE)
-            m_quilt = re.match(r"^quilt-loader-([0-9\.\w\-]+)-([0-9\.]+)$", version_name, re.IGNORECASE)
-            m_forge = re.match(r"^([0-9\.]+)-forge-([0-9\.\w\-]+)$", version_name, re.IGNORECASE)
-            m_neo = re.match(r"^neoforge-([0-9\.\w\-]+)$", version_name, re.IGNORECASE)
-            if m_fab:
-                loader = "fabric"
-                loader_version = m_fab.group(1)
-                if not mc_version:
-                    mc_version = m_fab.group(2)
-            elif m_quilt:
-                loader = "quilt"
-                loader_version = m_quilt.group(1)
-                if not mc_version:
-                    mc_version = m_quilt.group(2)
-            elif m_forge:
-                loader = "forge"
-                loader_version = m_forge.group(2)
-                if not mc_version:
-                    mc_version = m_forge.group(1)
-            elif m_neo:
-                loader = "neoforge"
-                loader_version = m_neo.group(1)
-
-        if loader == "vanilla":
-            if "neoforge" in low_name:
-                loader = "neoforge"
-            elif "forge" in low_name:
-                loader = "forge"
-            elif "fabric" in low_name:
-                loader = "fabric"
-            elif "quilt" in low_name:
-                loader = "quilt"
-
-        if not mc_version:
-            mc_version = cls.extract_base_version(version_name, default=None) or version_name
-
-        return RuntimeSpec(
-            mc_version=mc_version,
-            loader=loader,
-            loader_version=loader_version,
-            is_server=False,
-        )
 
     def find_system_java(
         self,
@@ -679,11 +485,7 @@ class RuntimeProvisioner:
             if major is None:
                 continue
             if strict_major is not None:
-                if strict_major == 8 and major == 8:
-                    return cand
-                if strict_major in (16, 17) and major in (16, 17):
-                    return cand
-                if strict_major >= 21 and major >= 21:
+                if mc_versions.is_java_major_compatible(major, strict_major):
                     return cand
             elif major >= min_major:
                 return cand
@@ -730,14 +532,7 @@ class RuntimeProvisioner:
                     pass
 
         # 2. Check if a suitable system Java exists (satisfying strict generation match for req_major)
-        try:
-            sys_java = self.find_system_java(
-                min_major=req_major,
-                preferred=preferred_java,
-                strict_major=req_major,
-            )
-        except TypeError:
-            sys_java = self.find_system_java(min_major=req_major, preferred=preferred_java)
+        sys_java = self.find_system_java(min_major=req_major, preferred=preferred_java, strict_major=req_major)
         if sys_java:
             return sys_java
 
@@ -820,51 +615,23 @@ class RuntimeProvisioner:
         if _cancelled():
             raise Exception(cancel_msg)
 
-        if loader == "vanilla":
+        installers = {
+            "fabric": ("Fabric", self.backend.install_fabric),
+            "quilt": ("Quilt", self.backend.install_quilt),
+            "forge": ("Forge", self.backend.install_forge),
+            "neoforge": ("NeoForge", self.backend.install_neoforge),
+        }
+        if loader not in installers:  # vanilla, and unknown loaders fall back to it
             if on_progress:
                 on_progress(0, 0, tx(f"Downloading Vanilla {mc_ver}...", f"Vanilla {mc_ver} indiriliyor...", lang))
             self.backend.install_vanilla(mc_ver, target_mc_dir, callback=cb)
             return mc_ver
 
-        if loader == "fabric":
-            if on_progress:
-                on_progress(0, 0, tx(f"Installing Fabric {mc_ver}...", f"Fabric {mc_ver} kuruluyor...", lang))
-            java_path = self.ensure_java_runtime(mc_ver, target_mc_dir, callback=cb, on_progress=on_progress, lang=lang)
-            try:
-                return self.backend.install_fabric(mc_ver, target_mc_dir, loader_version=spec.loader_version, callback=cb, java=java_path)
-            except TypeError:
-                return self.backend.install_fabric(mc_ver, target_mc_dir, loader_version=spec.loader_version, callback=cb)
-
-        if loader == "quilt":
-            if on_progress:
-                on_progress(0, 0, tx(f"Installing Quilt {mc_ver}...", f"Quilt {mc_ver} kuruluyor...", lang))
-            java_path = self.ensure_java_runtime(mc_ver, target_mc_dir, callback=cb, on_progress=on_progress, lang=lang)
-            try:
-                return self.backend.install_quilt(mc_ver, target_mc_dir, loader_version=spec.loader_version, callback=cb, java=java_path)
-            except TypeError:
-                return self.backend.install_quilt(mc_ver, target_mc_dir, loader_version=spec.loader_version, callback=cb)
-
-        if loader == "forge":
-            if on_progress:
-                on_progress(0, 0, tx(f"Installing Forge {mc_ver}...", f"Forge {mc_ver} kuruluyor...", lang))
-            java_path = self.ensure_java_runtime(mc_ver, target_mc_dir, callback=cb, on_progress=on_progress, lang=lang)
-            try:
-                return self.backend.install_forge(mc_ver, target_mc_dir, forge_version=spec.loader_version, callback=cb, java=java_path)
-            except TypeError:
-                return self.backend.install_forge(mc_ver, target_mc_dir, forge_version=spec.loader_version, callback=cb)
-
-        if loader == "neoforge":
-            if on_progress:
-                on_progress(0, 0, tx(f"Installing NeoForge {mc_ver}...", f"NeoForge {mc_ver} kuruluyor...", lang))
-            java_path = self.ensure_java_runtime(mc_ver, target_mc_dir, callback=cb, on_progress=on_progress, lang=lang)
-            try:
-                return self.backend.install_neoforge(mc_ver, target_mc_dir, loader_version=spec.loader_version, callback=cb, java=java_path)
-            except TypeError:
-                return self.backend.install_neoforge(mc_ver, target_mc_dir, loader_version=spec.loader_version, callback=cb)
-
-        # Fallback to vanilla
-        self.backend.install_vanilla(mc_ver, target_mc_dir, callback=cb)
-        return mc_ver
+        name, install = installers[loader]
+        if on_progress:
+            on_progress(0, 0, tx(f"Installing {name} {mc_ver}...", f"{name} {mc_ver} kuruluyor...", lang))
+        java_path = self.ensure_java_runtime(mc_ver, target_mc_dir, callback=cb, on_progress=on_progress, lang=lang)
+        return install(mc_ver, target_mc_dir, spec.loader_version, callback=cb, java=java_path)
 
     def provision_server_runtime(
         self,
@@ -1072,7 +839,6 @@ class RuntimeProvisioner:
 
 
 DEFAULT_PROVISIONER = RuntimeProvisioner()
-DEFAULT_RUNTIME_PROVISIONER = DEFAULT_PROVISIONER
 
 
 
