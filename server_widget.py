@@ -408,7 +408,10 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
                         return
                     except Exception:
                         pass
-        self._get_profile_store().update_setting("last_server", server_name or "")
+        try:
+            self._get_profile_store().update_setting("last_server", server_name or "")
+        except (OSError, ValueError):
+            pass  # unreadable config: skip remembering the server rather than overwrite it
 
     def refresh_server_list(self, preferred_name=None):
         last_selected = preferred_name or self._load_last_server()
