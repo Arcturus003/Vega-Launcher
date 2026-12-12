@@ -289,10 +289,13 @@ class BackupManager:
         files_to_zip: List[Tuple[str, str]] = []
         if not server_dir or not os.path.exists(server_dir):
             return files_to_zip
+        from server_instance import ServerInstance
+        level = ServerInstance(server_dir).read_properties().level_name or "world"
         for item in os.listdir(server_dir):
             item_path = os.path.join(server_dir, item)
             if os.path.isdir(item_path):
-                if item.startswith("world") or item in ("plugins", "mods", "config"):
+                is_world = item.startswith("world") or item == level or item.startswith(level + "_")
+                if is_world or item in ("plugins", "mods", "config"):
                     for root, _, files in os.walk(item_path):
                         for file in files:
                             file_path = os.path.join(root, file)

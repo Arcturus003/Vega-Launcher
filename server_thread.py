@@ -23,6 +23,9 @@ class MinecraftServerThread(QThread):
         self.playit_ip = None
         from server_process_coordinator import ServerProcessCoordinator
         self.coordinator = coordinator or ServerProcessCoordinator()
+        from server_console_parser import ServerConsoleParser
+        # Private parser for this thread's signals; the shared coordinator is fed only by the GUI's log() slot.
+        self._parser = ServerConsoleParser()
 
     def _resolve_java_executable(self) -> str:
         try:
@@ -43,7 +46,6 @@ class MinecraftServerThread(QThread):
 
     def run(self):
         self.is_running = True
-        self.coordinator.attach_thread(self)
         if self.sync_client_path:
             try:
                 from server_instance import ServerInstance
@@ -108,7 +110,7 @@ class MinecraftServerThread(QThread):
                 if line:
                     clean_line = line.strip()
                     self.log_ready.emit(clean_line)
-                    events = self.coordinator.handle_stdout_line(clean_line)
+                    events = self._parser.feed_line(clean_line)
                     for ev in events:
                         if ev.event_type == "player_joined" and ev.data:
                             self.player_joined.emit(ev.data)
