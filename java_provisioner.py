@@ -102,14 +102,14 @@ class JavaProvisioner:
     """
 
     ADOPTIUM_API_BASE = "https://api.adoptium.net/v3"
-    SUPPORTED_MAJORS = (8, 17, 21)
+    SUPPORTED_MAJORS = (8, 17, 21, 25)
 
     def __init__(self, default_mc_dir: Optional[str] = None):
         self.default_mc_dir = default_mc_dir or os.path.join(os.getenv("APPDATA", ""), ".minecraft")
 
     @staticmethod
     def get_required_java_version(mc_version: str) -> int:
-        """Java major for a Minecraft version or engine id (8 / 17 / 21), see mc_versions.required_java_major."""
+        """Java major for a Minecraft version or engine id (8 / 17 / 21 / 25), see mc_versions.required_java_major."""
         return mc_versions.required_java_major(mc_version)
 
     @staticmethod
@@ -158,6 +158,7 @@ class JavaProvisioner:
             return None
 
         component_map = {
+            25: ["java-runtime-epsilon"],
             21: ["java-runtime-delta"],
             17: ["java-runtime-gamma", "java-runtime-beta"],
             16: ["java-runtime-alpha"],
@@ -437,7 +438,7 @@ class JavaProvisioner:
         }
 
     def get_all_statuses(self, mc_dir: Optional[str] = None) -> dict[int, dict]:
-        """Returns runtime status for all supported generations (8, 17, 21)."""
+        """Returns runtime status for all supported generations (SUPPORTED_MAJORS)."""
         return {ver: self.get_runtime_status(ver, mc_dir) for ver in self.SUPPORTED_MAJORS}
 
 

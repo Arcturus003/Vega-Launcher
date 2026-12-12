@@ -39,6 +39,8 @@ def get_required_jvm_info(mc_version: Optional[str], mc_dir: Optional[str] = Non
     # Deterministic fallback according to Mojang specification
     try:
         parts = [int(p) for p in re.findall(r"\d+", base_ver)]
+        if parts and parts[0] >= 26:
+            return "java-runtime-epsilon", 25
         if len(parts) >= 2 and parts[0] == 1:
             minor = parts[1]
             patch = parts[2] if len(parts) > 2 else 0
