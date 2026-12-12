@@ -218,6 +218,9 @@ class ModUpdateApplyThread(QThread):
         self.updates_applied.emit(self.mods_dir, done, failed)
 
 
+MOD_PATH_ROLE = Qt.UserRole + 1  # each mod item carries its file path; the row widget is built only on screen
+
+
 def _set_style_prop(widget, name, value):
     """Switch a QSS [property] state; re-polishes only on change (far cheaper than setStyleSheet)."""
     if widget.property(name) != value:
@@ -425,6 +428,9 @@ class ModItemWidget(QWidget):
                 os.rename(self.filepath, new_path)
                 self.filepath = new_path
                 self.is_disabled = True
+            item = getattr(self, "list_item", None)
+            if item is not None:
+                item.setData(MOD_PATH_ROLE, self.filepath)
             self.update_toggle_style()
             if hasattr(self.parent_list, "_filter_mods"):
                 self.parent_list._filter_mods()  # KAPALI count and active chip filter follow the new state
@@ -597,6 +603,8 @@ class InstalledModsPanel(QWidget):
         self.mod_list = QListWidget()
         self.mod_list.setObjectName("InstalledModList")  # themed by mod_list_theme_qss on the main window
         self.mod_list.setStyleSheet(MOD_ROW_QSS)
+        self.mod_list.verticalScrollBar().valueChanged.connect(lambda _v=0: self._schedule_materialize())
+        self.mod_list.viewport().installEventFilter(self)
         m_lay.addWidget(self.mod_list, 1)
         self.sub_stack.addWidget(mods_page)
 
@@ -1062,15 +1070,12 @@ class InstalledModsPanel(QWidget):
             if item.flags() == Qt.NoItemFlags:
                 continue
             total_count += 1
-            w = self.mod_list.itemWidget(item)
-            is_disabled = bool(w and getattr(w, "is_disabled", False))
-            has_update = bool(w and _mod_key(os.path.basename(w.filepath)) in updates)
+            fname = os.path.basename(item.data(MOD_PATH_ROLE) or "")
+            is_disabled = fname.lower().endswith(".disabled")
+            has_update = bool(fname) and _mod_key(fname) in updates
             disabled_count += is_disabled
             update_count += has_update
             search_str = item.data(Qt.UserRole)
-            if not search_str:
-                if w and hasattr(w, "title_text"):
-                    search_str = f"{w.title_text} {getattr(w, 'subtitle_text', '')} {os.path.basename(getattr(w, 'filepath', ''))}".lower()
             matches = (not query) or (query in (search_str or ""))
             if mode == "disabled":
                 matches = matches and is_disabled
@@ -1082,6 +1087,50 @@ class InstalledModsPanel(QWidget):
         total_expected = len(getattr(self, "_pending_mods", [])) if getattr(self, "_pending_mods", None) else total_count
         self._update_mod_count_label(visible_count, total_expected)
         self._refresh_filter_counts(total_expected, disabled_count, update_count)
+        self._schedule_materialize()
+
+    def _row_widget(self, item):
+        """The row widget for a mod item, built on first need (only on-screen rows get one)."""
+        w = self.mod_list.itemWidget(item)
+        path = item.data(MOD_PATH_ROLE)
+        if w is None and path:
+            w = ModItemWidget(path, self, lang=self.lang)
+            w.list_item = item
+            self.mod_list.setItemWidget(item, w)
+            self._apply_name_to_item(item)
+        return w
+
+    def _schedule_materialize(self):
+        timer = getattr(self, "_materialize_timer", None)
+        if timer is None:
+            from PySide6.QtCore import QTimer
+            timer = self._materialize_timer = QTimer(self)  # owned by the panel: never fires after it is gone
+            timer.setSingleShot(True)
+            timer.setInterval(0)
+            timer.timeout.connect(self._materialize_visible)
+        if not timer.isActive():
+            timer.start()
+
+    def _materialize_visible(self):
+        lst = self.mod_list
+        if not lst.isVisible():
+            return  # built when the viewport is shown (eventFilter)
+        from PySide6.QtCore import QPoint
+        height = lst.viewport().height()
+        start = lst.indexAt(QPoint(1, 1)).row()
+        for i in range(max(start, 0), lst.count()):
+            item = lst.item(i)
+            if item.isHidden() or not item.data(MOD_PATH_ROLE):
+                continue
+            if lst.visualItemRect(item).top() > height:
+                break
+            self._row_widget(item)
+
+    def eventFilter(self, obj, event):
+        from PySide6.QtCore import QEvent
+        if event.type() in (QEvent.Resize, QEvent.Show) and hasattr(self, "mod_list") and obj is self.mod_list.viewport():
+            self._schedule_materialize()
+        return super().eventFilter(obj, event)
 
     def _update_mod_count_label(self, visible_count: int, total_count: int):
         if not hasattr(self, "mod_count_lbl"):
@@ -1200,58 +1249,47 @@ class InstalledModsPanel(QWidget):
         self._filter_mods()
 
     def _apply_name_to_item(self, item):
-        w = self.mod_list.itemWidget(item)
-        if not w or not hasattr(w, "apply_display_name"):
+        path = item.data(MOD_PATH_ROLE)
+        if not path:
             return
-        key = _mod_key(os.path.basename(w.filepath))
-        w.set_update_badge(getattr(self, "_updates", {}).get(key))
+        w = self.mod_list.itemWidget(item)
+        fname = os.path.basename(path)
+        key = _mod_key(fname)
         name = getattr(self, "_names", {}).get(key)
         if name:
+            item.setData(Qt.UserRole, f"{name[0]} {name[1]} {fname}".lower())
+        if w is None:
+            return
+        w.set_update_badge(getattr(self, "_updates", {}).get(key))
+        if name:
             w.apply_display_name(*name)
-            item.setData(Qt.UserRole, f"{name[0]} {name[1]} {os.path.basename(w.filepath)}".lower())
 
     def _load_mod_batch(self, gen, initial=False):
         if getattr(self, "_mod_load_gen", 0) != gen:
             return
-        import time as _time
-        deadline = _time.perf_counter() + 0.025  # keep each UI frame short, whatever the jar count
-        min_rows = 15 if initial else 1  # first screenful appears at once
-        end_idx = len(self._pending_mods)
-        query = self.mod_search_input.text().strip().lower() if hasattr(self, "mod_search_input") else ""
-        
-        from PySide6.QtCore import QSize, QTimer
+        # Items are cheap; the heavy row widgets are built lazily for visible rows (_materialize_visible),
+        # so the whole list is created in one pass whatever the jar count.
+        from mod_metadata import fast_display_name
         self.mod_list.setUpdatesEnabled(False)
         self.mod_list.blockSignals(True)
         try:
-            for i in range(self._pending_idx, len(self._pending_mods)):
-                if i >= self._pending_idx + min_rows and _time.perf_counter() > deadline:
-                    end_idx = i
-                    break
-                mod = self._pending_mods[i]
+            for mod in self._pending_mods[self._pending_idx:]:
                 path = os.path.join(self.current_dir, mod)
+                display_fn = mod[:-9] if mod.lower().endswith(".disabled") else mod
+                title, subtitle, _unknown = fast_display_name(display_fn)
                 item = QListWidgetItem(self.mod_list)
-                widget = ModItemWidget(path, self, lang=self.lang)
                 item.setSizeHint(QSize(100, 54))
-                search_str = f"{widget.title_text} {widget.subtitle_text} {mod}".lower()
-                item.setData(Qt.UserRole, search_str)
-                self.mod_list.setItemWidget(item, widget)
-                self._apply_name_to_item(item)  # metadata may already be in from the background thread
-                if query and query not in (item.data(Qt.UserRole) or ""):
-                    item.setHidden(True)
+                item.setData(MOD_PATH_ROLE, path)
+                item.setData(Qt.UserRole, f"{title} {subtitle} {mod}".lower())
+                self._apply_name_to_item(item)
         finally:
             self.mod_list.blockSignals(False)
             self.mod_list.setUpdatesEnabled(True)
-            
-        self._pending_idx = end_idx
-        total = len(self._pending_mods)
-        self._last_loaded_count = total
-        self._is_batch_loading = self._pending_idx < total
-        if self._pending_idx < total:
-            self._update_mod_count_label(self.mod_list.count(), total)
-            QTimer.singleShot(0, lambda: self._load_mod_batch(gen))
-        else:
-            self._filter_mods()  # one pass: search + chip filter, counts (per-batch passes were O(n^2))
-            self._start_mod_workers(self._pending_mods, gen)
+        self._pending_idx = len(self._pending_mods)
+        self._last_loaded_count = len(self._pending_mods)
+        self._is_batch_loading = False
+        self._filter_mods()  # one pass: search + chip filter, counts; schedules the visible rows
+        self._start_mod_workers(self._pending_mods, gen)
 
     def refresh_worlds(self):
         import datetime
