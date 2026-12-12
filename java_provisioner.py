@@ -16,6 +16,7 @@ from typing import Callable, Optional
 
 from PySide6.QtCore import QThread, Signal
 from i18n import tx
+import mc_versions
 
 
 _JAVA_VERSION_CACHE: dict = {}
@@ -61,6 +62,19 @@ def get_java_full_version_string(java_exe: str) -> Optional[str]:
     return match.group(1) if match else None
 
 
+def _java_executables_under(root_dir: str) -> list[str]:
+    """Every java/javaw executable below root_dir, javaw first (no console window on Windows)."""
+    found: list[str] = []
+    for root, _dirs, files in os.walk(root_dir):
+        for f in files:
+            f_lower = f.lower()
+            if f_lower in ("javaw.exe", "javaw"):
+                found.insert(0, os.path.join(root, f))
+            elif f_lower in ("java.exe", "java"):
+                found.append(os.path.join(root, f))
+    return found
+
+
 DEFAULT_WINDOWS_JAVA_GLOBS: tuple[str, ...] = (
     r"C:\Program Files\Eclipse Adoptium\jdk-*\bin\javaw.exe",
     r"C:\Program Files\Eclipse Adoptium\jdk-*\bin\java.exe",
@@ -95,49 +109,13 @@ class JavaProvisioner:
 
     @staticmethod
     def get_required_java_version(mc_version: str) -> int:
-        """
-        Determines the strictly required Java major version for any Minecraft version.
-        - <= 1.16.5: Java 8
-        - 1.17 to 1.20.4: Java 17
-        - 1.20.5+: Java 21
-        """
-        if not mc_version:
-            return 21
-
-        match = re.search(r'(?<![\d\.])1\.(\d+)(?:\.(\d+))?', str(mc_version))
-        if not match:
-            return 21
-
-        minor = int(match.group(1))
-        patch = int(match.group(2)) if match.group(2) else 0
-
-        if minor <= 16:
-            return 8
-        if minor == 17:
-            return 17
-        if 18 <= minor <= 19:
-            return 17
-        if minor == 20:
-            return 21 if patch >= 5 else 17
-        return 21
+        """Java major for a Minecraft version or engine id (8 / 17 / 21), see mc_versions.required_java_major."""
+        return mc_versions.required_java_major(mc_version)
 
     @staticmethod
     def is_java_compatible(java_exe: str, target_major: int) -> bool:
-        """
-        Validates if the given java executable matches the required major generation.
-        Strict generation separation is necessary to avoid Forge/NeoForge mod crashes.
-        """
-        major = get_java_major_version(java_exe)
-        if major is None:
-            return False
-
-        if target_major == 8:
-            return major == 8
-        if target_major == 17:
-            return major in (16, 17)
-        if target_major == 21:
-            return major >= 21
-        return major >= target_major
+        """True if the executable is the required Java generation (strict, see mc_versions.is_java_major_compatible)."""
+        return mc_versions.is_java_major_compatible(get_java_major_version(java_exe), target_major)
 
     def get_temurin_install_dir(self, target_major: int, mc_dir: Optional[str] = None) -> str:
         """Returns the target folder for portable Temurin installation."""
@@ -153,16 +131,7 @@ class JavaProvisioner:
         if not os.path.isdir(target_dir):
             return None
 
-        candidates = []
-        for root, _dirs, files in os.walk(target_dir):
-            for f in files:
-                f_lower = f.lower()
-                if f_lower in ("javaw.exe", "javaw"):
-                    candidates.insert(0, os.path.join(root, f))
-                elif f_lower in ("java.exe", "java"):
-                    candidates.append(os.path.join(root, f))
-
-        for cand in candidates:
+        for cand in _java_executables_under(target_dir):
             if self.is_java_compatible(cand, target_major):
                 if sys.platform != "win32":
                     try:
@@ -172,10 +141,6 @@ class JavaProvisioner:
                 return cand
 
         return None
-
-    def get_portable_java_executable(self, target_major: int, mc_dir: Optional[str] = None) -> Optional[str]:
-        """Alias for `find_portable_temurin(target_major, mc_dir)`."""
-        return self.find_portable_temurin(target_major, mc_dir)
 
     def find_mojang_runtime(
         self,
@@ -217,15 +182,7 @@ class JavaProvisioner:
             comp_dir = os.path.join(runtime_root, comp)
             if not os.path.isdir(comp_dir):
                 continue
-            candidates: list[str] = []
-            for root, _dirs, files in os.walk(comp_dir):
-                for f in files:
-                    f_lower = f.lower()
-                    if f_lower in ("javaw.exe", "javaw"):
-                        candidates.insert(0, os.path.join(root, f))
-                    elif f_lower in ("java.exe", "java"):
-                        candidates.append(os.path.join(root, f))
-            for cand in candidates:
+            for cand in _java_executables_under(comp_dir):
                 if self.is_java_compatible(cand, target_major):
                     return cand
 
@@ -345,7 +302,11 @@ class JavaProvisioner:
         extracts to <mc_dir>/runtime/temurin-{target_major}/, and returns javaw.exe path.
         """
         arch = self.get_system_architecture()
-        target_dir = self.get_temurin_install_dir(target_major, mc_dir)
+        final_dir = self.get_temurin_install_dir(target_major, mc_dir)
+        # Extract into a staging folder and swap it in only when complete: a cancelled or failed
+        # extraction must not leave a half JDK that later looks installed.
+        target_dir = final_dir + ".partial"
+        shutil.rmtree(target_dir, ignore_errors=True)
         os.makedirs(target_dir, exist_ok=True)
 
         sys_os = "windows" if sys.platform == "win32" else ("linux" if sys.platform.startswith("linux") else "mac")
@@ -424,6 +385,9 @@ class JavaProvisioner:
             except Exception:
                 pass
 
+            shutil.rmtree(final_dir, ignore_errors=True)
+            os.replace(target_dir, final_dir)
+
             # Locate installed executable
             portable = self.find_portable_temurin(target_major, mc_dir)
             if portable and os.path.isfile(portable):
@@ -433,14 +397,9 @@ class JavaProvisioner:
                 tx(f"Adoptium Java {target_major} was installed, but Java executable could not be verified.", f"Adoptium Java {target_major} kuruldu ancak Java yürütülebilir dosyası doğrulanamadı.", lang)
             )
 
-        except Exception as exc:
-            # Clean up temp file on failure
-            try:
-                if os.path.exists(temp_zip):
-                    os.remove(temp_zip)
-            except Exception:
-                pass
-            raise exc
+        except Exception:
+            shutil.rmtree(target_dir, ignore_errors=True)  # staging folder, includes the temp archive
+            raise
 
     def get_runtime_status(self, target_major: int, mc_dir: Optional[str] = None) -> dict:
         """Returns the availability and status details of a specific Java version."""

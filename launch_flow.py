@@ -6,8 +6,7 @@ from PySide6.QtWidgets import QDialog, QMessageBox, QProgressDialog
 from PySide6.QtCore import Qt, QTimer
 
 from auth_window import MicrosoftLoginDialog
-from vanilla_thread import DownloadVanillaThread
-from runtime_provisioner import RuntimeProvisioner
+from runtime_provisioner import RuntimeProvisioner, RuntimeSpec, RuntimeInstallThread
 from playtime_tracker import PlaytimeTrackerThread
 from profile_dialogs import TokenValidationThread
 import i18n
@@ -16,6 +15,15 @@ from version_info import __version__
 
 
 class LaunchFlowMixin:
+    def _reset_play_button(self, error_sound: bool = False):
+        """Leave the "launching" state and give the user a working Play button back."""
+        self._is_launching = False
+        if error_sound and getattr(self, 'sound_mgr', None):
+            self.sound_mgr.play_error()
+        if hasattr(self, 'action_bar'):
+            self.action_bar.play_btn.setEnabled(True)
+            self.action_bar.play_btn.setText(tx("PLAY", "OYNA"))
+
     def on_launch_error(self, msg: str = ""):
         self._is_launching = False
         self._is_game_running = False
@@ -79,10 +87,7 @@ class LaunchFlowMixin:
                     self.save_config()
                     self._continue_launch(pid, pdata)
                 else:
-                    self._is_launching = False
-                    if hasattr(self, 'action_bar'):
-                        self.action_bar.play_btn.setEnabled(True)
-                        self.action_bar.play_btn.setText(tx("PLAY", "OYNA"))
+                    self._reset_play_button()
                 return
 
             # Fast offline check: if network is down, avoid HTTP timeouts and launch immediately with cached session
@@ -112,12 +117,7 @@ class LaunchFlowMixin:
             self._token_val_thread.validation_finished.connect(lambda res: self._on_token_validated(res, pid, pdata))
             self._token_val_thread.start()
         except Exception as e:
-            self._is_launching = False
-            if hasattr(self, 'sound_mgr') and self.sound_mgr:
-                self.sound_mgr.play_error()
-            if hasattr(self, 'action_bar'):
-                self.action_bar.play_btn.setEnabled(True)
-                self.action_bar.play_btn.setText(tx("PLAY", "OYNA"))
+            self._reset_play_button(error_sound=True)
             QMessageBox.critical(self, tx("Critical Error", "Kritik Hata"), f"Error in on_play:\n{str(e)}\n\n{traceback.format_exc()}")
 
     def _on_token_validated(self, res, pid, pdata):
@@ -139,12 +139,7 @@ class LaunchFlowMixin:
             )
             self._continue_launch(pid, pdata)
         elif status == "network_error_abort":
-            self._is_launching = False
-            if hasattr(self, 'sound_mgr') and self.sound_mgr:
-                self.sound_mgr.play_error()
-            if hasattr(self, 'action_bar'):
-                self.action_bar.play_btn.setEnabled(True)
-                self.action_bar.play_btn.setText(tx("PLAY", "OYNA"))
+            self._reset_play_button(error_sound=True)
             QMessageBox.warning(
                 self,
                 tx("Connection Error", "Bağlantı Hatası"),
@@ -157,15 +152,11 @@ class LaunchFlowMixin:
                 self.save_config()
                 self._continue_launch(pid, pdata)
             else:
-                self._is_launching = False
-                if hasattr(self, 'action_bar'):
-                    self.action_bar.play_btn.setEnabled(True)
-                    self.action_bar.play_btn.setText(tx("PLAY", "OYNA"))
+                self._reset_play_button()
         else:
-            self._is_launching = False
-            if hasattr(self, 'action_bar'):
-                self.action_bar.play_btn.setEnabled(True)
-                self.action_bar.play_btn.setText(tx("PLAY", "OYNA"))
+            self._reset_play_button(error_sound=bool(res.get("error_msg")))
+            if res.get("error_msg"):
+                self.statusBar().showMessage(tx(f"Login check failed: {res['error_msg']}", f"Giriş doğrulanamadı: {res['error_msg']}"))
 
     def _continue_launch(self, pid, pdata):
         lang = (getattr(self, "settings", {}) or {}).get("language", "tr")
@@ -206,10 +197,7 @@ class LaunchFlowMixin:
                     QMessageBox.Yes,
                 )
                 if reply != QMessageBox.Yes:
-                    self._is_launching = False
-                    if hasattr(self, 'action_bar'):
-                        self.action_bar.play_btn.setEnabled(True)
-                        self.action_bar.play_btn.setText(tx("PLAY", "OYNA"))
+                    self._reset_play_button()
                     return
 
                 self._download_temurin_and_continue(pid, pdata, req_major)
@@ -241,15 +229,16 @@ class LaunchFlowMixin:
                         QMessageBox.Yes
                     )
                     if reply == QMessageBox.Yes:
-                        loader_guess = self.launch_pipeline.detect_loader_type(version)
-                        loader_type = pdata.get("loader") or loader_guess
+                        # "vanilla" on a profile whose version is a loader id must not reinstall plain vanilla
+                        saved_loader = (pdata.get("loader") or "").lower()
+                        loader_type = saved_loader if saved_loader not in ("", "vanilla") else self.launch_pipeline.detect_loader_type(version)
                         base_ver = pdata.get("game_version") or RuntimeProvisioner.extract_base_version(version, default=version)
                         self.install_engine_for_profile(pid, base_ver, loader_type)
                     if hasattr(self, 'action_bar'):
                         self.action_bar.play_btn.setEnabled(True)
                         self.action_bar.play_btn.setText(tx("PLAY", "OYNA"))
                     return
-                self.vanilla_thread = DownloadVanillaThread(version, mc_dir, lang=lang)
+                self.vanilla_thread = RuntimeInstallThread(RuntimeSpec(mc_version=version, loader="vanilla"), mc_dir=mc_dir, lang=lang)
                 self._active_threads = [t for t in self._active_threads if t.isRunning()]
                 self._active_threads.append(self.vanilla_thread)
 
@@ -270,6 +259,8 @@ class LaunchFlowMixin:
                 )
                 self.progress_dlg.setWindowTitle(tx("Download", "İndirme"))
                 self.progress_dlg.setWindowModality(Qt.WindowModal)
+                self.progress_dlg.setAutoClose(False)
+                self.progress_dlg.setAutoReset(False)
 
                 self.vanilla_thread.progress_update.connect(self.progress_dlg.setLabelText)
                 self.vanilla_thread.progress_update.connect(
@@ -285,10 +276,7 @@ class LaunchFlowMixin:
                     if hasattr(self, 'action_bar'):
                         self.action_bar.progress.setVisible(False)
                     if cancelled:
-                        self._is_launching = False
-                        if hasattr(self, 'action_bar'):
-                            self.action_bar.play_btn.setEnabled(True)
-                            self.action_bar.play_btn.setText(tx("PLAY", "OYNA"))
+                        self._reset_play_button()
                         self.statusBar().showMessage(
                             tx("Download cancelled by user.", "İndirme kullanıcı tarafından iptal edildi."),
                             3000
@@ -299,12 +287,7 @@ class LaunchFlowMixin:
                             self.sound_mgr.play_levelup()
                         self._do_launch(options, version, mc_dir, pid, pdata)
                     else:
-                        self._is_launching = False
-                        if hasattr(self, 'sound_mgr') and self.sound_mgr:
-                            self.sound_mgr.play_error()
-                        if hasattr(self, 'action_bar'):
-                            self.action_bar.play_btn.setEnabled(True)
-                            self.action_bar.play_btn.setText(tx("PLAY", "OYNA"))
+                        self._reset_play_button(error_sound=True)
                         self.statusBar().showMessage(tx(f"Download error: {msg}", f"İndirme hatası: {msg}"))
                         QMessageBox.critical(self, tx("Download Error", "İndirme Hatası"), msg)
 
@@ -316,12 +299,7 @@ class LaunchFlowMixin:
             else:
                 self._do_launch(options, version, mc_dir, pid, pdata)
         except Exception as e:
-            self._is_launching = False
-            if hasattr(self, 'sound_mgr') and self.sound_mgr:
-                self.sound_mgr.play_error()
-            if hasattr(self, 'action_bar'):
-                self.action_bar.play_btn.setEnabled(True)
-                self.action_bar.play_btn.setText(tx("PLAY", "OYNA"))
+            self._reset_play_button(error_sound=True)
             QMessageBox.critical(
                 self,
                 tx("Critical Error", "Kritik Hata"),
@@ -358,6 +336,8 @@ class LaunchFlowMixin:
         )
         self.java_progress_dlg.setWindowTitle(tx("Java Provisioner", "Java İndirici"))
         self.java_progress_dlg.setWindowModality(Qt.WindowModal)
+        self.java_progress_dlg.setAutoClose(False)
+        self.java_progress_dlg.setAutoReset(False)
 
         self.java_dl_thread.progress_status.connect(self.java_progress_dlg.setLabelText)
         self.java_dl_thread.progress_status.connect(
@@ -375,10 +355,7 @@ class LaunchFlowMixin:
             if hasattr(self, 'action_bar'):
                 self.action_bar.progress.setVisible(False)
             if cancelled:
-                self._is_launching = False
-                if hasattr(self, 'action_bar'):
-                    self.action_bar.play_btn.setEnabled(True)
-                    self.action_bar.play_btn.setText(tx("PLAY", "OYNA"))
+                self._reset_play_button()
                 self.statusBar().showMessage(tx("Java download cancelled.", "Java indirmesi iptal edildi."), 3000)
                 return
             if success:
@@ -390,12 +367,7 @@ class LaunchFlowMixin:
                     self._refresh_temurin_ui()
                 self._continue_launch(pid, pdata)
             else:
-                self._is_launching = False
-                if hasattr(self, 'sound_mgr') and self.sound_mgr:
-                    self.sound_mgr.play_error()
-                if hasattr(self, 'action_bar'):
-                    self.action_bar.play_btn.setEnabled(True)
-                    self.action_bar.play_btn.setText(tx("PLAY", "OYNA"))
+                self._reset_play_button(error_sound=True)
                 QMessageBox.critical(
                     self,
                     tx("Java Download Error", "Java İndirme Hatası"),

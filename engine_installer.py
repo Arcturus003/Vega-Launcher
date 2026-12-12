@@ -1,49 +1,7 @@
-import os
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QPushButton, 
                                QLabel, QComboBox, QProgressBar, QMessageBox)
-from PySide6.QtCore import QThread, Signal
-from runtime_provisioner import RuntimeProvisioner, RuntimeSpec, DEFAULT_PROVISIONER
+from runtime_provisioner import RuntimeProvisioner, RuntimeSpec, RuntimeInstallThread
 from i18n import tx
-
-class EngineInstallThread(QThread):
-    progress_update = Signal(int, int, str)
-    finished_install = Signal(bool, str) # success, version_id_or_error
-    status = Signal(str)
-    task_finished = Signal(bool, str)
-
-    def __init__(self, engine_type, mc_version, mc_dir, provisioner: RuntimeProvisioner = None, lang: str = "tr"):
-        super().__init__()
-        self.engine_type = engine_type
-        self.mc_version = mc_version
-        self.mc_dir = mc_dir
-        self.provisioner = provisioner or DEFAULT_PROVISIONER
-        self.lang = lang
-        self._is_cancelled = False
-        self.finished_install.connect(self.task_finished.emit)
-
-    def cancel(self):
-        self._is_cancelled = True
-
-    def run(self):
-        try:
-            def on_progress(cur, tot, text):
-                self.progress_update.emit(cur, tot, text)
-                if text:
-                    self.status.emit(text)
-
-            spec = RuntimeSpec(mc_version=self.mc_version, loader=self.engine_type.lower())
-            installed_ver = self.provisioner.install_client_runtime(
-                spec,
-                mc_dir=self.mc_dir,
-                on_progress=on_progress,
-                is_cancelled=lambda: self._is_cancelled,
-                lang=self.lang,
-            )
-            self.progress_update.emit(100, 100, "")
-            self.finished_install.emit(True, installed_ver)
-        except Exception as e:
-            self.finished_install.emit(False, str(e))
-
 
 class EngineInstallDialog(QDialog):
     def __init__(self, profile_data, profile_id, main_window, parent=None, lang=None):
@@ -229,9 +187,12 @@ class EngineInstallDialog(QDialog):
         self.engine_combo.setEnabled(False)
         self.progress_bar.show()
         
-        self.thread = EngineInstallThread(engine, self.base_mc_version, mc_dir, lang=self.lang)
-        self.thread.progress_update.connect(self.update_progress)
-        self.thread.finished_install.connect(self.on_install_finished)
+        spec = RuntimeSpec(mc_version=self.base_mc_version, loader=engine.lower())
+        self.thread = RuntimeInstallThread(spec, mc_dir=mc_dir, lang=self.lang)
+        self.progress_bar.setRange(0, 100)
+        self.thread.progress_val.connect(self.progress_bar.setValue)
+        self.thread.progress_update.connect(self.status_lbl.setText)
+        self.thread.task_finished.connect(self.on_install_finished)
         self.thread.start()
         
         # Keep reference to prevent GC
@@ -240,13 +201,6 @@ class EngineInstallDialog(QDialog):
         ]
         self.main_window._api_threads.append(self.thread)
         
-    def update_progress(self, current, total, text):
-        if total > 0:
-            self.progress_bar.setMaximum(total)
-            self.progress_bar.setValue(current)
-        if text:
-            self.status_lbl.setText(text)
-            
     def on_install_finished(self, success, result):
         if success:
             if hasattr(self.main_window, 'sound_mgr') and self.main_window.sound_mgr:

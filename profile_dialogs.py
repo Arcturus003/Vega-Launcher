@@ -25,7 +25,11 @@ class TokenValidationThread(QThread):
         self.ms_login = ms_login
 
     def run(self):
-        res = AuthenticationVault.validate_or_refresh_session(self.ms_login)
+        # Always answer: without the signal the launcher stays in "launching" and Play stays disabled.
+        try:
+            res = AuthenticationVault.validate_or_refresh_session(self.ms_login)
+        except Exception as e:
+            res = {"status": "error", "error_msg": str(e)}
         self.validation_finished.emit(res)
 
 class EditProfileDialog(QDialog):
