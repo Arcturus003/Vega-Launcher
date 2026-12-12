@@ -503,16 +503,17 @@ class ActionBar(QFrame):
     def set_language(self, lang="tr"):
         self.lang = lang
         cur_txt = self.play_btn.text()
-        if cur_txt in ("OYNA", "PLAY"):
-            self.play_btn.setText(tx("PLAY", "OYNA", lang))
-        elif cur_txt in ("İndiriliyor...", "Downloading..."):
-            self.play_btn.setText(tx("Downloading...", "İndiriliyor...", lang))
-        elif cur_txt in ("Başlatılıyor...", "Starting..."):
-            self.play_btn.setText(tx("Starting...", "Başlatılıyor...", lang))
-        elif cur_txt in ("OYUNDA", "IN GAME"):
-            self.play_btn.setText(tx("IN GAME", "OYUNDA", lang))
-        elif cur_txt in ("Giriş doğrulanıyor...", "Verifying login..."):
-            self.play_btn.setText(tx("Verifying login...", "Giriş doğrulanıyor...", lang))
+        for en_txt, tr_txt in (  # every state text launch_flow puts on the button
+            ("PLAY", "OYNA"),
+            ("Downloading...", "İndiriliyor..."),
+            ("Starting...", "Başlatılıyor..."),
+            ("IN GAME", "OYUNDA"),
+            ("Validating login...", "Giriş doğrulanıyor..."),
+            ("MOD ERROR", "MOD HATASI"),
+        ):
+            if cur_txt in (en_txt, tr_txt):
+                self.play_btn.setText(tx(en_txt, tr_txt, lang))
+                break
         if self.pack_name.text() in ("Seçili Profil Yok", "No Profile Selected", "Profil Seçilmedi"):
             self.pack_name.setText(tx("No Profile Selected", "Seçili Profil Yok", lang))
 

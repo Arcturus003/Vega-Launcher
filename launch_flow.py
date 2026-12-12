@@ -491,24 +491,13 @@ class LaunchFlowMixin:
         self._hidden_for_game = False
 
         if (not self.isVisible() and not was_hidden) or getattr(self, '_is_closing', False):
-            if hasattr(self, "profile_session"):
-                self.profile_session.add_playtime(pid, elapsed_seconds, getattr(self, "ms_login", {}), getattr(self, "settings", {}))
-            elif pid in self.profiles:
-                current = self.profiles[pid].get("playtime", 0)
-                self.profiles[pid]["playtime"] = current + elapsed_seconds
-                self.save_config()
+            self.profile_session.add_playtime(pid, elapsed_seconds, self.ms_login, self.settings)
             return
 
         self.showNormal()
         self.show()
-        if hasattr(self, "profile_session"):
-            self.profile_session.add_playtime(pid, elapsed_seconds, getattr(self, "ms_login", {}), getattr(self, "settings", {}))
-            self.on_profile_selected(force=True)
-        elif pid in self.profiles:
-            current = self.profiles[pid].get("playtime", 0)
-            self.profiles[pid]["playtime"] = current + elapsed_seconds
-            self.save_config()
-            self.on_profile_selected(force=True)
+        self.profile_session.add_playtime(pid, elapsed_seconds, self.ms_login, self.settings)
+        self.on_profile_selected(force=True)
 
         exit_code = getattr(getattr(self, "tracker_thread", None), "exit_code", 0) or 0
         if exit_code != 0:

@@ -537,11 +537,11 @@ class CardWidget(QFrame):
         global _PENDING_ICON_QUEUE, _IN_FLIGHT_REQUESTS
         _PENDING_ICON_QUEUE.clear()
         _IN_FLIGHT_REQUESTS.clear()
+        from ui_components import park_thread
         for th in list(cls._active_threads):
             try:
-                if th.isRunning():
-                    th.quit()
-                    th.wait(500)
+                if th.isRunning() and not th.wait(500):
+                    park_thread(th)  # blocked on HTTP; dropping it here destroyed a running QThread
             except Exception:
                 pass
         cls._active_threads.clear()
