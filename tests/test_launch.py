@@ -46,6 +46,8 @@ class LaunchPipelineTests(unittest.TestCase):
     def test_user_heap_flags_replace_ours(self):
         # ours (-Xms4096m) plus a smaller user -Xmx makes the JVM refuse to start
         self.assertEqual(self.p.build_jvm_arguments(4096, "-Xmx2G -XX:+UseZGC"), ["-Xmx2G", "-XX:+UseZGC"])
+        # a user -Xms alone must not drop the profile's max heap
+        self.assertEqual(self.p.build_jvm_arguments(8192, "-Xms1G"), ["-Xmx8192m", "-Xms1G"])
 
     def test_recommended_ram_floor(self):
         self.assertEqual(recommended_ram_mb(self.game, total_mb=32768), 0)  # no mods dir

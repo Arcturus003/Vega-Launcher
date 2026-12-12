@@ -58,10 +58,13 @@ class GameLaunchPipeline:
         effective_ram = max(512, int(ram_mb or 4096))
         extra = extra_args.split() if extra_args else []
         # The user's own heap flags win: ours plus a smaller user -Xmx makes the JVM refuse to start.
-        if any(a.startswith(("-Xmx", "-Xms")) for a in extra):
+        has_xmx = any(a.startswith("-Xmx") for a in extra)
+        has_xms = any(a.startswith("-Xms") for a in extra)
+        if has_xmx:
             return extra
         # Xms = Xmx: growing the heap step by step during mod loading costs extra full GCs.
-        return [f"-Xmx{effective_ram}m", f"-Xms{effective_ram}m", *extra]
+        # A user -Xms alone keeps the profile's -Xmx (dropping it left the JVM default max).
+        return [f"-Xmx{effective_ram}m", *([] if has_xms else [f"-Xms{effective_ram}m"]), *extra]
 
     def build_launch_options(
         self,

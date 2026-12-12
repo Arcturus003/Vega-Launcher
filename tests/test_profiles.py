@@ -57,7 +57,8 @@ class FolderNameTests(unittest.TestCase):
             "..": "Profile",
             "  name. ": "name",
             "CON": "CON_",
-            "nul.txt": "nul.txt_",
+            "nul.txt": "nul_.txt",  # "NUL.anything" is a device name too
+            "CON.1": "CON_.1",
             "": "Profile",
         }
         for raw, clean in cases.items():
