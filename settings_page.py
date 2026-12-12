@@ -465,7 +465,7 @@ class SettingsPageMixin:
         # Ambient Particles Toggle & Preset Selector
         self.check_particles = QCheckBox("Ortam Parçacıkları (Akıllı Performans Modu)")
         self.check_particles.blockSignals(True)
-        self.check_particles.setChecked(bool(self.settings.get("particles_enabled", False)))
+        self.check_particles.setChecked(bool(self.settings.get("particles_enabled", True)))
         self.check_particles.blockSignals(False)
         self.check_particles.toggled.connect(self._on_particles_toggled)
         lay_acc.addWidget(self.check_particles)
@@ -670,6 +670,8 @@ class SettingsPageMixin:
         )
         progress_dlg.setWindowTitle(tx("Adoptium Java Provisioner", "Dahili Java Kurulumu"))
         progress_dlg.setWindowModality(Qt.WindowModal)
+        progress_dlg.setAutoClose(False)  # the download hits 100% before extraction
+        progress_dlg.setAutoReset(False)
 
         self.java_manual_thread.progress_status.connect(progress_dlg.setLabelText)
         self.java_manual_thread.progress_status.connect(

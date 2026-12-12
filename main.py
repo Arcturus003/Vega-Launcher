@@ -43,7 +43,7 @@ from mod_manager import (
     DEFAULT_CURSEFORGE_CATALOG,
 )
 from curseforge_api import CurseForgeAPI
-from ui_components import NavBar, ActionBar, safe_open_path
+from ui_components import NavBar, ActionBar, safe_open_path, park_thread, _PARKED_THREADS
 from installed_mods import InstalledModsPanel, mod_list_theme_qss
 from card_widget import CardWidget, ImageLoaderThread, format_number, _ICON_CACHE
 from settings_page import SettingsPageMixin
@@ -366,19 +366,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
             self.profile_session.set_profiles(self.profiles)
 
     def save_config(self):
-        if hasattr(self, "profile_session"):
-            self.profile_session.save(
-                getattr(self, "ms_login", {}),
-                getattr(self, "settings", {}),
-                sync_standard=False,
-            )
-        else:
-            self._get_profile_store().save(
-                getattr(self, "profiles", {}),
-                getattr(self, "ms_login", {}),
-                getattr(self, "settings", {}),
-                sync_standard=False,
-            )
+        self.profile_session.save(self.ms_login, self.settings, sync_standard=False)
         try:
             self.sync_with_standard_launchers()
         except Exception as e:
@@ -391,16 +379,8 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         )
 
     def update_profile_runtime(self, profile_id, version, loader):
-        if hasattr(self, "profile_session"):
-            self.profile_session.update_runtime(
-                profile_id, version, loader, getattr(self, "ms_login", {}), getattr(self, "settings", {})
-            )
-            self.on_profile_selected(force=True)
-        elif profile_id in getattr(self, "profiles", {}):
-            self.profiles[profile_id]["version"] = version
-            self.profiles[profile_id]["loader"] = str(loader).lower()
-            self.save_config()
-            self.on_profile_selected(force=True)
+        self.profile_session.update_runtime(profile_id, version, loader, self.ms_login, self.settings)
+        self.on_profile_selected(force=True)
 
 
     def init_ui(self):
@@ -1554,6 +1534,8 @@ oLink.Save
         )
         progress_dlg.setWindowTitle(tx("Game Engine Installer", "Oyun Motoru Kurulumu"))
         progress_dlg.setWindowModality(Qt.WindowModal)
+        progress_dlg.setAutoClose(False)  # 100% is not the end: the install keeps going after it
+        progress_dlg.setAutoReset(False)
         progress_dlg.setMinimumDuration(0)
         progress_dlg.setValue(0)
 
@@ -1646,16 +1628,7 @@ oLink.Save
                 "icon": "",
                 "last_played": int(time.time()),
             }
-            if hasattr(self, "profile_session"):
-                self.profile_session.create_profile(
-                    profile_id,
-                    new_pdata,
-                    getattr(self, "ms_login", {}),
-                    getattr(self, "settings", {}),
-                )
-            else:
-                self.profiles[profile_id] = new_pdata
-                self.save_config()
+            self.profile_session.create_profile(profile_id, new_pdata, self.ms_login, self.settings)
             self.refresh_profile_list()
             item = self._get_profile_item(profile_id)
             if item:
@@ -1696,15 +1669,7 @@ oLink.Save
                 return
 
         # Klasör başarıyla silindi (veya zaten yoktu) -> config'den de kaldır
-        if hasattr(self, "profile_session"):
-            self.profile_session.delete_profile(
-                pid,
-                getattr(self, "ms_login", {}),
-                getattr(self, "settings", {}),
-            )
-        else:
-            del self.profiles[pid]
-            self.save_config()
+        self.profile_session.delete_profile(pid, self.ms_login, self.settings)
         if hasattr(self, 'sound_mgr') and self.sound_mgr:
             self.sound_mgr.play_break()
         self.refresh_profile_list()
@@ -1760,19 +1725,12 @@ oLink.Save
                 )
                 return
 
-            if hasattr(self, "profile_session"):
-                self.profile_session.update_profile(
-                    pid,
-                    {"name": new_name, "ram": new_ram, "icon": new_icon, "banner": new_banner},
-                    getattr(self, "ms_login", {}),
-                    getattr(self, "settings", {}),
-                )
-            else:
-                self.profiles[pid]["name"] = new_name
-                self.profiles[pid]["ram"] = new_ram
-                self.profiles[pid]["icon"] = new_icon
-                self.profiles[pid]["banner"] = new_banner
-                self.save_config()
+            self.profile_session.update_profile(
+                pid,
+                {"name": new_name, "ram": new_ram, "icon": new_icon, "banner": new_banner},
+                self.ms_login,
+                self.settings,
+            )
             self.refresh_profile_list()
             if hasattr(self, 'sound_mgr') and self.sound_mgr:
                 self.sound_mgr.play_levelup()
@@ -2479,7 +2437,8 @@ oLink.Save
                         except Exception:
                             pass
                     th.quit()
-                    th.wait(1000)
+                    if not th.wait(1000):
+                        park_thread(th)
             except Exception:
                 pass
 
@@ -2728,4 +2687,9 @@ if __name__ == "__main__":
     except Exception as _upd_err:
         print(f"[Updater] Baslatilamadi: {_upd_err}")
 
-    sys.exit(app.exec())
+    exit_code = app.exec()
+    if any(t.isRunning() for t in _PARKED_THREADS):
+        # Config is saved; a QThread still blocked on HTTP would make interpreter teardown abort
+        # with a crash dialog, so leave without it.
+        os._exit(exit_code)
+    sys.exit(exit_code)
