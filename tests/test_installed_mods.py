@@ -1,0 +1,489 @@
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
+
+import installed_mods as im  # noqa: E402
+import theme_manager  # noqa: E402
+
+
+def _ensure_app():
+    return QApplication.instance() or QApplication([])
+
+
+class FindConflictsTests(unittest.TestCase):
+    def test_all_known_pairs_conflict_both_ways(self):
+        for a, b in im.CONFLICTING_MOD_PAIRS:
+            with self.subTest(pair=(a, b)):
+                res = im.find_conflicts([
+                    {"key": f"{a}.jar", "filename": f"{a}-1.20.1.jar", "enabled": True},
+                    {"key": f"{b}.jar", "filename": f"{b}-1.20.1.jar", "enabled": True},
+                ])
+                self.assertIn(f"{a}.jar", res)
+                self.assertIn(f"{b}.jar", res)
+
+    def test_matches_by_mod_id_and_ignores_disabled(self):
+        active = im.find_conflicts([
+            {"key": "m1", "mod_id": "Iris", "filename": "111.jar", "enabled": True},
+            {"key": "m2", "mod_id": "oculus", "filename": "222.jar", "enabled": True},
+        ])
+        self.assertEqual(active, {"m1": ["Oculus"], "m2": ["Iris"]})
+
+        one_off = im.find_conflicts([
+            {"key": "m1", "filename": "sodium-fabric-0.6.5.jar.disabled"},
+            {"key": "m2", "filename": "embeddium-0.3.31.jar"},
+        ])
+        self.assertEqual(one_off, {})
+
+    def test_addons_do_not_false_positive(self):
+        res = im.find_conflicts([
+            {"key": "extra", "filename": "sodium-extra-0.6.0.jar"},
+            {"key": "reeses", "filename": "reeses-sodium-options-1.8.jar"},
+            {"key": "emb", "filename": "embeddium-0.3.31+mc1.20.1.jar"},
+        ])
+        self.assertEqual(res, {})
+
+
+class ResourcePackOptionsTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.options = os.path.join(self.tmp.name, "options.txt")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_creates_options_and_preserves_other_lines_atomically(self):
+        self.assertEqual(im.read_enabled_resource_packs(self.options), set())
+
+        im.set_resource_pack_enabled(self.options, "Faithful.zip", True)
+        self.assertEqual(im.read_enabled_resource_packs(self.options), {"Faithful.zip"})
+
+        # Add unrelated lines and verify they remain untouched across toggles
+        with open(self.options, "w", encoding="utf-8") as f:
+            f.write('fov:0.5\nresourcePacks:["vanilla","file/Faithful.zip"]\nlang:tr_tr\n')
+
+        im.set_resource_pack_enabled(self.options, "My Pack", True)
+        self.assertEqual(im.read_enabled_resource_packs(self.options), {"Faithful.zip", "My Pack"})
+
+        im.set_resource_pack_enabled(self.options, "Faithful.zip", False)
+        self.assertEqual(im.read_enabled_resource_packs(self.options), {"My Pack"})
+
+        with open(self.options, "r", encoding="utf-8") as f:
+            content = f.read()
+        self.assertIn("fov:0.5\n", content)
+        self.assertIn("lang:tr_tr\n", content)
+        self.assertIn('resourcePacks:["vanilla","file/My Pack"]', content)
+        # No stray temp files left behind
+        self.assertEqual(os.listdir(self.tmp.name), ["options.txt"])
+
+
+class ShaderConfigTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_iris_read_write_atomic_and_preserves_other_lines(self):
+        self.assertIsNone(im.read_active_shader(self.root))
+
+        # Neither Iris nor OptiFine exists -> creates config/iris.properties
+        iris_path = os.path.join(self.root, "config", "iris.properties")
+        im.set_active_shader(self.root, "BSL.zip")
+        self.assertTrue(os.path.isfile(iris_path))
+        self.assertEqual(im.read_active_shader(self.root), "BSL.zip")
+
+        # Add unrelated lines + comments and verify they remain untouched
+        with open(iris_path, "w", encoding="utf-8") as f:
+            f.write("# Iris config\nallowUpdateCheck=false\nshaderPack=BSL.zip\nenableShaders=true\n")
+
+        im.set_active_shader(self.root, None)
+        self.assertIsNone(im.read_active_shader(self.root))
+        with open(iris_path, "r", encoding="utf-8") as f:
+            disabled_text = f.read()
+        self.assertIn("# Iris config\n", disabled_text)
+        self.assertIn("allowUpdateCheck=false\n", disabled_text)
+        self.assertIn("enableShaders=false\n", disabled_text)
+        self.assertEqual(os.listdir(os.path.dirname(iris_path)), ["iris.properties"])
+
+        im.set_active_shader(self.root, "Complementary")
+        self.assertEqual(im.read_active_shader(self.root), "Complementary")
+        with open(iris_path, "r", encoding="utf-8") as f:
+            enabled_text = f.read()
+        self.assertIn("allowUpdateCheck=false\n", enabled_text)
+        self.assertIn("shaderPack=Complementary\n", enabled_text)
+        self.assertIn("enableShaders=true\n", enabled_text)
+
+    def test_optifine_fallback_read_and_write(self):
+        opt_path = os.path.join(self.root, "optionsshaders.txt")
+        with open(opt_path, "w", encoding="utf-8") as f:
+            f.write("antialiasingLevel=0\nshaderPack=Sildurs.zip\nshadowResMul=1.0\n")
+
+        self.assertEqual(im.read_active_shader(self.root), "Sildurs.zip")
+
+        im.set_active_shader(self.root, "SEUS.zip")
+        self.assertEqual(im.read_active_shader(self.root), "SEUS.zip")
+        with open(opt_path, "r", encoding="utf-8") as f:
+            content = f.read()
+        self.assertIn("antialiasingLevel=0\n", content)
+        self.assertIn("shadowResMul=1.0\n", content)
+        self.assertIn("shaderPack=SEUS.zip\n", content)
+
+        im.set_active_shader(self.root, None)
+        self.assertIsNone(im.read_active_shader(self.root))
+        with open(opt_path, "r", encoding="utf-8") as f:
+            off_content = f.read()
+        self.assertIn("shaderPack=OFF\n", off_content)
+        self.assertEqual(os.listdir(self.root), ["optionsshaders.txt"])
+
+
+class InstalledModsPanelTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = _ensure_app()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.mods_dir = os.path.join(self.tmp.name, "mods")
+        os.makedirs(self.mods_dir, exist_ok=True)
+        self.panel = im.InstalledModsPanel()
+
+    def tearDown(self):
+        self.panel.stop_background_threads()
+        self.panel.deleteLater()
+        self.app.processEvents()
+        self.tmp.cleanup()
+
+    def _touch(self, name):
+        path = os.path.join(self.mods_dir, name)
+        with open(path, "wb") as f:
+            f.write(b"PK\x05\x06" + b"\x00" * 18)
+        return path
+
+    def test_card_tabs_headers_and_no_pixel_fonts(self):
+        self.assertFalse(hasattr(self.panel, "title"))
+        self.assertIn("#111322", self.panel.styleSheet())
+        self.assertIn("border-radius: 12px", self.panel.styleSheet())
+        self.assertEqual([b.text() for b in self.panel.sub_tab_btns],
+                         ["Modlar", "Kaynak Paketleri", "Shaderlar", "Dünyalar", "Ekran Görüntüleri", "Log·Çökme"])
+        self.assertEqual(self.panel._hdr_mod.text(), "MOD")
+        self.assertEqual(self.panel._hdr_ver.text(), "SÜRÜM")
+        self.assertEqual(self.panel._hdr_status.text(), "DURUM")
+        self.assertEqual(self.panel._hdr_active.text(), "AKTİF")
+        self.assertEqual(self.panel._rp_hdr_name.text(), "AD")
+        self.assertEqual(self.panel._rp_hdr_size.text(), "BOYUT")
+        self.assertEqual(self.panel._rp_hdr_status.text(), "DURUM")
+        self.assertEqual(self.panel._rp_hdr_active.text(), "AKTİF")
+        self.assertEqual(self.panel._shader_hdr_name.text(), "AD")
+        self.assertEqual(self.panel._shader_hdr_size.text(), "BOYUT")
+        self.assertEqual(self.panel._shader_hdr_status.text(), "DURUM")
+        self.assertEqual(self.panel._shader_hdr_active.text(), "AKTİF")
+        self.assertEqual(self.panel.mod_search_input.height(), 36)
+
+        all_qss = "\n".join([
+            self.panel.styleSheet(),
+            self.panel.sub_tab_group.styleSheet(),
+            self.panel.install_engine_btn.styleSheet(),
+            self.panel.mod_search_input.styleSheet(),
+            self.panel.mod_list.styleSheet(),
+            self.panel.rp_list.styleSheet(),
+            self.panel.shader_list.styleSheet(),
+            self.panel.update_all_btn.styleSheet(),
+            *(c.styleSheet() for c in self.panel.filter_chips.values()),
+            im.MOD_ROW_QSS,
+            im.mod_list_theme_qss("electric_amethyst"),
+        ])
+        self.assertNotIn("Minecraft Five", all_qss)
+        self.assertNotIn("Monocraft", all_qss)
+
+    def test_rows_columns_states_and_toggle(self):
+        self._touch("sodium-fabric-0.6.5+mc1.21.1.jar")
+        self._touch("lithium-fabric-0.13.1.jar.disabled")
+        self._touch("123456.jar")
+
+        with mock.patch.object(self.panel, "_start_mod_workers"):
+            self.panel.load_mods(self.mods_dir)
+
+        self.assertEqual(self.panel.mod_list.count(), 3)
+        self.assertEqual(self.panel.mod_count_lbl.text(), "3")
+        self.assertEqual(self.panel.filter_chips["all"].text(), "Tümü 3")
+        self.assertEqual(self.panel.filter_chips["disabled"].text(), "Kapalı 1")
+
+        # Lazy creation: no row widget until materialized via _row_widget
+        self.assertIsNone(self.panel.mod_list.itemWidget(self.panel.mod_list.item(0)))
+
+        rows = {}
+        for i in range(self.panel.mod_list.count()):
+            w = self.panel._row_widget(self.panel.mod_list.item(i))
+            rows[os.path.basename(w.filepath)] = w
+
+        sodium = rows["sodium-fabric-0.6.5+mc1.21.1.jar"]
+        lithium = rows["lithium-fabric-0.13.1.jar.disabled"]
+        unknown = rows["123456.jar"]
+
+        # No JAR/PAK icon badge
+        self.assertFalse(hasattr(sodium, "icon_box"))
+
+        # Known enabled mod
+        self.assertEqual(sodium.ver_lbl.text(), "v0.6.5")
+        self.assertFalse(sodium.sub_lbl.isVisibleTo(sodium))
+        self.assertEqual(sodium.status_lbl.text(), "Güncel")
+        self.assertEqual(sodium.toggle_btn.property("state"), "on")
+        self.assertEqual(sodium.toggle_btn.text(), "✓")
+        self.assertEqual((sodium.toggle_btn.width(), sodium.toggle_btn.height()), (18, 18))
+
+        # Disabled mod
+        self.assertEqual(lithium.status_lbl.text(), "Devre dışı")
+        self.assertEqual(lithium.toggle_btn.property("state"), "off")
+        self.assertEqual(lithium.toggle_btn.text(), "")
+        self.assertEqual(lithium.name_lbl.property("state"), "off")
+
+        # Unknown mod shows monospace filename underneath and dash in version
+        self.assertTrue(unknown.unknown)
+        self.assertEqual(unknown.sub_lbl.text(), "123456.jar")
+        self.assertTrue(unknown.sub_lbl.isVisibleTo(unknown))
+        self.assertEqual(unknown.ver_lbl.text(), "—")
+
+        # Update available shows cyan chip with new version in tooltip
+        self.panel._on_updates_ready(
+            self.panel._mod_load_gen,
+            {"sodium-fabric-0.6.5+mc1.21.1.jar": {"version": "0.6.9", "url": "https://x", "filename": "s.jar"}},
+        )
+        self.assertTrue(sodium.update_badge.isVisibleTo(sodium))
+        self.assertEqual(sodium.update_badge.text(), "Güncelleme var")
+        self.assertIn("0.6.9", sodium.update_badge.toolTip())
+        self.assertFalse(sodium.status_lbl.isVisibleTo(sodium))
+        self.assertEqual(self.panel.filter_chips["updates"].text(), "Güncelleme var 1")
+        self.panel._set_mod_filter("updates")
+        self.assertTrue(self.panel.update_all_btn.isVisibleTo(self.panel))
+        self.assertIn("#22D3EE", self.panel.update_all_btn.styleSheet())
+        self.assertIn("rgba(6, 182, 212, 0.45)", self.panel.update_all_btn.styleSheet())
+
+        # Toggle active mod off updates file, status, checkbox, and counts
+        self.panel._set_mod_filter("all")
+        sodium.set_update_badge(None)
+        sodium.toggle_mod()
+        self.assertTrue(sodium.is_disabled)
+        self.assertTrue(os.path.exists(os.path.join(self.mods_dir, "sodium-fabric-0.6.5+mc1.21.1.jar.disabled")))
+        self.assertEqual(sodium.status_lbl.text(), "Devre dışı")
+        self.assertEqual(sodium.toggle_btn.property("state"), "off")
+        self.assertEqual(self.panel.filter_chips["disabled"].text(), "Kapalı 2")
+
+    def test_conflict_badge_priority_and_toggle_clearance(self):
+        self._touch("sodium-fabric-0.6.5.jar")
+        self._touch("embeddium-0.3.31.jar")
+
+        with mock.patch.object(self.panel, "_start_mod_workers"):
+            self.panel.load_mods(self.mods_dir)
+
+        rows = {}
+        for i in range(self.panel.mod_list.count()):
+            w = self.panel._row_widget(self.panel.mod_list.item(i))
+            rows[os.path.basename(w.filepath)] = w
+
+        sodium = rows["sodium-fabric-0.6.5.jar"]
+        embeddium = rows["embeddium-0.3.31.jar"]
+
+        self.assertTrue(sodium.conflict_badge.isVisibleTo(sodium))
+        self.assertEqual(sodium.conflict_badge.text(), "Çakışma: Embeddium")
+        self.assertIn("Embeddium", sodium.conflict_badge.toolTip())
+        self.assertTrue(embeddium.conflict_badge.isVisibleTo(embeddium))
+        self.assertEqual(embeddium.conflict_badge.text(), "Çakışma: Sodium")
+
+        # Conflict takes priority over update badge
+        self.panel._on_updates_ready(
+            self.panel._mod_load_gen,
+            {"sodium-fabric-0.6.5.jar": {"version": "0.6.9", "url": "https://x", "filename": "s.jar"}},
+        )
+        self.assertTrue(sodium.conflict_badge.isVisibleTo(sodium))
+        self.assertFalse(sodium.update_badge.isVisibleTo(sodium))
+
+        # Disabling Embeddium clears conflict on both and exposes Sodium's update badge
+        embeddium.toggle_mod()
+        self.assertFalse(embeddium.conflict_badge.isVisibleTo(embeddium))
+        self.assertEqual(embeddium.status_lbl.text(), "Devre dışı")
+        self.assertFalse(sodium.conflict_badge.isVisibleTo(sodium))
+        self.assertTrue(sodium.update_badge.isVisibleTo(sodium))
+
+    def test_mods_folder_button_and_no_selection_warnings(self):
+        with mock.patch.object(self.panel, "_start_mod_workers"):
+            self.panel.load_mods(self.mods_dir)
+        with mock.patch.object(im, "safe_open_path") as opened:
+            self.panel.btn_mods_folder.click()
+        opened.assert_called_once_with(os.path.join(self.panel._get_profile_root(), "mods"))
+        for action in (self.panel.delete_selected_world, self.panel.copy_selected_screenshot,
+                       self.panel.delete_selected_screenshot):
+            with mock.patch.object(im.QMessageBox, "information") as info:
+                action()
+            info.assert_called_once()
+
+    def test_screenshots_list_all_and_thumbnails_load_off_thread(self):
+        from PySide6.QtGui import QImage
+        with mock.patch.object(self.panel, "_start_mod_workers"):
+            self.panel.load_mods(self.mods_dir)
+        shots = os.path.join(self.tmp.name, "screenshots")
+        os.makedirs(shots, exist_ok=True)
+        img = QImage(64, 36, QImage.Format_RGB32)
+        img.fill(0x336699)
+        for i in range(65):  # the old code silently capped the list at 60
+            img.save(os.path.join(shots, f"2026-12-{i:02d}.png"))
+        im._SCREENSHOT_ICON_CACHE.clear()
+        self.panel.refresh_screenshots()
+        self.assertEqual(self.panel.shot_list.count(), 65)
+        self.panel._thumb_thread.wait(10000)
+        _ensure_app().processEvents()
+        self.assertFalse(self.panel.shot_list.item(0).icon().isNull())
+
+    def test_resource_packs_tab_list_toggle_delete_and_empty(self):
+        with mock.patch.object(self.panel, "_start_mod_workers"):
+            self.panel.load_mods(self.mods_dir)
+
+        # Missing resourcepacks folder -> empty state + count 0
+        self.panel.switch_sub_tab(1)
+        self.assertEqual(self.panel.rp_count_lbl.text(), "0")
+        self.assertEqual(self.panel.rp_list.count(), 1)
+        self.assertIsNone(self.panel.rp_list.itemWidget(self.panel.rp_list.item(0)))
+
+        # Create resourcepacks with a zip, a folder, and an ignored txt file
+        rp_dir = os.path.join(self.tmp.name, "resourcepacks")
+        os.makedirs(os.path.join(rp_dir, "CustomDir"), exist_ok=True)
+        with open(os.path.join(rp_dir, "Faithful.zip"), "wb") as f:
+            f.write(b"0" * 2048)
+        with open(os.path.join(rp_dir, "readme.txt"), "w", encoding="utf-8") as f:
+            f.write("ignore me")
+
+        options_path = os.path.join(self.tmp.name, "options.txt")
+        with open(options_path, "w", encoding="utf-8") as f:
+            f.write('fov:0.5\nresourcePacks:["vanilla","file/Faithful.zip"]\n')
+
+        self.panel.refresh_resource_packs()
+        self.assertEqual(self.panel.rp_count_lbl.text(), "2")
+        self.assertEqual(self.panel.rp_list.count(), 2)
+
+        rp_rows = {}
+        for i in range(self.panel.rp_list.count()):
+            w = self.panel.rp_list.itemWidget(self.panel.rp_list.item(i))
+            rp_rows[w.pack_name] = w
+
+        self.assertEqual(rp_rows["CustomDir"].size_lbl.text(), "—")
+        self.assertEqual(rp_rows["CustomDir"].status_lbl.text(), "Pasif")
+        self.assertEqual(rp_rows["Faithful.zip"].size_lbl.text(), "2.0 KB")
+        self.assertEqual(rp_rows["Faithful.zip"].status_lbl.text(), "Etkin")
+        self.assertEqual(rp_rows["Faithful.zip"].toggle_btn.property("state"), "on")
+
+        # Toggle CustomDir ON -> writes to options.txt
+        rp_rows["CustomDir"].toggle_pack()
+        self.assertEqual(rp_rows["CustomDir"].status_lbl.text(), "Etkin")
+        self.assertEqual(im.read_enabled_resource_packs(options_path), {"Faithful.zip", "CustomDir"})
+
+        # Delete Faithful.zip via confirmation dialog -> removes file & options entry
+        with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            rp_rows["Faithful.zip"].delete_pack()
+        self.assertFalse(os.path.exists(os.path.join(rp_dir, "Faithful.zip")))
+        self.assertEqual(im.read_enabled_resource_packs(options_path), {"CustomDir"})
+        self.assertEqual(self.panel.rp_count_lbl.text(), "1")
+
+    def test_shaders_tab_list_active_badge_toggle_delete_and_open_folder(self):
+        with mock.patch.object(self.panel, "_start_mod_workers"):
+            self.panel.load_mods(self.mods_dir)
+
+        # Missing shaderpacks folder -> empty state + count 0
+        self.panel.switch_sub_tab(2)
+        self.assertEqual(self.panel.shader_count_lbl.text(), "0")
+        self.assertEqual(self.panel.shader_list.count(), 1)
+        self.assertIsNone(self.panel.shader_list.itemWidget(self.panel.shader_list.item(0)))
+
+        # Create shaderpacks with a zip, a folder, and an ignored .zip.txt config
+        sp_dir = os.path.join(self.tmp.name, "shaderpacks")
+        os.makedirs(os.path.join(sp_dir, "Complementary"), exist_ok=True)
+        with open(os.path.join(sp_dir, "BSL.zip"), "wb") as f:
+            f.write(b"0" * 2048)
+        with open(os.path.join(sp_dir, "BSL.zip.txt"), "w", encoding="utf-8") as f:
+            f.write("BLOOM=true\n")
+
+        iris_path = os.path.join(self.tmp.name, "config", "iris.properties")
+        os.makedirs(os.path.dirname(iris_path), exist_ok=True)
+        with open(iris_path, "w", encoding="utf-8") as f:
+            f.write("allowUpdateCheck=false\nshaderPack=BSL.zip\nenableShaders=true\n")
+
+        self.panel.refresh_shaders()
+        self.assertEqual(self.panel.shader_count_lbl.text(), "2")
+        self.assertEqual(self.panel.shader_list.count(), 2)
+
+        rows = {}
+        for i in range(self.panel.shader_list.count()):
+            w = self.panel.shader_list.itemWidget(self.panel.shader_list.item(i))
+            rows[w.shader_name] = w
+
+        self.assertEqual(rows["BSL.zip"].size_lbl.text(), "2.0 KB")
+        self.assertTrue(rows["BSL.zip"].active_badge.isVisibleTo(rows["BSL.zip"]))
+        self.assertEqual(rows["BSL.zip"].active_badge.text(), "Aktif")
+        self.assertEqual(rows["BSL.zip"].toggle_btn.property("state"), "on")
+
+        self.assertEqual(rows["Complementary"].size_lbl.text(), "—")
+        self.assertFalse(rows["Complementary"].active_badge.isVisibleTo(rows["Complementary"]))
+        self.assertEqual(rows["Complementary"].status_lbl.text(), "Pasif")
+        self.assertEqual(rows["Complementary"].toggle_btn.property("state"), "off")
+
+        # Enable Complementary -> updates iris.properties and clears BSL active badge
+        rows["Complementary"].toggle_shader()
+        self.assertTrue(rows["Complementary"].active_badge.isVisibleTo(rows["Complementary"]))
+        self.assertFalse(rows["BSL.zip"].active_badge.isVisibleTo(rows["BSL.zip"]))
+        self.assertEqual(im.read_active_shader(self.tmp.name), "Complementary")
+        with open(iris_path, "r", encoding="utf-8") as f:
+            iris_content = f.read()
+        self.assertIn("allowUpdateCheck=false\n", iris_content)
+        self.assertIn("shaderPack=Complementary\n", iris_content)
+        self.assertIn("enableShaders=true\n", iris_content)
+
+        # Delete cancelled (default No) -> folder kept and still active
+        with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.No) as q_no:
+            rows["Complementary"].delete_shader()
+        self.assertEqual(q_no.call_args.args[-1], QMessageBox.No)
+        self.assertTrue(os.path.isdir(os.path.join(sp_dir, "Complementary")))
+        self.assertEqual(im.read_active_shader(self.tmp.name), "Complementary")
+
+        # Delete confirmed -> removes folder & disables active shader
+        with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            rows["Complementary"].delete_shader()
+        self.assertFalse(os.path.exists(os.path.join(sp_dir, "Complementary")))
+        self.assertIsNone(im.read_active_shader(self.tmp.name))
+        self.assertEqual(self.panel.shader_count_lbl.text(), "1")
+
+        # Open Folder button creates/opens shaderpacks dir
+        with mock.patch.object(im, "safe_open_path") as opened:
+            self.panel.btn_shader_folder.click()
+        opened.assert_called_once_with(sp_dir)
+
+    def test_theme_language_and_crash_tab_index(self):
+        emerald = theme_manager.get_theme("emerald_lush")["primary_light"]
+        self.panel.set_theme("emerald_lush")
+        self.assertIn(emerald, self.panel.mod_search_input.styleSheet())
+        self.assertIn(emerald, self.panel.filter_chips["all"].styleSheet())
+        self.assertIn(emerald, im.mod_list_theme_qss("emerald_lush"))
+
+        self.panel.set_language("en")
+        self.assertEqual([b.text() for b in self.panel.sub_tab_btns],
+                         ["Mods", "Resource Packs", "Shaders", "Worlds", "Screenshots", "Logs·Crash"])
+        self.assertEqual(self.panel._hdr_ver.text(), "VERSION")
+        self.assertEqual(self.panel._hdr_status.text(), "STATUS")
+        self.assertEqual(self.panel._hdr_active.text(), "ACTIVE")
+        self.assertEqual(self.panel._rp_hdr_name.text(), "NAME")
+        self.assertEqual(self.panel._rp_hdr_size.text(), "SIZE")
+        self.assertEqual(self.panel._shader_hdr_name.text(), "NAME")
+        self.assertEqual(self.panel._shader_hdr_size.text(), "SIZE")
+        self.assertEqual(self.panel._shader_hdr_status.text(), "STATUS")
+        self.assertEqual(self.panel._shader_hdr_active.text(), "ACTIVE")
+        self.assertEqual(self.panel.btn_shader_folder.text(), "Open Folder")
+
+        self.panel.show_crash_analysis(exit_code=1)
+        self.assertEqual(self.panel.sub_stack.currentIndex(), 5)
+
+
+if __name__ == "__main__":
+    unittest.main()

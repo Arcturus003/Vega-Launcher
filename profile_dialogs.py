@@ -28,6 +28,10 @@ class TokenValidationThread(QThread):
     def run(self):
         # Always answer: without the signal the launcher stays in "launching" and Play stays disabled.
         try:
+            # probe here, not on the GUI thread: offline it takes up to ~3.6 s
+            if not AuthenticationVault.is_network_available():
+                self.validation_finished.emit({"status": "offline"})
+                return
             res = AuthenticationVault.validate_or_refresh_session(self.ms_login)
         except Exception as e:
             res = {"status": "error", "error_msg": str(e)}
@@ -1015,14 +1019,14 @@ class ProfileWidget(QWidget):
         super().__init__(parent)
         self.profile_id = profile_id
         self.lang = lang
-        self.setFixedHeight(72)
+        self.setFixedHeight(52)
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(14, 7, 14, 13)
-        layout.setSpacing(12)
+        layout.setContentsMargins(10, 4, 10, 6)
+        layout.setSpacing(10)
         layout.setAlignment(Qt.AlignVCenter)
 
         self.icon_box = QFrame()
-        self.icon_box.setFixedSize(46, 46)
+        self.icon_box.setFixedSize(32, 32)
         self.icon_box.setStyleSheet("""
 
             QFrame {
@@ -1042,16 +1046,16 @@ class ProfileWidget(QWidget):
         self.icon_lbl = QLabel(disp_icon)
         self.icon_lbl.setAlignment(Qt.AlignCenter)
         is_emoji = any(ord(c) > 0x2000 for c in disp_icon)
-        f_size = "22px" if is_emoji else "15px"
+        f_size = "16px" if is_emoji else "13px"
         self.icon_lbl.setStyleSheet(f"font-size: {f_size}; font-weight: bold; color: #EDE9FE; background: transparent; font-family: 'Segoe UI Emoji', 'Apple Color Emoji', 'Noto Color Emoji', 'Segoe UI', sans-serif;")
         icon_box_lay.addWidget(self.icon_lbl)
         layout.addWidget(self.icon_box)
 
         info_layout = QVBoxLayout()
-        info_layout.setSpacing(3)
+        info_layout.setSpacing(1)
         info_layout.setAlignment(Qt.AlignVCenter)
         name_lbl = QLabel(name)
-        name_lbl.setStyleSheet("font-size: 15px; font-weight: 700; color: #F8FAFC; background: transparent;")
+        name_lbl.setStyleSheet("font-size: 13px; font-weight: 700; color: #F8FAFC; background: transparent;")
         name_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)  # uzun adlar pencereyi genişletmesin
         name_lbl.setToolTip(name)
         info_layout.addWidget(name_lbl)
@@ -1061,13 +1065,13 @@ class ProfileWidget(QWidget):
         meta_layout.setAlignment(Qt.AlignVCenter)
         disp_version = str(version).replace("fabric-loader-", "fabric-")
         self.v_badge = QLabel(f"v {disp_version}")
-        self.v_badge.setStyleSheet("color: #A78BFA; font-size: 12px; font-weight: 600; background: transparent;")
+        self.v_badge.setStyleSheet("color: #A78BFA; font-family: Consolas, monospace; font-size: 11px; font-weight: 600; background: transparent;")
 
         sep = QLabel("·")
         sep.setStyleSheet("color: #475569; font-weight: bold; font-size: 12px; background: transparent;")
 
         r_badge = QLabel(f"{ram} MB RAM")
-        r_badge.setStyleSheet("color: #94A3B8; font-size: 12px; font-weight: 500; background: transparent;")
+        r_badge.setStyleSheet("color: #94A3B8; font-family: Consolas, monospace; font-size: 11px; font-weight: 500; background: transparent;")
 
         meta_layout.addWidget(self.v_badge)
         meta_layout.addWidget(sep)
@@ -1083,8 +1087,8 @@ class ProfileWidget(QWidget):
         meta_layout.addStretch()
 
         info_layout.addLayout(meta_layout)
-        layout.addLayout(info_layout)
-        layout.addStretch()
+        layout.addLayout(info_layout, 1)
+        # info_layout takes the slack so long names aren't clipped early
 
         self.check_lbl = QLabel("✓")
         self.check_lbl.setStyleSheet("font-size: 18px; font-weight: 900; color: #C084FC; background: transparent; padding-right: 6px;")
@@ -1127,7 +1131,7 @@ class ProfileWidget(QWidget):
 
                 """)
             if hasattr(self, "v_badge"):
-                self.v_badge.setStyleSheet(f"color: {glow}; font-size: 12px; font-weight: 600; background: transparent;")
+                self.v_badge.setStyleSheet(f"color: {glow}; font-family: Consolas, monospace; font-size: 11px; font-weight: 600; background: transparent;")
             if hasattr(self, "check_lbl"):
                 self.check_lbl.setStyleSheet(f"font-size: 18px; font-weight: 900; color: {glow}; background: transparent; padding-right: 6px;")
         except Exception:

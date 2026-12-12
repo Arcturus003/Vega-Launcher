@@ -452,7 +452,7 @@ class VegaCrashDetectiveModal(QDialog):
             QDialog {
                 background-color: #121218;
                 color: #F8FAFC;
-                font-family: 'Monocraft', 'Minecraft Five', 'Segoe UI', sans-serif;
+                font-family: 'Segoe UI', sans-serif;
             }
             QLabel {
                 background: transparent;

@@ -42,6 +42,9 @@ class LaunchPipelineTests(unittest.TestCase):
         self.assertEqual(self.p.build_jvm_arguments(100), ["-Xmx512m", "-Xms512m"])
         self.assertEqual(self.p.build_jvm_arguments(4096, " -XX:+UseG1GC  -Dfoo=1 "),
                          ["-Xmx4096m", "-Xms4096m", "-XX:+UseG1GC", "-Dfoo=1"])
+        # quoted paths with spaces stay one argument
+        self.assertEqual(self.p.build_jvm_arguments(2048, '-javaagent:"C:\\Program Files\\a.jar" -Dx=1'),
+                         ["-Xmx2048m", "-Xms2048m", "-javaagent:C:\\Program Files\\a.jar", "-Dx=1"])
 
     def test_user_heap_flags_replace_ours(self):
         # ours (-Xms4096m) plus a smaller user -Xmx makes the JVM refuse to start
@@ -160,10 +163,22 @@ class LaunchFlowTests(unittest.TestCase):
         t = TokenValidationThread({"type": "msa"})
         got = []
         t.validation_finished.connect(got.append)
-        with mock.patch("profile_dialogs.AuthenticationVault.validate_or_refresh_session",
+        with mock.patch("profile_dialogs.AuthenticationVault.is_network_available", return_value=True), \
+             mock.patch("profile_dialogs.AuthenticationVault.validate_or_refresh_session",
                         side_effect=RuntimeError("vault broken")):
             t.run()
         self.assertEqual(got, [{"status": "error", "error_msg": "vault broken"}])
+
+    def test_offline_probe_runs_in_token_thread(self):
+        from profile_dialogs import TokenValidationThread
+        t = TokenValidationThread({"type": "msa"})
+        got = []
+        t.validation_finished.connect(got.append)
+        with mock.patch("profile_dialogs.AuthenticationVault.is_network_available", return_value=False), \
+             mock.patch("profile_dialogs.AuthenticationVault.validate_or_refresh_session") as validate:
+            t.run()
+        self.assertEqual(got, [{"status": "offline"}])
+        validate.assert_not_called()
 
     def test_failed_validation_restores_play_and_explains(self):
         self._launching()

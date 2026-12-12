@@ -211,11 +211,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         glow = t_data.get("glow", "#C084FC")
 
         if hasattr(self, "combo_theme"):
-            self.combo_theme.blockSignals(True)
-            idx = self.combo_theme.findData(theme_key)
-            if idx >= 0 and self.combo_theme.currentIndex() != idx:
-                self.combo_theme.setCurrentIndex(idx)
-            self.combo_theme.blockSignals(False)
+            self.combo_theme.set_current_key(theme_key)
 
         card_base = getattr(self, "_settings_card_base_qss", "")
         if card_base:
@@ -253,6 +249,11 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
 
         if hasattr(self, "installed_mods_panel") and self.installed_mods_panel and hasattr(self.installed_mods_panel, "set_theme"):
             self.installed_mods_panel.set_theme(theme_key)
+
+        for name in ("pack_browser", "mod_browser", "shader_browser", "detail_panel"):
+            w = getattr(self, name, None)
+            if w is not None and hasattr(w, "set_theme"):
+                w.set_theme(theme_key)  # banner dots, filter strip and open drawer keep the old accent otherwise
 
         from card_widget import CardWidget
         for card in self.findChildren(CardWidget):
@@ -366,6 +367,9 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
             self.profile_session.set_profiles(self.profiles)
 
     def save_config(self):
+        timer = getattr(self, "_config_save_timer", None)
+        if timer is not None:
+            timer.stop()  # this write already covers the pending debounced one
         self.profile_session.save(self.ms_login, self.settings, sync_standard=False)
         try:
             self.sync_with_standard_launchers()
@@ -378,8 +382,19 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
             getattr(self, "mc_dir", None),
         )
 
+    def _open_mc_dir(self):
+        try:
+            os.makedirs(self.mc_dir, exist_ok=True)  # yoksa explorer yanlış klasörü açıyor
+        except OSError:
+            pass
+        safe_open_path(self.mc_dir)
+
     def update_profile_runtime(self, profile_id, version, loader):
         self.profile_session.update_runtime(profile_id, version, loader, self.ms_login, self.settings)
+        widget = self._get_profile_widget(profile_id)
+        if widget is not None and hasattr(widget, "v_badge"):
+            new_ver = self.profiles.get(profile_id, {}).get("version", version)
+            widget.v_badge.setText(f"v {str(new_ver).replace('fabric-loader-', 'fabric-')}")
         self.on_profile_selected(force=True)
 
 
@@ -393,7 +408,6 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
 
         self.nav_bar = NavBar()
         self.nav_bar.nav_clicked.connect(self.switch_tab)
-        self.nav_bar.game_changed.connect(self.on_game_changed)
         self.nav_bar.login_clicked.connect(self._settings_login_microsoft)
         self.nav_bar.logout_clicked.connect(self._settings_logout_microsoft)
         if hasattr(self, "ms_login") and self.ms_login:
@@ -405,25 +419,32 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         content_layout.setSpacing(0)
 
         self.splitter = QSplitter(Qt.Horizontal)
-        self.splitter.setStyleSheet("background: transparent;")
+        # Scoped: a bare rule would cascade to every card inside the splitter and make them see-through.
+        self.splitter.setStyleSheet("QSplitter { background: transparent; } QSplitter::handle { background: transparent; }")
 
         self.stack = QStackedWidget()
 
         # Profile List Tab
         self.profile_page = QWidget()
-        profile_layout = QVBoxLayout(self.profile_page)
-        profile_layout.setContentsMargins(24, 20, 24, 16)
-        profile_layout.setSpacing(16)
+        profile_outer = QVBoxLayout(self.profile_page)
+        profile_outer.setContentsMargins(20, 14, 6, 14)
+        profiles_card = QFrame()
+        profiles_card.setObjectName("ProfilesCard")
+        profile_outer.addWidget(profiles_card)
+        profile_layout = QVBoxLayout(profiles_card)
+        profile_layout.setContentsMargins(12, 12, 12, 12)
+        profile_layout.setSpacing(8)
 
         # --- HERO VITRIN SHOWCASE ---
         self.hero_card = QFrame()
         self.hero_card.setObjectName("HeroCard")
         hero_layout = QHBoxLayout(self.hero_card)
-        hero_layout.setContentsMargins(24, 16, 24, 16)
-        hero_layout.setSpacing(16)
+        self.hero_card.setFixedHeight(76)
+        hero_layout.setContentsMargins(16, 10, 16, 10)
+        hero_layout.setSpacing(14)
 
         self.hero_icon_box = QFrame()
-        self.hero_icon_box.setFixedSize(62, 62)
+        self.hero_icon_box.setFixedSize(48, 48)
         self.hero_icon_box.setCursor(Qt.PointingHandCursor)
         self.hero_icon_box.setToolTip("Profili Düzenle / Simgeyi Değiştir")
         self.hero_icon_box.setStyleSheet("QFrame { background: rgba(139, 92, 246, 0.18); border: 1px solid rgba(168, 85, 247, 0.45); border-radius: 12px; } QFrame:hover { background: rgba(139, 92, 246, 0.32); border-color: #C084FC; }")
@@ -440,8 +461,9 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         hero_text_lay.setSpacing(6)
 
         self.hero_eyebrow = QLabel("SEÇİLİ PROFİL")
-        self.hero_eyebrow.setStyleSheet("font-family: 'Monocraft', 'Minecraft Five', 'Segoe UI', sans-serif; font-size: 11px; font-weight: 700; color: #C084FC; letter-spacing: 1.5px; background: transparent;")
+        self.hero_eyebrow.setStyleSheet("font-family: 'Segoe UI', sans-serif; font-size: 11px; font-weight: 700; color: #C084FC; letter-spacing: 1.5px; background: transparent;")
         hero_text_lay.addWidget(self.hero_eyebrow)
+        self.hero_eyebrow.hide()
 
         self.hero_title = QLabel("Profil Seçilmedi")
         self.hero_title.setStyleSheet("font-size: 18px; font-weight: 800; color: #F8FAFC; background: transparent;")
@@ -485,8 +507,8 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         hero_text_lay.addLayout(hero_badges_lay)
         hero_layout.addLayout(hero_text_lay, 1)
 
-        hero_actions_lay = QVBoxLayout()
-        hero_actions_lay.setSpacing(6)
+        hero_actions_lay = QHBoxLayout()
+        hero_actions_lay.setSpacing(8)
         hero_actions_lay.setAlignment(Qt.AlignVCenter)
 
         self.hero_edit_btn = QPushButton("Profili Düzenle")
@@ -509,7 +531,9 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         hero_actions_lay.addWidget(self.hero_open_folder)
         hero_layout.addLayout(hero_actions_lay)
 
-        profile_layout.addWidget(self.hero_card)
+        self.lbl_profiles_hdr = QLabel(tx("PROFILES", "PROFİLLER"))
+        self.lbl_profiles_hdr.setObjectName("SectionEyebrow")
+        profile_layout.addWidget(self.lbl_profiles_hdr)
 
         # PROFiL EKLE TUŞLARI
         btn_layout = QHBoxLayout()
@@ -530,6 +554,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         self.profile_search = QLineEdit()
         self.profile_search.setObjectName("ProfileSearch")
         self.profile_search.setPlaceholderText("Profillerde ara...")
+        self.profile_search.setClearButtonEnabled(True)
         self.profile_search.textChanged.connect(self.filter_profiles)
         profile_layout.addWidget(self.profile_search)
 
@@ -538,6 +563,10 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         self.profile_list = QListWidget()
         self.profile_list.setObjectName("ProfileList")
         self.profile_list.itemClicked.connect(self._on_profile_item_clicked)
+        # ok tuşlarıyla gezinmede de hero/OYNA seçili profili izlesin
+        self.profile_list.currentItemChanged.connect(
+            lambda cur, prev=None: self._on_profile_item_clicked(cur)
+            if cur is not None and self.profile_list.hasFocus() else None)
         self.profile_list.itemDoubleClicked.connect(lambda item=None: self.on_play())
         self.profile_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.profile_list.customContextMenuRequested.connect(self.show_profile_context_menu)
@@ -545,8 +574,10 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
 
         # Klavye kısayolları (Enter -> Oyna, Delete -> Sil)
         self.shortcut_play = QShortcut(QKeySequence("Return"), self.profile_list)
+        self.shortcut_play.setContext(Qt.WidgetShortcut)  # başka listede Enter oyunu başlatmasın
         self.shortcut_play.activated.connect(self.on_play)
         self.shortcut_del = QShortcut(QKeySequence("Delete"), self.profile_list)
+        self.shortcut_del.setContext(Qt.WidgetShortcut)  # mod/dünya listesinde Delete profili silmesin
         self.shortcut_del.activated.connect(self.delete_profile)
 
         # İlk profili otomatik seç
@@ -574,52 +605,6 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         self.stack.addWidget(self.mod_browser)
         self.stack.addWidget(self.shader_browser)
 
-        # Bedrock Page (4)
-        self.bedrock_page = QWidget()
-        bed_layout = QVBoxLayout(self.bedrock_page)
-        bed_lbl = QLabel("Minecraft: Bedrock Edition")
-        bed_lbl.setStyleSheet("font-size: 42px; font-weight: 900; color: white; margin-bottom: 10px;")
-        bed_lbl.setWordWrap(True)
-
-        bed_lbl.setAlignment(Qt.AlignCenter)
-
-        self.bed_desc = QLabel("Windows 10/11 için optimize edilmiş, çapraz platform destekli sürüm.")
-
-        self.bed_desc.setStyleSheet("font-size: 16px; color: #CCCCCC; margin-bottom: 40px;")
-        self.bed_desc.setWordWrap(True)
-        self.bed_desc.setAlignment(Qt.AlignCenter)
-        self.bed_btn = QPushButton("BEDROCK OYNA")
-        self.bed_btn.setCursor(Qt.PointingHandCursor)
-        self.bed_btn.setStyleSheet("""
-
-            QPushButton {
-
-                background: #10B981;
-
-                color: white; font-size: 24px; font-weight: bold;
-
-                padding: 20px 50px; border-radius: 15px; border: 2px solid #88FFCC;
-
-            }
-
-            QPushButton:hover {
-
-                background: #34D399;
-
-                border: 2px solid #FFFFFF;
-
-            }
-
-            QPushButton:pressed { background: #0E7568; border: 2px solid #11998e; }
-
-        """)
-        self.bed_btn.clicked.connect(lambda x=None: safe_open_path("shell:AppsFolder\\Microsoft.MinecraftUWP_8wekyb3d8bbwe!App"))
-        bed_layout.addStretch()
-        bed_layout.addWidget(bed_lbl)
-        bed_layout.addWidget(self.bed_desc)
-        bed_layout.addWidget(self.bed_btn, alignment=Qt.AlignCenter)
-        bed_layout.addStretch()
-        self.stack.addWidget(self.bedrock_page)
 
         # Dungeons placeholders (compatibility & localization)
         self.dun_desc = QLabel("Zindanları keşfet, efsanevi silahlar kuşan ve Arch-Illager'ı yen!")
@@ -649,15 +634,29 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         self.installed_mods_panel = InstalledModsPanel()
         self.right_stack.addWidget(self.installed_mods_panel)
 
+        # Hidden installed-mods page must not force its width onto the detail drawer.
+        self.right_stack.currentChanged.connect(lambda _i: self._fit_stack_to_current(self.right_stack))
+        # Installed-mods card lines up with the hero card and profile list (20px right, 14px top/bottom);
+        # the detail drawer stays flush to the edge.
+        self.right_stack.currentChanged.connect(
+            lambda _i: self.right_stack.setContentsMargins(
+                *((0, 14, 20, 14) if self.right_stack.currentWidget() is self.installed_mods_panel else (0, 0, 0, 0))))
+        self._fit_stack_to_current(self.right_stack)
         self.splitter.addWidget(self.right_stack)
         self.splitter.setSizes([620, 600])
         self.right_stack.hide()
 
+        self.hero_wrap = QWidget()
+        self.hero_wrap.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        hero_wrap_lay = QVBoxLayout(self.hero_wrap)
+        hero_wrap_lay.setContentsMargins(20, 16, 20, 0)
+        hero_wrap_lay.addWidget(self.hero_card)
+        content_layout.addWidget(self.hero_wrap)
         content_layout.addWidget(self.splitter)
 
         self.action_bar = ActionBar()
         self.action_bar.play_clicked.connect(self.on_play)
-        self.action_bar.folder_btn.clicked.connect(lambda x=None: safe_open_path(self.mc_dir))
+        self.action_bar.folder_btn.clicked.connect(lambda x=None: self._open_mc_dir())
         content_layout.addWidget(self.action_bar)
 
         main_layout.addLayout(content_layout)
@@ -723,17 +722,13 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
             self.hero_icon_box.setToolTip(tx("Edit Profile / Change Icon", "Profili Düzenle / Simgeyi Değiştir"))
         if hasattr(self, "hero_eyebrow"):
             self.hero_eyebrow.setText(tx("SELECTED PROFILE", "SEÇİLİ PROFİL"))
+            self.lbl_profiles_hdr.setText(tx("PROFILES", "PROFİLLER"))
             self.hero_edit_btn.setText(tx("Edit Profile", "Profili Düzenle"))
             self.hero_shortcut_btn.setText(tx("Desktop Shortcut", "Masaüstü Kısayolu"))
             self.hero_open_folder.setText(tx("Open Folder", "Klasörü Aç"))
             self.add_profile_btn.setText(tx("+ New Profile", "+ Yeni Profil"))
             self.install_file_btn.setText(tx("Install Zip", "Zip'ten Kur"))
             self.profile_search.setPlaceholderText(tx("Search profiles...", "Profillerde ara..."))
-        if hasattr(self, "bed_desc"):
-            self.bed_desc.setText(
-                tx("Optimized for Windows 10/11 with cross-platform support.", "Windows 10/11 için optimize edilmiş, çapraz platform destekli sürüm.")
-            )
-            self.bed_btn.setText(tx("PLAY BEDROCK", "BEDROCK OYNA"))
         if hasattr(self, "dun_desc"):
             self.dun_desc.setText(
                 tx("Explore dungeons, equip legendary weapons, and defeat the Arch-Illager!", "Zindanları keşfet, efsanevi silahlar kuşan ve Arch-Illager'ı yen!")
@@ -792,7 +787,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
             self.btn_f_mc.setText(tx(".minecraft Folder", ".minecraft Klasörü"))
             self.btn_f_prof.setText(tx("Profiles Folder", "Profiller Klasörü"))
             self.btn_f_srv.setText(tx("Servers Folder", "Sunucular Klasörü"))
-            self.btn_clear_cache.setText(tx("Clear Logs & Cache", "Log & Önbellek Temizle"))
+            self.btn_clear_cache.setText(tx("Clear Logs && Crash Reports", "Log && Çökme Raporlarını Temizle"))
             self.btn_check_updates.setText(tx("Check for Updates", "Güncellemeleri Kontrol Et"))
 
             if hasattr(self, "lbl_theme_field"):
@@ -826,21 +821,12 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
                     self.lbl_particle_opacity.setText(tx("Opacity Level:", "Saydamlık Düzeyi:"))
                 if hasattr(self, "check_sounds"):
                     self.check_sounds.blockSignals(True)
-                    self.check_sounds.setText(tx("UI & Alert Sound Effects", "UI & Bildirim Ses Efektleri"))
+                    self.check_sounds.setText(tx("UI && Alert Sound Effects", "UI && Bildirim Ses Efektleri"))
                     self.check_sounds.blockSignals(False)
                 self.lbl_volume_field.setText(tx("Volume:", "Ses Düzeyi:"))
                 self.btn_test_sound.setText("Test")
 
-                # Update theme combo names
-                cur_data = self.settings.get("theme", "electric_amethyst")
-                self.combo_theme.blockSignals(True)
-                self.combo_theme.clear()
-                for k, name in theme_manager.get_theme_names(lang):
-                    self.combo_theme.addItem(name, k)
-                idx = self.combo_theme.findData(cur_data)
-                if idx >= 0:
-                    self.combo_theme.setCurrentIndex(idx)
-                self.combo_theme.blockSignals(False)
+                self.combo_theme.refresh_names(lang)
 
         if hasattr(self, "nav_bar"):
             self.nav_bar.set_language(lang)
@@ -1030,6 +1016,11 @@ oLink.Save
                 tx(f"Shortcut could not be created: {e}", f"Kısayol oluşturulamadı: {e}")
             )
 
+    def _fit_profiles_split(self):
+        # Profiles tab: narrow profile list on the left, the mod panel takes the rest.
+        total_w = self.splitter.width() or self.width() or 1440
+        self.splitter.setSizes([320, max(total_w - 320, 600)])
+
     def switch_tab(self, key):
         key = "home" if key == "profiles" else key
         if getattr(self, "_current_tab_key", None) == key:
@@ -1037,9 +1028,11 @@ oLink.Save
         self._current_tab_key = key
         if hasattr(self, "nav_bar") and hasattr(self.nav_bar, "set_active_tab"):
             self.nav_bar.set_active_tab(key)
-        mapping = {"home": 0, "packs": 1, "mods": 2, "shaders": 3, "bedrock_home": 4, "server": 5, "settings": 6}
+        mapping = {"home": 0, "packs": 1, "mods": 2, "shaders": 3, "server": 4, "settings": 5}
         idx = mapping.get(key, 0)
         self.stack.setCurrentIndex(idx)
+        if hasattr(self, "hero_wrap"):
+            self.hero_wrap.setVisible(key == "home")
         if hasattr(self, 'particle_overlay') and self.particle_overlay:
             if not self.isMinimized() and not getattr(self, '_is_game_running', False):
                 self.particle_overlay.resume()
@@ -1050,6 +1043,7 @@ oLink.Save
             if self.profile_list.currentItem():
                 self.right_stack.setCurrentWidget(self.installed_mods_panel)
                 self.right_stack.show()
+                self._fit_profiles_split()
             else:
                 self.right_stack.hide()
         elif key == "packs":
@@ -1075,7 +1069,7 @@ oLink.Save
                 if hasattr(self.pack_browser, 'clear_selection'):
                     self.pack_browser.clear_selection()
             self.pack_browser.refresh_if_needed()
-        elif key in ["bedrock_home", "server", "settings"]:
+        elif key in ["server", "settings"]:
             self.right_stack.hide()
             if key == "settings":
                 self._refresh_account_status_label()
@@ -1104,15 +1098,6 @@ oLink.Save
                     browser.clear_selection()
             if key == "mods": self.mod_browser.refresh_if_needed()
             elif key == "shaders": self.shader_browser.refresh_if_needed()
-
-    def on_game_changed(self, game_name):
-        self.action_bar.hide()
-        self.detail_panel.hide()
-        if game_name == "Minecraft: Java Edition":
-            self.action_bar.show()
-            self.switch_tab("home")
-        elif game_name == "Minecraft for Windows":
-            self.switch_tab("bedrock_home")
 
     def on_browser_item_selected(self, data):
         prev = getattr(self.detail_panel, "current_project", None)
@@ -1185,10 +1170,12 @@ oLink.Save
                 widget.new_url = url
 
             from PySide6.QtCore import QSize
-            item.setSizeHint(QSize(100, 74))
+            item.setSizeHint(QSize(100, 54))
 
             self.profile_list.addItem(item)
             self.profile_list.setItemWidget(item, widget)
+        if hasattr(self, 'profile_search') and self.profile_search.text():
+            self.filter_profiles(self.profile_search.text())
 
     def _get_profile_item(self, profile_id):
         for i in range(self.profile_list.count()):
@@ -1322,6 +1309,7 @@ oLink.Save
             self.installed_mods_panel.load_mods(mods_dir, pdata, pid, self)
             self.right_stack.setCurrentWidget(self.installed_mods_panel)
             self.right_stack.show()
+            self._fit_profiles_split()
 
             if hasattr(self, "profile_list"):
                 curr_row = self.profile_list.currentRow()
@@ -1673,11 +1661,12 @@ oLink.Save
         if hasattr(self, 'sound_mgr') and self.sound_mgr:
             self.sound_mgr.play_break()
         self.refresh_profile_list()
-        if self.profile_list.count() > 0:
-            self.profile_list.setCurrentRow(0)
-            self.on_profile_selected()
-        else:
-            self.on_profile_selected()
+        visible = [i for i in range(self.profile_list.count()) if not self.profile_list.item(i).isHidden()]
+        if visible:  # with a search filter active, row 0 may be hidden
+            self.profile_list.blockSignals(True)
+            self.profile_list.setCurrentRow(visible[0])
+            self.profile_list.blockSignals(False)
+        self.on_profile_selected()
 
     def edit_profile(self):
         pid, pdata = self.get_selected_profile()
@@ -1756,7 +1745,7 @@ oLink.Save
             pack_name, profile_path = self._generate_unique_profile_name(base_name)
             os.makedirs(profile_path, exist_ok=True)
 
-            self.pending_modpack = (pack_name, profile_path, None, None, None, 4096)
+            self.pending_modpack = (pack_name, profile_path, None, None, None, int(self.settings.get("default_ram", 4096) or 4096))
 
             self.install_modal = VegaInstallModal(pack_name, self)
             self.install_modal.show()
@@ -1918,6 +1907,10 @@ oLink.Save
                 mods_dir = os.path.join(pdata["path"], "mods")
                 self.installed_mods_panel._last_dir_mtime = -1
                 self.installed_mods_panel.load_mods(mods_dir, pdata, pid, self)
+            for browser_name in ("mod_browser", "shader_browser"):
+                browser = getattr(self, browser_name, None)
+                if browser is not None:
+                    browser.refresh_installed_badges()
             if hasattr(self, 'sound_mgr') and self.sound_mgr:
                 self.sound_mgr.play_levelup()
             self.statusBar().showMessage(tx("Download complete!", "İndirme işlemi tamamlandı!"))
@@ -2660,7 +2653,7 @@ if __name__ == "__main__":
         app_base_dir = os.path.dirname(os.path.abspath(__file__))
     load_custom_fonts(app_base_dir)
     from PySide6.QtGui import QFont
-    app.setFont(QFont("Monocraft", 10))
+    app.setFont(QFont("Segoe UI", 10))
     app.setWindowIcon(QIcon(os.path.join(app_base_dir, 'enderman_icon.ico')))
 
 

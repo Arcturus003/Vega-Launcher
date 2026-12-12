@@ -18,7 +18,7 @@ QMainWindow {
 }
 
 QWidget {
-    font-family: "Monocraft", "Minecraft Five", "Segoe UI", sans-serif;
+    font-family: "Segoe UI", sans-serif;
     color: #F8FAFC;
     font-size: 13px;
 }
@@ -30,81 +30,76 @@ QLabel {
 
 /* --- Left Navigation Rail --- */
 #NavBar {
-    background-color: #0C0D16;
-    border-right: 1px solid rgba(139, 92, 246, 0.18);
+    background-color: #0D0E18;
+    border-right: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+#NavGroup {
+    font-family: "Segoe UI", sans-serif;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 1.5px;
+    color: #8391A7;
+    padding: 14px 14px 6px 14px;
 }
 
 #NavButton {
     background-color: transparent;
-    border: 1px solid transparent;
-    padding: 9px 14px;
-    font-family: 'Monocraft', 'Minecraft Five', 'Segoe UI', sans-serif;
-    font-size: 13px;
-    font-weight: 700;
+    border: none;
+    border-left: 3px solid transparent;
+    padding: 0px 14px;
+    font-family: "Segoe UI", sans-serif;
+    font-size: 14px;
+    font-weight: 600;
     text-align: left;
     color: #94A3B8;
     border-radius: 8px;
-    margin: 3px 6px;
+    margin: 1px 0px;
 }
 
 #NavButton:hover {
     color: #F8FAFC;
-    background-color: rgba(139, 92, 246, 0.12);
-    border: 1px solid rgba(139, 92, 246, 0.28);
+    background-color: #111322;
 }
 
 #NavButton[active="true"] {
-    color: #FFFFFF;
-    background-color: #1A172C;
-    border: 1px solid #8B5CF6;
-    border-top: 1.5px solid #A78BFA;
-    border-bottom: 2.5px solid #4C1D95;
-    border-left: 1.5px solid #8B5CF6;
-    border-right: 1.5px solid #6D28D9;
+    color: #F8FAFC;
+    background-color: #171A2B;
+    border-left: 3px solid #A855F7;
 }
 
-/* --- Bottom Command Deck / Action Bar --- */
+/* --- Bottom Launch Dock --- */
 #ActionBar {
-    background-color: #0A0B13;
-    border-top: 1px solid rgba(139, 92, 246, 0.22);
-    padding: 8px 18px;
+    background-color: #0D0E18;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
 }
 
 #PlayButton {
-    background: qlineargradient(x1: 0, y1: 0, x2: 1, y2: 0, stop: 0 #7C3AED, stop: 0.55 #8B5CF6, stop: 1 #06B6D4);
+    background-color: #8B5CF6;
     color: #FFFFFF;
     font-family: "Minecraft Five", "Segoe UI", sans-serif;
-    font-size: 16px;
+    font-size: 18px;
     font-weight: 800;
-    letter-spacing: 0.5px;
-    border-radius: 8px;
-    padding: 10px 36px;
-    border-top: 1.5px solid #A78BFA;
-    border-left: 1.5px solid #8B5CF6;
-    border-right: 1.5px solid #06B6D4;
-    border-bottom: 3.5px solid #4C1D95;
+    letter-spacing: 2px;
+    border: none;
+    border-top: 1px solid #A78BFA;
+    border-radius: 12px;
 }
 
 #PlayButton:hover {
-    background: qlineargradient(x1: 0, y1: 0, x2: 1, y2: 0, stop: 0 #8B5CF6, stop: 0.55 #A855F7, stop: 1 #22D3EE);
-    border-top: 1.5px solid #C084FC;
-    border-bottom: 3.5px solid #5B21B6;
+    background-color: #A855F7;
+    border-top: 1px solid #C084FC;
 }
 
 #PlayButton:pressed {
-    background: #6D28D9;
-    border-top: 2.5px solid #4C1D95;
-    border-bottom: 1.5px solid #4C1D95;
-    padding-top: 11px;
-    padding-bottom: 9px;
+    background-color: #6D28D9;
+    border-top: 1px solid #4C1D95;
 }
 
 #PlayButton:disabled {
-    background: #1A1A24;
+    background-color: #171A2B;
     color: #64748B;
-    border: 1px solid #2E2E38;
-    border-top: 1.5px solid #343442;
-    border-bottom: 3px solid #14141C;
+    border: 1px solid rgba(255, 255, 255, 0.07);
 }
 
 /* --- Profiles & Cards List --- */
@@ -136,9 +131,6 @@ QListWidget::item:selected {
     border: 1.5px solid #C084FC;
 }
 
-QListWidget#ProfileList::item {
-    padding: 0px;
-}
 
 #ModpackCard {
     background-color: #111322;
@@ -436,7 +428,7 @@ QPushButton#PrimaryAccentButton:pressed {
 QPushButton#SecondaryOutlineButton {
     background-color: #16192C;
     color: #CBD5E1;
-    font-family: 'Monocraft', 'Minecraft Five', 'Segoe UI', sans-serif;
+    font-family: 'Segoe UI', sans-serif;
     font-size: 12px;
     font-weight: 600;
     border-radius: 6px;
@@ -455,7 +447,7 @@ QPushButton#SecondaryOutlineButton:hover {
 QPushButton#DestructiveOutlineButton {
     background-color: #16192C;
     color: #CBD5E1;
-    font-family: 'Monocraft', 'Minecraft Five', 'Segoe UI', sans-serif;
+    font-family: 'Segoe UI', sans-serif;
     font-size: 12px;
     font-weight: 600;
     border-radius: 6px;
@@ -560,43 +552,62 @@ QCheckBox::indicator:checked:hover {
    Obsidian Profiles & Showcase Selectors
    ========================================================================== */
 
-#HeroCard, QFrame#HeroCard {
+#HeroCard, QFrame#HeroCard, QFrame#ProfilesCard {
     background-color: #111322;
-    border: 1px solid rgba(139, 92, 246, 0.18);
-    border-top: 1.5px solid rgba(139, 92, 246, 0.35);
-    border-bottom: 2.5px solid #08090F;
-    border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 12px;
+}
+
+#SectionEyebrow {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 1.2px;
+    color: #8391A7;
+}
+
+QListWidget#ProfileList {
+    background: transparent;
+    border: none;
+}
+
+QListWidget#ProfileList::item {
+    border: 1px solid transparent;
+    border-radius: 8px;
+    margin: 1px 0px;
+}
+
+QListWidget#ProfileList::item:hover {
+    background-color: #16192C;
+    border: 1px solid transparent;
+}
+
+QListWidget#ProfileList::item:selected {
+    background-color: #171A2B;
+    border: 1px solid rgba(168, 85, 247, 0.45);
 }
 
 QPushButton#HeroActionBtn {
-    background-color: #16192C;
-    color: #CBD5E1;
-    border: 1px solid rgba(139, 92, 246, 0.22);
-    border-top: 1.5px solid rgba(139, 92, 246, 0.35);
-    border-bottom: 2.5px solid #08090F;
-    border-radius: 6px;
-    padding: 7px 14px;
-    font-size: 12px;
+    background-color: #171A2B;
+    color: #E2E8F0;
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 10px;
+    padding: 8px 14px;
+    font-size: 13px;
     font-weight: 600;
 }
 
 QPushButton#HeroActionBtn:hover {
-    background-color: #201D38;
-    border: 1px solid #A855F7;
+    border: 1px solid rgba(168, 85, 247, 0.55);
     color: #FFFFFF;
 }
 
 QPushButton#HeroActionBtn:pressed {
-    background-color: #121022;
-    border-top: 2px solid #08090F;
-    border-bottom: 1px solid rgba(139, 92, 246, 0.35);
-    padding-top: 8px;
-    padding-bottom: 6px;
+    background-color: #111322;
 }
 
 QPushButton#HeroActionBtn:disabled {
     background-color: #111322;
-    color: #475569;
+    color: #64748B;
     border: 1px solid rgba(255, 255, 255, 0.06);
 }
 
@@ -610,7 +621,7 @@ QPushButton#AddProfileBtn {
     border-bottom: 3px solid #4C1D95;
     border-radius: 6px;
     padding: 7px 18px;
-    font-family: 'Monocraft', 'Minecraft Five', 'Segoe UI', sans-serif;
+    font-family: 'Segoe UI', sans-serif;
     font-size: 12px;
     font-weight: 700;
     letter-spacing: 0.5px;
@@ -637,7 +648,7 @@ QPushButton#InstallFileBtn {
     border-bottom: 2.5px solid #08090F;
     border-radius: 6px;
     padding: 7px 18px;
-    font-family: 'Monocraft', 'Minecraft Five', 'Segoe UI', sans-serif;
+    font-family: 'Segoe UI', sans-serif;
     font-size: 12px;
     font-weight: 600;
     letter-spacing: 0.5px;

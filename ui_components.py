@@ -172,7 +172,7 @@ class UserCard(QFrame):
                 border: 1px solid #282830;
                 border-radius: 6px;
                 padding: 4px;
-                font-family: 'Monocraft', 'Minecraft Five', 'Segoe UI', sans-serif;
+                font-family: 'Segoe UI', sans-serif;
                 font-size: 12px;
             }
             QMenu::item {
@@ -204,116 +204,67 @@ class NavButton(QPushButton):
 
 class NavBar(QFrame):
     nav_clicked = Signal(str)
-    game_changed = Signal(str)
     login_clicked = Signal()
     logout_clicked = Signal()
     
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("NavBar")
-        self.setFixedWidth(210)
+        self.setFixedWidth(228)
         self._current_key = None
         
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 14, 10, 14)
-        layout.setSpacing(8)
+        layout.setSpacing(2)
         
         self.user_card = UserCard()
         self.user_card.login_requested.connect(self.login_clicked)
         self.user_card.logout_requested.connect(self.logout_clicked)
         layout.addWidget(self.user_card)
         
-        self.game_selector = QComboBox()
-        self.game_selector.addItems(["Minecraft: Java Edition", "Minecraft for Windows"])
-        self.game_selector.setStyleSheet("""
-            QComboBox {
-                background-color: #111322;
-                color: #F8FAFC;
-                padding: 8px 12px;
-                border: 1px solid rgba(139, 92, 246, 0.22);
-                border-radius: 8px;
-                font-size: 9px;
-                font-weight: 700;
-            }
-            QComboBox:hover {
-                border-color: #A855F7;
-            }
-        """)
-        self.game_selector.currentTextChanged.connect(self.on_game_change)
-        layout.addWidget(self.game_selector)
-        
         self.btns = {}
-        tabs = {
-            "home": "Profiller",
-            "packs": "Modpaketleri",
-            "mods": "Modlar",
-            "shaders": "Shaderlar",
-            "bedrock_home": "Oyna (Bedrock)",
-            "server": "Sunucum"
-        }
-        
-        for key, text in tabs.items():
-            btn = NavButton(text)
-            btn.clicked.connect(lambda checked=False, k=key: self.on_nav_click(k))
-            self.btns[key] = btn
-            layout.addWidget(btn)
-            
+        self.group_lbls = {}
+        groups = [
+            ("play", "OYNA", [("home", "Profiller")]),
+            ("explore", "KEŞFET", [("packs", "Modpaketleri"), ("mods", "Modlar"), ("shaders", "Shaderlar")]),
+            ("manage", "YÖNET", [("server", "Sunucum")]),
+        ]
+        for gkey, gtext, items in groups:
+            lbl = QLabel(gtext)
+            lbl.setObjectName("NavGroup")
+            self.group_lbls[gkey] = lbl
+            layout.addWidget(lbl)
+            for key, text in items:
+                btn = NavButton(text)
+                btn.clicked.connect(lambda checked=False, k=key: self.on_nav_click(k))
+                self.btns[key] = btn
+                layout.addWidget(btn)
+
         layout.addSpacerItem(QSpacerItem(20, 40, QSizePolicy.Minimum, QSizePolicy.Expanding))
 
-        self.settings_btn = NavButton("⚙️ Ayarlar")
+        self.settings_btn = NavButton("Ayarlar")
         self.settings_btn.clicked.connect(lambda checked=False: self.on_nav_click("settings"))
         self.btns["settings"] = self.settings_btn
         layout.addWidget(self.settings_btn)
-        
-        self.on_game_change("Minecraft: Java Edition")
 
     def update_user(self, name: str, is_logged_in: bool, account_type: str = "msa"):
         self.user_card.update_user(name, is_logged_in, account_type)
 
     def set_language(self, lang="tr"):
         self.user_card.set_language(lang)
-        if lang == "en":
-            labels = {
-                "home": "Profiles",
-                "packs": "Modpacks",
-                "mods": "Mods",
-                "shaders": "Shaders",
-                "bedrock_home": "Play (Bedrock)",
-                "server": "My Server",
-                "settings": "⚙️ Settings",
-            }
-        else:
-            labels = {
-                "home": "Profiller",
-                "packs": "Modpaketleri",
-                "mods": "Modlar",
-                "shaders": "Shaderlar",
-                "bedrock_home": "Oyna (Bedrock)",
-                "server": "Sunucum",
-                "settings": "⚙️ Ayarlar",
-            }
+        labels = {
+            "home": tx("Profiles", "Profiller", lang),
+            "packs": tx("Modpacks", "Modpaketleri", lang),
+            "mods": tx("Mods", "Modlar", lang),
+            "shaders": tx("Shaders", "Shaderlar", lang),
+            "server": tx("My Server", "Sunucum", lang),
+            "settings": tx("Settings", "Ayarlar", lang),
+        }
+        for k, text in (("play", tx("PLAY", "OYNA", lang)), ("explore", tx("EXPLORE", "KEŞFET", lang)), ("manage", tx("MANAGE", "YÖNET", lang))):
+            self.group_lbls[k].setText(text)
         for k, text in labels.items():
             if k in self.btns:
                 self.btns[k].setText(text)
-
-    def on_game_change(self, game_name):
-        for k, btn in self.btns.items():
-            if k != "settings":
-                btn.hide()
-        self.btns["settings"].show()
-            
-        if game_name == "Minecraft: Java Edition":
-            self.btns["home"].show()
-            self.btns["packs"].show()
-            self.btns["mods"].show()
-            self.btns["shaders"].show()
-            self.btns["server"].show()
-            self.on_nav_click("home", play_sound=False)
-        elif game_name == "Minecraft for Windows":
-            self.btns["bedrock_home"].show()
-            self.on_nav_click("bedrock_home", play_sound=False)
-            
-        self.game_changed.emit(game_name)
 
     def set_active_tab(self, key):
         norm_key = "home" if key == "profiles" else key
@@ -341,24 +292,6 @@ class NavBar(QFrame):
     def set_theme(self, theme_key: str):
         self._active_theme = theme_key
         try:
-            import theme_manager
-            t = theme_manager.get_theme(theme_key)
-            r, g, b = t["rgb"]
-            prim_light = t["primary_light"]
-            self.game_selector.setStyleSheet(f"""
-                QComboBox {{
-                    background-color: #111322;
-                    color: #F8FAFC;
-                    padding: 8px 12px;
-                    border: 1px solid rgba({r}, {g}, {b}, 0.22);
-                    border-radius: 8px;
-                    font-size: 9px;
-                    font-weight: 700;
-                }}
-                QComboBox:hover {{
-                    border-color: {prim_light};
-                }}
-            """)
             for b in self.btns.values():
                 b.style().unpolish(b)
                 b.style().polish(b)
@@ -374,7 +307,7 @@ class PlayButton(QPushButton):
         super().__init__(text, parent)
         self.setObjectName("PlayButton")
         self.setCursor(Qt.PointingHandCursor)
-        self.setFixedSize(180, 44)
+        self.setFixedSize(196, 50)
 
 
 class ActionBar(QFrame):
@@ -383,7 +316,7 @@ class ActionBar(QFrame):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("ActionBar")
-        self.setFixedHeight(68)
+        self.setFixedHeight(74)
         
         layout = QHBoxLayout(self)
         layout.setContentsMargins(20, 6, 20, 6)
@@ -443,12 +376,9 @@ class ActionBar(QFrame):
         self.center_layout.addWidget(self.play_btn)
         
         self.progress = QProgressBar()
-        self.progress.setFixedSize(180, 4)
+        self.progress.setFixedSize(196, 4)
         self.progress.setVisible(False)
         self.center_layout.addWidget(self.progress)
-        layout.addLayout(self.center_layout)
-        
-        layout.addStretch()
         
         # Right: Quick utilities
         right_layout = QHBoxLayout()
@@ -462,8 +392,8 @@ class ActionBar(QFrame):
                 border-bottom: 2.5px solid #08090F;
                 border-radius: 6px;
                 padding: 7px 16px;
-                font-family: 'Monocraft', 'Minecraft Five', 'Segoe UI', sans-serif;
-                font-size: 11px;
+                font-family: 'Segoe UI', sans-serif;
+                font-size: 12px;
                 font-weight: 700;
                 letter-spacing: 0.5px;
             }
@@ -483,6 +413,7 @@ class ActionBar(QFrame):
         self.folder_btn.setCursor(Qt.PointingHandCursor)
         right_layout.addWidget(self.folder_btn)
         layout.addLayout(right_layout)
+        layout.addLayout(self.center_layout)
 
     def set_profile_badges(self, version_str, loader_str, ram_mb):
         disp_v = str(version_str).replace("fabric-loader-", "fabric-") if version_str else "--"
@@ -514,6 +445,7 @@ class ActionBar(QFrame):
             if cur_txt in (en_txt, tr_txt):
                 self.play_btn.setText(tx(en_txt, tr_txt, lang))
                 break
+        self.folder_btn.setText(tx(".MINECRAFT", ".MİNECRAFT", lang))
         if self.pack_name.text() in ("Seçili Profil Yok", "No Profile Selected", "Profil Seçilmedi"):
             self.pack_name.setText(tx("No Profile Selected", "Seçili Profil Yok", lang))
 
@@ -540,8 +472,8 @@ class ActionBar(QFrame):
                     border-bottom: 2.5px solid #08090F;
                     border-radius: 6px;
                     padding: 7px 16px;
-                    font-family: 'Monocraft', 'Minecraft Five', 'Segoe UI', sans-serif;
-                    font-size: 11px;
+                    font-family: 'Segoe UI', sans-serif;
+                    font-size: 12px;
                     font-weight: 700;
                     letter-spacing: 0.5px;
                 }}

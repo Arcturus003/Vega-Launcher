@@ -3,9 +3,36 @@ from PySide6.QtCore import QTimer
 from server_thread import MinecraftServerThread
 from sound_manager import SoundManager
 from server_process_coordinator import ServerProcessCoordinator
+from server_net import UpnpWorkerThread, close_port_upnp, UPNP_TIMEOUT_SEC
 from i18n import tx
 
 class ServerLifecycleMixin:
+    def _detect_tps_support(self) -> bool:
+        """Detect Paper/Purpur/Spigot-family servers that support the `tps` command."""
+        sdir = getattr(self, "server_dir", "") or ""
+        if not sdir or not os.path.isdir(sdir):
+            return False
+        bukkit_markers = (
+            os.path.join(sdir, "spigot.yml"),
+            os.path.join(sdir, "bukkit.yml"),
+            os.path.join(sdir, "paper.yml"),
+            os.path.join(sdir, "purpur.yml"),
+            os.path.join(sdir, "config", "paper-global.yml"),
+            os.path.join(sdir, "config", "paper-world-defaults.yml"),
+        )
+        if any(os.path.exists(p) for p in bukkit_markers):
+            return True
+        has_plugins = os.path.isdir(os.path.join(sdir, "plugins"))
+        has_modloader = any(
+            os.path.exists(p) for p in (
+                os.path.join(sdir, "libraries", "net", "minecraftforge"),
+                os.path.join(sdir, "libraries", "net", "neoforged"),
+                os.path.join(sdir, "fabric-server-launch.jar"),
+                os.path.join(sdir, ".fabric"),
+            )
+        )
+        return has_plugins and not has_modloader
+
     def start_server(self):
         self._user_stopped = False
         if not os.path.exists(self.server_dir):
@@ -44,6 +71,8 @@ class ServerLifecycleMixin:
             self.lbl_server_status.setStyleSheet("font-size: 16px; font-weight: bold; color: #DAA520; margin-top: 10px; margin-bottom: 10px;")
         self.btn_start.setEnabled(False)
         self.btn_stop.setEnabled(True)
+        if hasattr(self, "btn_restart"):
+            self.btn_restart.setEnabled(True)
         self.btn_stop.setText(tx("Stop Server", "Sunucuyu Durdur"))
         self.ram_spinbox.setEnabled(False)
         self.server_selector.setEnabled(False)
@@ -81,6 +110,16 @@ class ServerLifecycleMixin:
         self.server_thread.player_joined.connect(self.on_player_joined)
         self.server_thread.player_left.connect(self.on_player_left)
         
+        self._server_is_online = False
+        self._last_tps_value = None
+        self._overload_events = []
+        self._pending_silent_tps_until = 0.0
+        self._supports_tps_cmd = self._detect_tps_support()
+        if hasattr(self, "_tps_timer") and self._tps_timer.isActive():
+            self._tps_timer.stop()
+        if hasattr(self, "_update_tps_card"):
+            self._update_tps_card()
+
         self._resource_widget.setVisible(True)
         self._resource_timer.start()
         
@@ -90,6 +129,21 @@ class ServerLifecycleMixin:
         except Exception:
             pass
         self.server_thread.start()
+
+    def restart_server(self):
+        if not (self.server_thread and self.server_thread.is_running):
+            self._pending_restart = False
+            return
+        if hasattr(self, "btn_stop") and self.btn_stop.text() in ("Kapatmaya Zorla", "Force Stop"):
+            self._pending_restart = False
+            return
+        self._pending_restart = True
+        self.log(tx("[INFO] Restarting server...", "[BİLGİ] Sunucu yeniden başlatılıyor..."))
+        try:
+            self.stop_server()
+        except Exception:
+            self._pending_restart = False
+            raise
 
     def stop_server(self):
         self._user_stopped = True
@@ -104,9 +158,12 @@ class ServerLifecycleMixin:
             except Exception:
                 pass
             if self.btn_stop.text() in ("Kapatmaya Zorla", "Force Stop"):
+                self._pending_restart = False
                 self.log(tx("[INFO] Force stopping server...", "[BİLGİ] Sunucu zorla kapatılıyor..."))
                 self.force_kill_server()
                 self.btn_stop.setEnabled(False)
+                if hasattr(self, "btn_restart"):
+                    self.btn_restart.setEnabled(False)
                 return
 
             self.log(tx("[INFO] Sending stop signal to server...", "[BİLGİ] Sunucuya kapatma sinyali gönderiliyor..."))
@@ -114,11 +171,15 @@ class ServerLifecycleMixin:
                 self.lbl_server_status.setText(tx("🟡 Status: Stopping...", "🟡 Durum: Kapatılıyor..."))
                 self.lbl_server_status.setStyleSheet("font-size: 16px; font-weight: bold; color: #DAA520; margin-top: 10px; margin-bottom: 10px;")
             self.btn_stop.setEnabled(False)
+            if hasattr(self, "btn_restart"):
+                self.btn_restart.setEnabled(False)
             self.btn_stop.setText(tx("Stopping...", "Kapatılıyor..."))
             self.process_coordinator.stop(timeout_sec=10.0)
             self._start_stop_watchdog(timeout_ms=10000)
             from PySide6.QtCore import QTimer
             QTimer.singleShot(3000, lambda t=self.server_thread: self._arm_force_stop(t))
+        else:
+            self._pending_restart = False
 
     def _arm_force_stop(self, thread=None):
         # Only the thread that was being stopped: after a quick restart a new server must keep its normal Stop button.
@@ -153,7 +214,8 @@ class ServerLifecycleMixin:
     def on_server_stopped(self):
         if hasattr(self, '_stop_watchdog_timer') and self._stop_watchdog_timer.isActive():
             self._stop_watchdog_timer.stop()
-        if not getattr(self, "_user_stopped", False):
+        was_user_stopped = bool(getattr(self, "_user_stopped", False))
+        if not was_user_stopped:
             self.log(
                 tx("\n[WARNING] Server crashed unexpectedly! Please check the logs.\n", "\n[UYARI] Sunucu beklenmedik şekilde çöktü! Lütfen logları kontrol edin.\n")
             )
@@ -169,6 +231,14 @@ class ServerLifecycleMixin:
         
         self._resource_timer.stop()
         self._resource_widget.setVisible(False)
+        if hasattr(self, "_tps_timer") and self._tps_timer.isActive():
+            self._tps_timer.stop()
+        self._server_is_online = False
+        self._last_tps_value = None
+        self._overload_events = []
+        self._pending_silent_tps_until = 0.0
+        if hasattr(self, "_update_tps_card"):
+            self._update_tps_card()
         
         # Reset online players and refresh list to show everyone as offline
         self.online_players = set()
@@ -176,6 +246,8 @@ class ServerLifecycleMixin:
         
         self.btn_start.setEnabled(True)
         self.btn_stop.setEnabled(False)
+        if hasattr(self, "btn_restart"):
+            self.btn_restart.setEnabled(False)
         self.btn_stop.setText(tx("Stop Server", "Sunucuyu Durdur"))
         self.ram_spinbox.setEnabled(True)
         self.server_selector.setEnabled(True)
@@ -184,7 +256,13 @@ class ServerLifecycleMixin:
         self.btn_import_profile.setEnabled(True)
         self.btn_delete_server.setEnabled(True)
 
+        should_restart = bool(getattr(self, "_pending_restart", False))
+        self._pending_restart = False
+        if should_restart and was_user_stopped and self.server_dir and os.path.exists(self.server_dir):
+            self.start_server()
+
     def force_kill_server(self):
+        self._pending_restart = False
         if not hasattr(self, "process_coordinator"):
             self.process_coordinator = ServerProcessCoordinator(parser=getattr(self, "console_parser", None))
         if self.server_thread and self.process_coordinator._thread is not self.server_thread:
@@ -237,5 +315,107 @@ class ServerLifecycleMixin:
             self.progress_cpu.setValue(0)
             self.lbl_ram_usage.setText("RAM: -")
             self.lbl_cpu_usage.setText("CPU: -")
+        except Exception:
+            pass
+
+    def toggle_upnp_port(self):
+        if getattr(self, "_upnp_busy", False):
+            return
+        lang = getattr(self, "lang", "tr")
+        mapping = getattr(self, "_active_upnp_mapping", None)
+
+        if not hasattr(self, "_api_threads"):
+            self._api_threads = []
+        self._api_threads = [t for t in self._api_threads if t.isRunning()]
+
+        self._upnp_busy = True
+        if hasattr(self, "btn_upnp_toggle"):
+            self.btn_upnp_toggle.setEnabled(False)
+        if hasattr(self, "lbl_upnp_status"):
+            self.lbl_upnp_status.setText("")
+            self.lbl_upnp_status.setVisible(False)
+
+        if mapping is None:
+            port_str = self._get_server_instance().read_properties().server_port if self.server_dir else "25565"
+            try:
+                port = int(str(port_str).strip())
+            except ValueError:
+                port = 25565
+            local_ip = self._get_local_ip_cached() if hasattr(self, "_get_local_ip_cached") else ""
+            if hasattr(self, "lbl_external_address"):
+                self.lbl_external_address.setText(tx("Opening port (UPnP)...", "Port açılıyor (UPnP)...", lang))
+            worker = UpnpWorkerThread(
+                action="open",
+                port=port,
+                local_ip=local_ip,
+                timeout=UPNP_TIMEOUT_SEC,
+                lang=lang,
+            )
+        else:
+            if hasattr(self, "lbl_external_address"):
+                self.lbl_external_address.setText(tx("Closing port (UPnP)...", "Port kapatılıyor (UPnP)...", lang))
+            worker = UpnpWorkerThread(
+                action="close",
+                mapping=mapping,
+                timeout=UPNP_TIMEOUT_SEC,
+                lang=lang,
+            )
+
+        self._api_threads.append(worker)
+        worker.upnp_finished.connect(self._on_upnp_finished)
+        worker.start()
+
+    def _on_upnp_finished(self, action, ok, mapping, message):
+        self._upnp_busy = False
+        if hasattr(self, "btn_upnp_toggle"):
+            self.btn_upnp_toggle.setEnabled(True)
+
+        if action == "open":
+            if ok and mapping is not None:
+                self._active_upnp_mapping = mapping
+                self.log(f"[INFO] {message}")
+                if hasattr(self, "lbl_upnp_status"):
+                    self.lbl_upnp_status.setText("")
+                    self.lbl_upnp_status.setVisible(False)
+            else:
+                self._active_upnp_mapping = None
+                if message:
+                    self.log(f"[ERROR] {message}")
+                    if hasattr(self, "lbl_upnp_status"):
+                        self.lbl_upnp_status.setText(message)
+                        self.lbl_upnp_status.setStyleSheet(
+                            "font-family: 'Segoe UI', sans-serif; font-size: 11px; color: #F87171; "
+                            "background: transparent; border: none;"
+                        )
+                        self.lbl_upnp_status.setVisible(True)
+        elif action == "close":
+            if ok:
+                self._active_upnp_mapping = None
+                if message:
+                    self.log(f"[INFO] {message}")
+                if hasattr(self, "lbl_upnp_status"):
+                    self.lbl_upnp_status.setText("")
+                    self.lbl_upnp_status.setVisible(False)
+            else:
+                if message:
+                    self.log(f"[ERROR] {message}")
+                    if hasattr(self, "lbl_upnp_status"):
+                        self.lbl_upnp_status.setText(message)
+                        self.lbl_upnp_status.setStyleSheet(
+                            "font-family: 'Segoe UI', sans-serif; font-size: 11px; color: #F87171; "
+                            "background: transparent; border: none;"
+                        )
+                        self.lbl_upnp_status.setVisible(True)
+
+        if hasattr(self, "_sync_upnp_ui"):
+            self._sync_upnp_ui()
+
+    def cleanup_upnp_mapping(self):
+        mapping = getattr(self, "_active_upnp_mapping", None)
+        if mapping is None:
+            return
+        self._active_upnp_mapping = None
+        try:
+            close_port_upnp(mapping, timeout=1.5, lang=getattr(self, "lang", "tr"))
         except Exception:
             pass
