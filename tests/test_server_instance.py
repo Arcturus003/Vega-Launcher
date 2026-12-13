@@ -126,6 +126,25 @@ class ServerInstanceTests(unittest.TestCase):
         _write(os.path.join(mods, "broken.jar"), b"not a zip", "wb")
         return mods
 
+    def test_mods_needing_a_removed_client_mod_are_removed_too(self):
+        d = os.path.join(self.tmp.name, "mods")
+        fabric = lambda mid, deps: {"fabric.mod.json": json.dumps({"id": mid, "depends": deps}), "a/A.class": mid}
+        _archive(os.path.join(d, "sodium-fabric-0.5.jar"), fabric("sodium", {}))
+        _archive(os.path.join(d, "Cull Less Leaves.jar"), fabric("cull-less-leaves", {"sodium": "<0.6", "minecraft": "*"}))
+        _archive(os.path.join(d, "create.jar"), fabric("create", {"fabric-api": "*", "java": ">=17"}))
+        _archive(os.path.join(d, "menus.jar"), {"META-INF/mods.toml": "[[mods]]\nmodId='menus'\n[[dependencies.menus]]\n"
+                  "modId='sodium'\nmandatory=true\nside='CLIENT'\n", "a/A.class": "m"})
+        bad = find_client_only_mods(d, os.listdir(d))
+        self.assertEqual(bad, {"sodium-fabric-0.5.jar", "Cull Less Leaves.jar"})  # menus only needs it on the client
+
+    def test_server_java_honours_what_the_mods_need(self):
+        from mod_metadata import mods_min_java
+        d = os.path.join(self.tmp.name, "mods")
+        _archive(os.path.join(d, "elevator.jar"), {"fabric.mod.json": json.dumps({"id": "e", "depends": {"java": ">=21"}})})
+        _mod(os.path.join(d, "neo.jar"))
+        self.assertEqual(mods_min_java(d), 21)
+        self.assertEqual(mods_min_java(os.path.join(self.tmp.name, "none")), 0)
+
     def test_packs_and_client_mods_never_reach_the_server(self):
         mods = self._client_mods_dir()
         self.inst.import_from_client_profile(os.path.dirname(mods))

@@ -56,6 +56,27 @@ class ConsoleParserTests(unittest.TestCase):
         chat = "[Server/INFO]: <Griefer> [playit/] https://playit.gg/claim/evil-1"
         self.assertEqual(self.p.feed_line(chat), [])
 
+    def test_fatal_start_failure_detected(self):
+        line = "[13Dec2026 15:06:46.072] [main/ERROR] [net.minecraft.server.Main/FATAL]: Failed to start the minecraft server"
+        self.assertIn("start_failed", _types(self.p.feed_line(line)))
+        self.assertIn("start_failed", _types(self.p.feed_line("[15:06:46] [main/ERROR] [minecraft/Main]: Failed to start the minecraft server")))
+        self.assertNotIn("start_failed", _types(self.p.feed_line("[Server thread/INFO]: <Bob> Failed to start the minecraft server")))
+        self.assertNotIn("start_failed", _types(self.p.feed_line("[Server thread/INFO]: [Bob] Failed to start the minecraft server")))
+
+    def test_failed_start_names_the_mods_to_blame(self):
+        for line in ("[main/ERROR]: Incompatible mods found!",
+                     "- Mod 'Cull Less Leaves' (cull-less-leaves) 1.4.2 requires any version before 0.6 of sodium, which is missing!",
+                     "Suppressed: net.minecraftforge.fml.ModLoadingException: Dawn of the Flood (dotf) encountered an error during the common_setup event phase",
+                     "Suppressed: net.minecraftforge.fml.ModLoadingException: Dawn of the Flood (dotf) encountered an error during the common_setup event phase"):
+            self.p.feed_line(line)
+        self.assertEqual(self.p.failing_mods(), ["Cull Less Leaves", "Dawn of the Flood"])
+
+    def test_fabric_playit_claim_logged_by_timer_thread(self):
+        line = "[14:56:31] [Timer-1/INFO]: https://playit.gg/claim/6d6xhx"
+        self.assertEqual([e.data for e in self.p.feed_line(line)], ["https://playit.gg/claim/6d6xhx"])
+        said = "[14:57:00] [Server thread/INFO]: [Griefer] https://playit.gg/claim/evil-2"
+        self.assertNotIn("claim_url", _types(self.p.feed_line(said)))
+
     def test_playit_ip_deduplicated(self):
         line = "[playit_companion/]: tunnel ready at fox-cat.ply.gg:12345"
         ips = [e.data for e in self.p.feed_line(line) if e.event_type == "playit_ip"]

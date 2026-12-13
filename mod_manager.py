@@ -282,6 +282,12 @@ class ModrinthAPI:
         if sess is None:
             sess = requests.Session()
             sess.headers.update(cls.HEADERS)
+            # Modrinth rate-limits bursts (429); a silently failed lookup let client-only mods onto servers
+            from requests.adapters import HTTPAdapter
+            from urllib3.util.retry import Retry
+            retry = Retry(total=3, backoff_factor=1, status_forcelist=(429, 500, 502, 503, 504),
+                          allowed_methods=None, respect_retry_after_header=True)
+            sess.mount("https://", HTTPAdapter(max_retries=retry))
             cls._session_local.session = sess
         return sess
 

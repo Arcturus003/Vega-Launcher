@@ -808,8 +808,9 @@ class RuntimeProvisioner:
                 except Exception:
                     java_exe = self.find_system_java(min_major=17) or "java"
 
+                from java_provisioner import console_java
                 process = subprocess.Popen(
-                    [java_exe, "-jar", installer_path, "--installServer"],
+                    [console_java(java_exe), "-jar", installer_path, "--installServer"],
                     cwd=server_dir,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
@@ -904,8 +905,14 @@ class RuntimeProvisioner:
                 )
                 with urllib.request.urlopen(req_playit, timeout=15) as playit_resp:
                     playit_json = json.loads(playit_resp.read().decode("utf-8"))
-                    if playit_json:
-                        playit_url = playit_json[0]["files"][0]["url"]
+                    if playit_json and playit_json[0].get("files"):
+                        files = playit_json[0]["files"]
+                        playit_url = next((f for f in files if f.get("primary")), files[0])["url"]
+                if not playit_url:
+                    _log(tx(f"[WARNING] Playit Companion has no {loader_id} build for Minecraft {version}. For an internet address, "
+                            "run the Playit app (https://playit.gg/download) next to the server and add a Minecraft Java tunnel to port 25565.",
+                            f"[UYARI] Playit Companion'ın Minecraft {version} için {loader_id} sürümü yok. İnternet adresi için sunucuyla birlikte "
+                            "Playit uygulamasını (https://playit.gg/download) çalıştırıp 25565 portuna bir Minecraft Java tüneli ekleyin.", lang))
                 dest_folder = "mods"
                 # Playit Companion on Fabric needs Fabric API; without it every new Fabric server crashed on first start
                 for dep in (playit_json[0].get("dependencies") or []) if playit_json else []:

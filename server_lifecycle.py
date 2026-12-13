@@ -34,6 +34,13 @@ class ServerLifecycleMixin:
         )
         return has_plugins and not has_modloader
 
+    def _has_playit(self) -> bool:
+        for sub in ("mods", "plugins"):
+            d = os.path.join(self.server_dir, sub)
+            if os.path.isdir(d) and any("playit" in n.lower() for n in os.listdir(d)):
+                return True
+        return False
+
     def start_server(self):
         self._user_stopped = False
         if not os.path.exists(self.server_dir):
@@ -65,7 +72,15 @@ class ServerLifecycleMixin:
 
         # Zero-restart first launch: ensure eula.txt and server.properties exist before launching
         inst.ensure_boot_ready()
-            
+        if not self._has_playit():
+            self.log(tx(
+                "[WARNING] Playit is not installed on this server (it may have no build for this Minecraft version), so no internet "
+                "address will appear. Friends on your network can still join with your local IP. For an internet address, run the "
+                "Playit app (https://playit.gg/download) and add a Minecraft Java tunnel to port 25565.",
+                "[UYARI] Bu sunucuda Playit kurulu değil (bu Minecraft sürümü için yapısı olmayabilir), bu yüzden internet adresi "
+                "çıkmayacak. Aynı ağdaki arkadaşların yerel IP adresinle yine bağlanabilir. İnternet adresi için Playit uygulamasını "
+                "(https://playit.gg/download) çalıştırıp 25565 portuna bir Minecraft Java tüneli ekle."))
+
         self.log(tx("[INFO] Starting server...", "[BİLGİ] Sunucu başlatılıyor..."))
         if hasattr(self, 'lbl_server_status'):
             self.lbl_server_status.setText(tx("🟡 Status: Starting...", "🟡 Durum: Başlatılıyor..."))
