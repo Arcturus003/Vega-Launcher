@@ -230,8 +230,8 @@ def content_kind(path) -> str:
                 return "mod"
     except (OSError, zipfile.BadZipFile):
         return "unknown"
-    if any(n.endswith(".class") for n in names):
-        return "mod"  # a plain library jar: let the loader decide
+    if any(n.endswith((".class", ".jar")) for n in names):
+        return "mod"  # a plain or jar-in-jar library (e.g. Kotlin for Forge, FMLModType: LIBRARY): let the loader decide
     if any(n.startswith("shaders/") or "/shaders/" in n for n in names):
         return "shaderpack"
     if any(n == "pack.mcmeta" or n.endswith("/pack.mcmeta") for n in names):
