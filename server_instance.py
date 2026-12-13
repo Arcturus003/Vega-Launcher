@@ -44,7 +44,50 @@ CLIENT_MODS_BLACKLIST = (
     "dynamiclights",
     "badoptimizations",
     "crashassistant",
+    "memorysweep",  # declares both sides but keeps loading client classes on a server (log spam every second)
 )
+
+
+def find_client_only_mods(mods_dir: str, names, transport=None) -> set[str]:
+    """Entries of mods_dir that must not run on a server: known client mods by name, archives that are
+    not mods at all (shader/resource packs) or are Fabric client mods, and mods Modrinth marks client_only.
+    Any of these makes a dedicated server fail to start or spam errors. Network failures only skip the
+    Modrinth step, never block the copy."""
+    from mod_manager import content_kind
+    bad, jars = set(), {}
+    for name in names:
+        path = os.path.join(mods_dir, name)
+        if ServerInstance.is_client_only_mod(name):
+            bad.add(name)
+        elif os.path.isfile(path) and name.lower().endswith((".jar", ".zip")):
+            if content_kind(path) != "mod":
+                bad.add(name)
+            elif name.lower().endswith(".jar"):
+                jars[name] = path
+    if not jars:
+        return bad
+    try:
+        import hashlib
+        if transport is None:
+            from mod_manager import ModrinthAPI
+            transport = ModrinthAPI
+        by_hash = {}
+        for name, path in jars.items():
+            h = hashlib.sha512()
+            with open(path, "rb") as f:
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    h.update(chunk)
+            by_hash[h.hexdigest()] = name
+        versions = transport.get_versions_by_hashes(list(by_hash), algorithm="sha512") or {}
+        owner = {v.get("project_id"): by_hash[h] for h, v in versions.items() if h in by_hash and isinstance(v, dict)}
+        for p in transport.get_projects(sorted(k for k in owner if k)) or []:
+            # exact "client_only": "client_only_server_optional" mods (e.g. Xaero's maps) are fine on a server
+            if isinstance(p, dict) and "client_only" in (p.get("environment") or []):
+                bad.add(owner.get(p.get("id")))
+    except Exception:
+        pass
+    bad.discard(None)
+    return bad
 
 
 @dataclass
@@ -161,8 +204,12 @@ class ServerInstance:
         mods_dir = os.path.join(c_dir, "mods")
         target_mods = os.path.join(self.server_dir, "mods")
         if os.path.exists(mods_dir):
-            def _ignore_client_mods(_dir_path, filenames):
-                return [f for f in filenames if self.is_client_only_mod(f)]
+            skip = find_client_only_mods(mods_dir, os.listdir(mods_dir))
+
+            def _ignore_client_mods(dir_path, filenames):
+                if os.path.normcase(os.path.abspath(dir_path)) != os.path.normcase(os.path.abspath(mods_dir)):
+                    return []
+                return [f for f in filenames if f in skip]
 
             shutil.copytree(mods_dir, target_mods, dirs_exist_ok=True, ignore=_ignore_client_mods)
         else:
@@ -186,9 +233,12 @@ class ServerInstance:
         server_mods = set(os.listdir(s_mods))
         added = 0
         removed = 0
+        client_skip = find_client_only_mods(c_mods, client_mods)
+        # same-named files were just checked on the client side; only the server's own extras need a look
+        server_bad = (client_skip & server_mods) | find_client_only_mods(s_mods, server_mods - client_mods)
 
         for f_name in server_mods:
-            if self.is_client_only_mod(f_name):
+            if f_name in server_bad:
                 if "playit" in f_name.lower():
                     continue
                 try:
@@ -202,7 +252,7 @@ class ServerInstance:
                     pass
 
         for f_name in client_mods:
-            if self.is_client_only_mod(f_name):
+            if f_name in client_skip:
                 continue
             c_path = os.path.join(c_mods, f_name)
             s_path = os.path.join(s_mods, f_name)

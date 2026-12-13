@@ -2,8 +2,10 @@ import json
 import os
 import tempfile
 import unittest
+import zipfile
+from unittest import mock
 
-from server_instance import ServerInstance, ServerProperties
+from server_instance import ServerInstance, ServerProperties, find_client_only_mods
 
 
 def _write(path, data, mode="w"):
@@ -12,11 +14,25 @@ def _write(path, data, mode="w"):
         f.write(data)
 
 
+def _archive(path, entries):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with zipfile.ZipFile(path, "w") as z:
+        for name, data in entries.items():
+            z.writestr(name, data)
+
+
+def _mod(path, tag="x"):
+    _archive(path, {"META-INF/neoforge.mods.toml": f"modId='{tag}'", "a/A.class": tag})
+
+
 class ServerInstanceTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.server_dir = os.path.join(self.tmp.name, "srv")
         self.inst = ServerInstance(self.server_dir)
+        offline = mock.patch("mod_manager.ModrinthAPI.get_versions_by_hashes", side_effect=OSError("offline"))
+        offline.start()
+        self.addCleanup(offline.stop)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -69,7 +85,7 @@ class ServerInstanceTests(unittest.TestCase):
     def test_import_from_client_profile_filters_client_mods_and_copies_config(self):
         client = os.path.join(self.tmp.name, "client")
         for name in ("iris-1.7.0.jar", "colorwheel-forge-1.1.1.jar", "create-6.0.6.jar"):
-            _write(os.path.join(client, "mods", name), b"x", "wb")
+            _mod(os.path.join(client, "mods", name))
         _write(os.path.join(client, "config", "create.toml"), "a=1\n")
 
         self.inst.import_from_client_profile(client)
@@ -81,13 +97,13 @@ class ServerInstanceTests(unittest.TestCase):
 
     def test_sync_mods_from_client(self):
         client = os.path.join(self.tmp.name, "client")
-        _write(os.path.join(client, "mods", "create-6.0.6.jar"), b"new-bytes", "wb")
-        _write(os.path.join(client, "mods", "sodium-0.5.jar"), b"x", "wb")
+        _mod(os.path.join(client, "mods", "create-6.0.6.jar"), "new-bytes-longer")
+        _mod(os.path.join(client, "mods", "sodium-0.5.jar"))
         s_mods = os.path.join(self.server_dir, "mods")
-        _write(os.path.join(s_mods, "create-6.0.6.jar"), b"old", "wb")  # size differs -> recopied
-        _write(os.path.join(s_mods, "oculus-1.7.jar"), b"x", "wb")       # client-only -> removed
-        _write(os.path.join(s_mods, "playit-oculus-bridge.jar"), b"x", "wb")  # playit is kept
-        _write(os.path.join(s_mods, "server-only.jar"), b"x", "wb")      # not in client -> kept
+        _mod(os.path.join(s_mods, "create-6.0.6.jar"), "old")  # size differs -> recopied
+        _mod(os.path.join(s_mods, "oculus-1.7.jar"))           # client-only -> removed
+        _mod(os.path.join(s_mods, "playit-oculus-bridge.jar"))  # playit is kept
+        _mod(os.path.join(s_mods, "server-only.jar"))          # not in client -> kept
 
         diff = self.inst.sync_mods_from_client(client)
 
@@ -96,8 +112,51 @@ class ServerInstanceTests(unittest.TestCase):
             sorted(os.listdir(s_mods)),
             ["create-6.0.6.jar", "playit-oculus-bridge.jar", "server-only.jar"],
         )
-        with open(os.path.join(s_mods, "create-6.0.6.jar"), "rb") as f:
-            self.assertEqual(f.read(), b"new-bytes")
+        with zipfile.ZipFile(os.path.join(s_mods, "create-6.0.6.jar")) as z:
+            self.assertEqual(z.read("a/A.class"), b"new-bytes-longer")
+
+    # --- what really is a client mod ------------------------------------------
+    def _client_mods_dir(self):
+        mods = os.path.join(self.tmp.name, "client", "mods")
+        _mod(os.path.join(mods, "create.jar"))
+        _archive(os.path.join(mods, "385587-8884656.jar"), {"shaders/final.fsh": "x"})        # CurseForge shader pack
+        _archive(os.path.join(mods, "537890-6724067.jar"), {"pack.mcmeta": "{}", "assets/a": "x"})  # resource pack
+        _archive(os.path.join(mods, "zoom.jar"), {"fabric.mod.json": json.dumps({"environment": "client"})})
+        _archive(os.path.join(mods, "both.jar"), {"fabric.mod.json": json.dumps({"environment": "*"})})
+        _write(os.path.join(mods, "broken.jar"), b"not a zip", "wb")
+        return mods
+
+    def test_packs_and_client_mods_never_reach_the_server(self):
+        mods = self._client_mods_dir()
+        self.inst.import_from_client_profile(os.path.dirname(mods))
+        self.assertEqual(sorted(os.listdir(os.path.join(self.server_dir, "mods"))), ["both.jar", "create.jar"])
+
+    def test_modrinth_client_only_is_skipped_but_server_optional_kept(self):
+        mods = self._client_mods_dir()
+        _mod(os.path.join(mods, "mousetweaks.jar"), "mt")
+        _mod(os.path.join(mods, "minimap2.jar"), "m2")
+
+        class _Modrinth:
+            @staticmethod
+            def get_versions_by_hashes(hashes, algorithm="sha512"):
+                import hashlib
+                out = {}
+                for name, pid in (("mousetweaks.jar", "MT"), ("minimap2.jar", "M2")):
+                    with open(os.path.join(mods, name), "rb") as f:
+                        out[hashlib.sha512(f.read()).hexdigest()] = {"project_id": pid}
+                return out
+
+            @staticmethod
+            def get_projects(ids):
+                return [{"id": "MT", "environment": ["client_only"]},
+                        {"id": "M2", "environment": ["client_only_server_optional"]}]
+
+        bad = find_client_only_mods(mods, os.listdir(mods), transport=_Modrinth)
+        self.assertEqual(bad, {"385587-8884656.jar", "537890-6724067.jar", "zoom.jar", "broken.jar",
+                               "mousetweaks.jar"})
+
+    def test_memorysweep_is_client_only(self):
+        self.assertTrue(ServerInstance.is_client_only_mod("memorysweep-universal-3.0.0.jar"))
 
     def test_sync_without_client_mods_dir_is_noop(self):
         diff = self.inst.sync_mods_from_client(os.path.join(self.tmp.name, "missing"))

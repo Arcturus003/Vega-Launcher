@@ -205,6 +205,11 @@ class LaunchFlowMixin:
                 self._download_temurin_and_continue(pid, pdata, req_major)
                 return
 
+            from mod_manager import relocate_misplaced_packs
+            moved = relocate_misplaced_packs(pdata["path"])  # repairs profiles installed before the fix
+            if moved:
+                self.statusBar().showMessage(tx(f"Moved {len(moved)} shader/resource pack(s) out of the mods folder.",
+                                                f"{len(moved)} shader/kaynak paketi mods klasöründen kendi klasörüne taşındı."), 5000)
             def_ram = int((getattr(self, "settings", {}) or {}).get("default_ram", 4096) or 4096)
             ram_mb = int(pdata.get("ram", def_ram) or def_ram)
             options = self.launch_pipeline.build_launch_options(
