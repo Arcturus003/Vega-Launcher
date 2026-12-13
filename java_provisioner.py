@@ -27,6 +27,17 @@ def is_java_executable_name(path) -> bool:
     return os.path.basename(str(path)).lower() in ("java", "javaw", "java.exe", "javaw.exe")
 
 
+def console_java(path):
+    """java.exe next to a javaw.exe: processes whose output we read (servers, installers) need the console binary,
+    because javaw reports start-up errors in a modal dialog instead of on stdout."""
+    head, name = os.path.split(str(path))
+    if name.lower() in ("javaw.exe", "javaw"):
+        java = os.path.join(head, name[:4] + name[5:])
+        if os.path.isfile(java):
+            return java
+    return path
+
+
 def swap_in_dir(new_dir: str, final_dir: str) -> None:
     """Replace final_dir with new_dir. The old folder is moved aside first: deleting it in place
     while a running game holds its files left a half-deleted JDK, and renaming a folder in use fails cleanly."""
@@ -253,6 +264,7 @@ class JavaProvisioner:
         mc_dir: Optional[str] = None,
         custom_java: Optional[str] = None,
         custom_java_path: Optional[str] = None,
+        min_major: int = 0,
     ) -> tuple[int, Optional[str]]:
         """
         Resolves the best compatible Java executable for a given Minecraft version.
@@ -263,7 +275,7 @@ class JavaProvisioner:
         3. Official Mojang runtime in <mc_dir>/runtime/<component>/
         4. Compatible system Java matching required generation
         """
-        req_major = self.get_required_java_version(mc_version)
+        req_major = max(self.get_required_java_version(mc_version), min_major)
 
         effective_custom = custom_java or custom_java_path
         effective_mc_dir = mc_dir

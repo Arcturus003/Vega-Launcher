@@ -8,7 +8,7 @@ from typing import List, Optional
 
 @dataclass(frozen=True)
 class ConsoleEvent:
-    event_type: str  # "online", "stopping", "world_saved", "player_joined", "player_left", "tunnel_detected", "claim_url", "playit_ip"
+    event_type: str  # "online", "stopping", "world_saved", "player_joined", "player_left", "tunnel_detected", "claim_url", "playit_ip", "start_failed"
     data: Optional[str] = None
     raw: str = ""
 
@@ -28,6 +28,9 @@ class ServerConsoleParser:
     RE_CHAT = re.compile(r'<\w+>|\*\s+\w+')
     # NeoForge/Forge loggers print the mod id with an underscore: [playit_companion/]
     RE_PLAYIT_TAG = re.compile(r'\[playit(?:[-_]companion|\.gg)?(?::|\/|\])', re.IGNORECASE)
+    # Fabric logs the agent under a thread name ("[Timer-1/INFO]: https://playit.gg/claim/x"); the message starts with
+    # the link, which player text (<Name> ... / [Name] ...) cannot do
+    RE_PLAYIT_AGENT_MSG = re.compile(r'\]:\s+(?:Visit \[)?https://playit\.gg/claim/')
 
     def __init__(self, max_history: int = 2000):
         self.max_history = max_history
@@ -38,6 +41,19 @@ class ServerConsoleParser:
     @property
     def history(self) -> list[str]:
         return list(self._history)
+
+    # "Dawn of the Flood (dotf) encountered an error" (Forge/NeoForge), "Mod 'Cull Less Leaves' (cull-less-leaves) ... requires" (Fabric)
+    RE_FAILED_MOD = re.compile(r"(?:\b([A-Z][^\[\]:']{1,60}?) \(([a-z0-9_\-]+)\) encountered an error|Mod '([^']{1,60})' \(([a-z0-9_\-]+)\)[^\n]* requires)")
+
+    def failing_mods(self) -> list[str]:
+        """Display names of mods the log blames for a failed start, oldest first, without duplicates."""
+        found = []
+        for line in self._history:
+            for m in self.RE_FAILED_MOD.finditer(line):
+                name = (m.group(1) or m.group(3)).strip()
+                if name not in found:
+                    found.append(name)
+        return found
 
     def clear_history(self) -> None:
         self._history.clear()
@@ -93,6 +109,10 @@ class ServerConsoleParser:
         if "Done (" in clean or 'For help, type "help"' in clean:
             events.append(ConsoleEvent(event_type="online", raw=clean))
 
+        # Vanilla's fatal start message; modded servers often hang after it instead of exiting
+        if re.search(r"\]:\s+(?:Failed to start the minecraft server|Incompatible mods found!)", clean):
+            events.append(ConsoleEvent(event_type="start_failed", raw=clean))
+
         # 2. Server Shutdown detection
         if "Stopping the server" in clean or "Stopping server" in clean:
             events.append(ConsoleEvent(event_type="stopping", raw=clean))
@@ -117,7 +137,7 @@ class ServerConsoleParser:
 
         # 6. Playit.gg companion link & IP detection
         is_chat = bool(self.RE_CHAT.search(clean))
-        has_playit_tag = bool(self.RE_PLAYIT_TAG.search(clean))
+        has_playit_tag = bool(self.RE_PLAYIT_TAG.search(clean) or self.RE_PLAYIT_AGENT_MSG.search(clean))
 
         if not is_chat and has_playit_tag:
             if "https://playit.gg/" in clean and ("/claim/" in clean or "/mc/" in clean):

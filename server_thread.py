@@ -61,10 +61,12 @@ class MinecraftServerThread(QThread):
         try:
             from java_provisioner import DEFAULT_JAVA_PROVISIONER
             from runtime_provisioner import RuntimeProvisioner
+            from mod_metadata import mods_min_java
             spec = RuntimeProvisioner.detect_server_runtime(self.server_dir)
             _req, resolved = DEFAULT_JAVA_PROVISIONER.resolve_java_runtime(
                 mc_version=spec.mc_version,
                 custom_java=self.java_path if (self.java_path and os.path.exists(self.java_path)) else None,
+                min_major=mods_min_java(os.path.join(self.server_dir, "mods")),
             )
             if resolved:
                 return resolved
@@ -92,7 +94,8 @@ class MinecraftServerThread(QThread):
                 self.log_ready.emit(
                     tx(f"[ERROR] Profile sync read error: {e}", f"[HATA] Profil senkronizasyon okuma hatası: {e}", self.lang)
                 )
-        java_exe = self._resolve_java_executable()
+        from java_provisioner import console_java
+        java_exe = console_java(self._resolve_java_executable())
 
         run_bat = os.path.join(self.server_dir, "run.bat")
         if os.path.exists(run_bat) and os.name == 'nt':
@@ -148,6 +151,24 @@ class MinecraftServerThread(QThread):
                             self.player_joined.emit(ev.data)
                         elif ev.event_type == "player_left" and ev.data:
                             self.player_left.emit(ev.data)
+                        elif ev.event_type == "start_failed":
+                            blamed = ", ".join(self._parser.failing_mods())
+                            if blamed:
+                                self.log_ready.emit(tx(
+                                    f"[ERROR] The server could not start because of: {blamed}. Remove or update these mods in the "
+                                    "Mods / Plugins tab (a mod that only works on the client can stay in your game profile), then start again.",
+                                    f"[HATA] Sunucu şu mod(lar) yüzünden başlatılamadı: {blamed}. Bu modları Modlar / Eklentiler sekmesinden "
+                                    "kaldırın veya güncelleyin (yalnızca istemcide çalışan bir mod oyun profilinizde kalabilir), sonra tekrar başlatın.",
+                                    self.lang))
+                            else:
+                                self.log_ready.emit(tx(
+                                    "[ERROR] The server could not start; the reason is in the lines above (usually a mod). Closing it.",
+                                    "[HATA] Sunucu başlatılamadı; sebebi yukarıdaki satırlarda (genelde bir mod). Kapatılıyor.", self.lang))
+                            import threading
+                            proc = self.process
+                            killer = threading.Timer(10, lambda: proc.poll() is None and self.kill_process_tree())
+                            killer.daemon = True  # never holds the app open on exit
+                            killer.start()
                         elif ev.event_type == "claim_url" and ev.data:
                             claim_url = ev.data
                             if claim_url not in self.opened_claim_links:

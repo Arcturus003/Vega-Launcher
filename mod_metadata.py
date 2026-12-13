@@ -53,6 +53,46 @@ def read_jar_metadata(path: str) -> tuple[str, str] | None:
     return None
 
 
+_PLATFORM_IDS = {"minecraft", "java", "fabricloader", "fabric-loader", "quilt_loader", "forge", "neoforge"}
+
+
+def read_mod_requirements(path: str) -> tuple[set, set, int]:
+    """(mod ids the jar provides, mod ids it requires, minimum Java major it requires or 0) from fabric.mod.json
+    or a (neo)forge mods.toml; empty for anything unreadable."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            names = set(z.namelist())
+            if "fabric.mod.json" in names:
+                data = json.loads(z.read("fabric.mod.json").decode("utf-8", "replace"), strict=False)
+                ids = {str(data.get("id") or "")} | {str(x) for x in data.get("provides") or []}
+                deps = data.get("depends") or {}
+                java = re.search(r"(\d+)", str(deps.get("java") or ""))
+                return ids - {""}, set(deps) - _PLATFORM_IDS, int(java.group(1)) if java else 0
+            for toml_name in ("META-INF/neoforge.mods.toml", "META-INF/mods.toml"):
+                if toml_name in names:
+                    data = tomllib.loads(z.read(toml_name).decode("utf-8", "replace"))
+                    ids = {str(m.get("modId") or "") for m in data.get("mods") or []} - {""}
+                    req = set()
+                    for dep_list in (data.get("dependencies") or {}).values():
+                        for d in dep_list if isinstance(dep_list, list) else []:
+                            required = d.get("mandatory") is True or str(d.get("type", "")).lower() == "required"
+                            if required and str(d.get("side", "BOTH")).upper() != "CLIENT":  # client-side needs don't bind a server
+                                req.add(str(d.get("modId") or ""))
+                    return ids, req - _PLATFORM_IDS - ids - {""}, 0
+    except _ERRORS:
+        pass
+    return set(), set(), 0
+
+
+def mods_min_java(mods_dir: str) -> int:
+    """Highest Java major any mod in mods_dir asks for (Fabric "depends": {"java": ">=21"}); 0 if none."""
+    try:
+        jars = [os.path.join(mods_dir, n) for n in os.listdir(mods_dir) if n.lower().endswith(".jar")]
+    except OSError:
+        return 0
+    return max((read_mod_requirements(p)[2] for p in jars), default=0)
+
+
 def _real_filename(filename: str) -> str:
     return filename[: -len(".disabled")] if filename.lower().endswith(".disabled") else filename
 

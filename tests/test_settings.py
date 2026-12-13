@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QApplication, QProgressDialog, QPushButton  # noqa
 import java_provisioner  # noqa: E402
 import settings_page  # noqa: E402
 import theme_manager  # noqa: E402
-from java_provisioner import JavaProvisioner, is_java_executable_name, swap_in_dir  # noqa: E402
+from java_provisioner import JavaProvisioner, console_java, is_java_executable_name, swap_in_dir  # noqa: E402
 from launch_pipeline import GameLaunchPipeline  # noqa: E402
 from settings_page import compute_ram_safe_range, get_total_ram_gb  # noqa: E402
 
@@ -40,6 +40,16 @@ class JavaPathTests(unittest.TestCase):
         opts = GameLaunchPipeline(mc_dir=self.tmp.name).build_launch_options(
             {"name": "x", "uuid": "0", "token": "0"}, self.tmp.name, java_path=self.tmp.name)
         self.assertNotIn("executablePath", opts)
+
+
+    def test_servers_run_the_console_java(self):
+        javaw = os.path.join(self.tmp.name, "javaw.exe")
+        open(javaw, "w").close()
+        self.assertEqual(console_java(javaw), javaw)  # no java.exe beside it: keep what we have
+        java = os.path.join(self.tmp.name, "java.exe")
+        open(java, "w").close()
+        self.assertEqual(console_java(javaw), java)
+        self.assertEqual(console_java("java"), "java")
 
 
 class SwapDirTests(unittest.TestCase):

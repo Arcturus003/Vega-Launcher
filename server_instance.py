@@ -87,7 +87,22 @@ def find_client_only_mods(mods_dir: str, names, transport=None) -> set[str]:
     except Exception:
         pass
     bad.discard(None)
-    return bad
+    return bad | _dependents_of(mods_dir, names, bad)
+
+
+def _dependents_of(mods_dir: str, names, removed: set) -> set[str]:
+    """Kept mods that require a removed one (Cull Less Leaves needs Sodium): the server refuses to start with them."""
+    from mod_metadata import read_mod_requirements
+    info = {n: read_mod_requirements(os.path.join(mods_dir, n)) for n in names if n.lower().endswith(".jar")}
+    removed, extra = set(removed), set()
+    while True:
+        gone = set().union(*(info[n][0] for n in removed if n in info))
+        kept_ids = set().union(*(i[0] for n, i in info.items() if n not in removed))
+        new = {n for n, i in info.items() if n not in removed and (i[1] & gone) - kept_ids}
+        if not new:
+            return extra
+        removed |= new
+        extra |= new
 
 
 @dataclass
