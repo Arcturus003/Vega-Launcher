@@ -276,6 +276,33 @@ class ServerWidgetTests(unittest.TestCase):
         self.assertFalse(self.w._tps_timer.isActive())
         self.assertEqual(self.w.lbl_card_tps.text(), "—")
 
+    def test_user_command_during_silent_tps_poll_is_shown_and_ansi_is_stripped(self):
+        # Live Purpur 1.21.4: the reply to a mistyped command landed in the 5 s silent TPS window, was hidden,
+        # and switched the TPS card off; Purpur's colored output also showed raw "[38;5;9m" codes.
+        open(os.path.join(self.servers, "Alpha", "paper.yml"), "w", encoding="utf-8").close()
+        self.w.refresh_server_list(preferred_name="Alpha")
+
+        class _Running:
+            is_running = True
+            sent = []
+            def isRunning(self): return True
+            def send_command(self, cmd): self.sent.append(cmd)
+
+        self.w.server_thread = _Running()
+        self.w._supports_tps_cmd = True
+        self.w.log('[Server/INFO]: Done (2.1s)! For help, type "help"')  # starts the silent tps poll
+        self.assertGreater(self.w._pending_silent_tps_until, 0)
+        self.w.cmd_input.setText("notacommand")
+        self.w.send_command()
+        self.w.log("[13:12:49 INFO]: \x1b[38;5;9mUnknown or incomplete command, see below for error\x1b[0m")
+        self.assertIn("Unknown or incomplete command", self._console())
+        self.assertNotIn("\x1b", self._console())
+        self.assertNotIn("[38;5;9m", self._console())
+        self.assertTrue(self.w._supports_tps_cmd)
+        self.w._user_stopped = True
+        self.w.server_thread = None
+        self.w.on_server_stopped()
+
     def test_tps_overload_fallback_without_tps_command(self):
         self.w.refresh_server_list(preferred_name="Alpha")
         self.assertFalse(self.w._detect_tps_support())
@@ -412,6 +439,35 @@ class ServerWidgetTests(unittest.TestCase):
 
         self.w.set_language("en")
         self.assertEqual(self.w.btn_restart.text(), "Restart")
+
+    def test_stop_watchdog_waits_for_save_and_keeps_requested_restart(self):
+        # Live NeoForge 1.21.1: the JVM hangs after "All dimensions are saved", the 10 s watchdog
+        # kills it, and that kill used to cancel the restart the user asked for.
+        self.w.refresh_server_list(preferred_name="Alpha")
+        fake = mock.Mock(is_running=True)
+        fake.isRunning.return_value = True
+        self.w.server_thread = fake
+        self.w.btn_stop.setEnabled(True)
+        with mock.patch.object(self.w, "force_kill_server",
+                               side_effect=lambda keep_restart=False: keep_restart or setattr(self.w, "_pending_restart", False)) as kill, \
+             mock.patch.object(self.w, "start_server") as start:
+            self.w.restart_server()
+            self.w._stop_watchdog_timer.stop()
+
+            # world not saved yet: the watchdog waits instead of killing mid-save
+            self.w._on_stop_watchdog_timeout()
+            kill.assert_not_called()
+            self.assertTrue(self.w._stop_watchdog_timer.isActive())
+            self.w._stop_watchdog_timer.stop()
+
+            self.w.log("[12:00:00] [Server thread/INFO]: ThreadedAnvilChunkStorage: All dimensions are saved")
+            self.w._on_stop_watchdog_timeout()
+            kill.assert_called_once()
+            self.assertTrue(self.w._pending_restart)
+
+            self.w.server_thread = None
+            self.w.on_server_stopped()
+            start.assert_called_once()
 
     def test_delete_backup_validates_confirms_deletes_and_respects_restore_lock(self):
         from PySide6.QtWidgets import QListWidgetItem, QMessageBox
@@ -572,3 +628,42 @@ class ServerThreadTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ServerModDependencyTests(unittest.TestCase):
+    """Live Fabric server: a mod installed without Fabric API made the server crash on start."""
+
+    def test_required_dependencies_are_installed_once_and_recursively(self):
+        import mod_manager
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        os.makedirs(os.path.join(tmp.name, "mods"))
+        with open(os.path.join(tmp.name, "mods", "fabric-language-kotlin-1.13.jar"), "wb") as f:
+            f.write(b"kotlin")
+
+        deps = {"ledger": [{"project_id": "fabric-api", "dependency_type": "required"},
+                           {"project_id": "kotlin", "dependency_type": "required"},
+                           {"project_id": "optional-thing", "dependency_type": "optional"}],
+                "fabric-api": [], "kotlin": []}
+
+        class Transport:
+            def get_latest_version_file(self, pid, game_version=None, loader=None):
+                return {"url": "u", "filename": f"{pid}.jar", "dependencies": deps.get(pid, [])}
+            def get_versions_by_hashes(self, hashes, algorithm="sha1"):
+                return {hashes[0]: {"project_id": "kotlin"}}  # the kotlin jar on disk is already that project
+
+        installed = []
+        class Catalog:
+            transport = Transport()
+            def install_artifact(self, root, policy, project_id=None, overwrite=False, lang="tr", **_):
+                installed.append(project_id)
+                return mod_manager.InstallResult(True, "ok", filename=f"{project_id}.jar")
+
+        th = mod_manager.ModrinthDownloadThread("ledger", tmp.name, "mod", game_version="1.21.1",
+                                                loader="fabric", catalog=Catalog(), lang="en")
+        got = []
+        th.download_finished.connect(lambda ok, msg: got.append((ok, msg)))
+        th.run()
+        self.assertEqual(installed, ["ledger", "fabric-api"])  # kotlin already present, optional skipped
+        self.assertTrue(got[0][0])
+        self.assertIn("fabric-api.jar", got[0][1])

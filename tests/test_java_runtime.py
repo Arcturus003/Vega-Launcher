@@ -244,3 +244,60 @@ class RuntimeProvisionerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ServerRuntimeDetectionTests(unittest.TestCase):
+    """Forge/NeoForge installers leave run.bat + libraries/, no versioned server jar; the game version
+    must come from libraries/ or the server is started with the 1.20.1 fallback's Java 17 and crashes
+    with 'Unsupported major.minor version 65.0'."""
+
+    def _server(self, *lib_dirs):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        for parts in lib_dirs:
+            os.makedirs(os.path.join(tmp.name, "libraries", *parts))
+        open(os.path.join(tmp.name, "run.bat"), "w").close()
+        return tmp.name
+
+    def test_neoforge_server_reads_version_from_minecraft_server_library(self):
+        d = self._server(("net", "neoforged", "neoforge", "21.1.268"),
+                         ("net", "neoforged", "neoform", "1.21.1-20240808.144430"),
+                         ("net", "minecraft", "server", "1.21.1"),
+                         ("net", "minecraft", "server", "1.21.1-20240808.144430"))
+        spec = RuntimeProvisioner.detect_server_runtime(d)
+        self.assertEqual((spec.mc_version, spec.loader), ("1.21.1", "neoforge"))
+        self.assertEqual(JavaProvisioner().get_required_java_version(spec.mc_version), 21)
+        import join_pack
+        self.assertEqual(join_pack.detect_pack_runtime(d), ("1.21.1", "neoforge", "21.1.268"))
+
+    def test_forge_server_reads_version_from_forge_folder(self):
+        d = self._server(("net", "minecraftforge", "forge", "1.20.4-49.0.30"))
+        spec = RuntimeProvisioner.detect_server_runtime(d)
+        self.assertEqual((spec.mc_version, spec.loader), ("1.20.4", "forge"))
+
+    def test_jar_based_servers_read_version_inside_server_jar(self):
+        # Purpur/Paper (paperclip) and the Fabric launcher are just "server.jar"; the 1.20.1 fallback gave 1.21.x Java 17
+        for entry, data, want in (
+                ("META-INF/versions.list", "abc123\t1.21.4\t1.21.4/purpur-1.21.4.jar\n", "1.21.4"),
+                ("install.properties", "fabric-loader-version=0.16.9\ngame-version=1.21.1\n", "1.21.1"),
+                ("version.json", '{"id": "1.20.6", "name": "1.20.6"}', "1.20.6")):
+            d = self._server()
+            with zipfile.ZipFile(os.path.join(d, "server.jar"), "w") as z:
+                z.writestr(entry, data)
+            os.remove(os.path.join(d, "run.bat"))
+            self.assertEqual(RuntimeProvisioner.detect_server_runtime(d).mc_version, want, entry)
+
+    def test_switched_from_forge_to_purpur_uses_server_jar_not_old_libraries(self):
+        # Live: Forge 1.20.1 -> Purpur 1.21.4 kept libraries/net/minecraft/server/1.20.1 and got Java 17
+        d = self._server(("net", "minecraft", "server", "1.20.1"), ("net", "minecraftforge", "forge", "1.20.1-47.4.0"))
+        os.replace(os.path.join(d, "run.bat"), os.path.join(d, "run.bat.old"))
+        with zipfile.ZipFile(os.path.join(d, "server.jar"), "w") as z:
+            z.writestr("META-INF/versions.list", "abc\t1.21.4\t1.21.4/purpur-1.21.4.jar\n")
+        spec = RuntimeProvisioner.detect_server_runtime(d)
+        self.assertEqual((spec.mc_version, spec.loader), ("1.21.4", "purpur"))  # loader drives the Modrinth filter
+
+    def test_minecraft_server_library_folder_names_are_compared_as_versions(self):
+        d = self._server(("net", "minecraft", "server", "1.21.9"), ("net", "minecraft", "server", "1.21.10"))
+        self.assertEqual(RuntimeProvisioner.detect_server_runtime(d).mc_version, "1.21.10")  # not the string max
+        d = self._server(("net", "minecraft", "server", "1.20.4-20231207.154220"))
+        self.assertEqual(RuntimeProvisioner.detect_server_runtime(d).mc_version, "1.20.4")

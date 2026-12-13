@@ -127,7 +127,8 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
         self._last_tps_value = None
         self._overload_events = []
         self._pending_silent_tps_until = 0.0
-        self.lang = "tr"
+        import i18n
+        self.lang = i18n.current()  # threads started before set_language() must still speak the UI language
         self.console_parser = ServerConsoleParser()
         self.process_coordinator = ServerProcessCoordinator(parser=self.console_parser)
         self.servers_dir = os.path.join(get_base_dir(), "servers")
@@ -667,8 +668,8 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
                     tx("Cannot delete server while it is running.", "Sunucu çalışırken silinemez.")
                 )
                 return
-            real_target = os.path.realpath(self.server_dir)
-            real_base = os.path.realpath(self.servers_dir) + os.sep
+            real_target = os.path.normcase(os.path.realpath(self.server_dir))
+            real_base = os.path.normcase(os.path.realpath(self.servers_dir)) + os.sep
             if not real_target.startswith(real_base):
                 QMessageBox.warning(
                     self,
