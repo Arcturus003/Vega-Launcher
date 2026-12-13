@@ -997,10 +997,12 @@ class ServerContentMixin:
         self.update_dashboard_cards()
 
     def open_server_folder(self):
-        if self.server_dir and os.path.exists(self.server_dir):
-            from ui_components import safe_open_path
-            if not safe_open_path(self.server_dir):
-                return
-            self.log(
-                tx("[INFO] Server folder opened. You can drag mods into 'mods' and plugins into 'plugins'.", "[BİLGİ] Sunucu klasörü açıldı. Modlarınızı 'mods', eklentilerinizi 'plugins' klasörüne sürükleyebilirsiniz.")
-            )
+        if not self.server_dir or not os.path.exists(self.server_dir):
+            self.log(tx("[ERROR] Please select or create a server first.", "[HATA] Lütfen önce bir sunucu seçin veya oluşturun."))
+            return
+        from ui_components import safe_open_path
+        if not safe_open_path(self.server_dir):
+            return
+        self.log(
+            tx("[INFO] Server folder opened. You can drag mods into 'mods' and plugins into 'plugins'.", "[BİLGİ] Sunucu klasörü açıldı. Modlarınızı 'mods', eklentilerinizi 'plugins' klasörüne sürükleyebilirsiniz.")
+        )

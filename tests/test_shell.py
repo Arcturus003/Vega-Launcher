@@ -63,6 +63,9 @@ class WindowTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
         cls.tmp = tempfile.TemporaryDirectory()
+        # .minecraft and servers/ come from APPDATA, not data_dir: keep them off the real profile
+        cls.env = mock.patch.dict(os.environ, {"APPDATA": cls.tmp.name, "USERPROFILE": cls.tmp.name})
+        cls.env.start()
         import main
         cls.main = main
         with mock.patch.object(main.QTimer, "singleShot"):  # no background update/prewarm timers
@@ -73,6 +76,7 @@ class WindowTests(unittest.TestCase):
         cls.w._is_closing = True
         cls.w.deleteLater()
         QApplication.processEvents()
+        cls.env.stop()
         cls.tmp.cleanup()
 
     def _config(self):

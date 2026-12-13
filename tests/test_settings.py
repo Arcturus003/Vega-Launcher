@@ -95,6 +95,9 @@ class SettingsWindowTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
         cls.tmp = tempfile.TemporaryDirectory()
+        # .minecraft and servers/ come from APPDATA, not data_dir: keep them off the real profile
+        cls.env = mock.patch.dict(os.environ, {"APPDATA": cls.tmp.name, "USERPROFILE": cls.tmp.name})
+        cls.env.start()
         import main
         with mock.patch.object(main.QTimer, "singleShot"):
             cls.w = main.VegaLauncher(data_dir=cls.tmp.name)
@@ -104,6 +107,7 @@ class SettingsWindowTests(unittest.TestCase):
         cls.w._is_closing = True
         cls.w.deleteLater()
         QApplication.processEvents()
+        cls.env.stop()
         cls.tmp.cleanup()
 
     def test_apply_ram_keeps_selected_profile(self):

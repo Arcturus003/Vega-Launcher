@@ -34,6 +34,13 @@ class ServerWidgetTests(unittest.TestCase):
         from server_widget import ServerWidget
         self.w = ServerWidget()
 
+    def test_open_folder_without_server_explains_instead_of_doing_nothing(self):
+        self.w.server_dir = None
+        with mock.patch("ui_components.safe_open_path") as opener, mock.patch.object(self.w, "log") as log:
+            self.w.open_server_folder()
+        opener.assert_not_called()
+        self.assertIn("önce bir sunucu", log.call_args[0][0])
+
     def tearDown(self):
         self.w.cleanup()
         self.w.deleteLater()

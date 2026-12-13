@@ -9,3 +9,10 @@
 *.zip binary
 *.jar binary
 *.exe binary
+*.wav binary
+*.ogg binary
+*.mp3 binary
+*.ttf binary
+*.otf binary
+*.gif binary
+*.webp binary
