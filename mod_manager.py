@@ -377,13 +377,9 @@ class ModrinthAPI:
             if not files:
                 return None
 
-            for f in files:
-                if f.get("primary"):
-                    res = dict(f)
-                    res["version_id"] = latest_version.get("id")
-                    return res
-            res = dict(files[0])
+            res = dict(next((f for f in files if f.get("primary")), files[0]))
             res["version_id"] = latest_version.get("id")
+            res["dependencies"] = latest_version.get("dependencies") or []
             return res
         except Exception as e:
             print(f"Modrinth Version API Hatası: {e}")
@@ -1247,7 +1243,16 @@ class ModrinthDownloadThread(QThread):
                     overwrite=True,
                     lang=self.lang,
                 )
-                self.download_finished.emit(res.ok, res.message)
+                message = res.message
+                if res.ok:
+                    added, missing = self._install_required_dependencies(policy)
+                    if added:
+                        message += tx(f" Also installed required: {', '.join(added)}.",
+                                      f" Gerekli bağımlılıklar da kuruldu: {', '.join(added)}.", self.lang)
+                    if missing:
+                        message += tx(f" Could not install required: {', '.join(missing)} — the server may not start.",
+                                      f" Gerekli bağımlılık kurulamadı: {', '.join(missing)} — sunucu açılmayabilir.", self.lang)
+                self.download_finished.emit(res.ok, message)
             else:
                 # Plugin download for Paper/Purpur/Spigot servers
                 # Without a loader filter Modrinth returns proxy builds (e.g. LuckPerms-Velocity) that Paper/Purpur can't load.
@@ -1277,6 +1282,50 @@ class ModrinthDownloadThread(QThread):
                 self.download_finished.emit(res.ok, res.message)
         except Exception as e:
             self.download_finished.emit(False, tx(f"Error: {str(e)}", f"Hata: {str(e)}", self.lang))
+
+    def _installed_project_ids(self):
+        import hashlib
+        mods = os.path.join(self.server_dir, "mods")
+        hashes = []
+        try:
+            for name in os.listdir(mods):
+                if name.lower().endswith(".jar"):
+                    with open(os.path.join(mods, name), "rb") as f:
+                        hashes.append(hashlib.sha1(f.read()).hexdigest())
+            by_hash = getattr(self.catalog.transport, "get_versions_by_hashes", None)
+            found = by_hash(hashes, algorithm="sha1") if (hashes and by_hash) else {}
+            return {v.get("project_id") for v in (found or {}).values() if v.get("project_id")}
+        except Exception:
+            return set()
+
+    def _install_required_dependencies(self, policy):
+        """A server mod without its required dependencies (Fabric API, Architectury...) crashes the server on start."""
+        get_latest = getattr(self.catalog.transport, "get_latest_version_file", None)
+        added, missing, seen, queue = [], [], {self.project_id}, [self.project_id]
+        seen |= self._installed_project_ids()  # a dependency already present under another file name is not added twice
+        budget = 25  # dependency installs per request, guards against a cyclic or runaway tree
+        while queue and get_latest and budget > 0:
+            pid = queue.pop(0)
+            info = get_latest(pid, game_version=self.game_version, loader=self.loader) or {}
+            for dep in info.get("dependencies") or []:
+                dep_id = dep.get("project_id")
+                if dep.get("dependency_type") != "required":
+                    continue
+                if not dep_id:
+                    missing.append(dep.get("version_id") or "?")  # pinned to a version only; tell the user
+                    continue
+                if dep_id in seen:
+                    continue
+                seen.add(dep_id)
+                budget -= 1
+                r = self.catalog.install_artifact(self.server_dir, policy, project_id=dep_id, overwrite=False, lang=self.lang)
+                if r.ok or r.already_exists:
+                    if r.ok and not r.already_exists:
+                        added.append(r.filename or dep_id)
+                    queue.append(dep_id)
+                else:
+                    missing.append(dep_id)
+        return added, missing
 
 
 class DownloadModpackThread(QThread):

@@ -73,6 +73,9 @@ def detect_pack_runtime(server_dir: str) -> tuple[Optional[str], Optional[str], 
         mc_version = mc_candidates[0]
     elif forge_mc:
         mc_version = forge_mc
+    elif len(server_mc := {d.split("-", 1)[0] for d in _subdirs(libs, "net", "minecraft", "server")
+                           if _MC_VERSION_RE.match(d.split("-", 1)[0])}) == 1:
+        mc_version = server_mc.pop()  # NeoForge installs: no versions/ dir; folders may be "1.20.4-20231207.."
     else:
         intermediary = [d for d in _subdirs(libs, "net", "fabricmc", "intermediary") if _MC_VERSION_RE.match(d)]
         mc_version = intermediary[0] if len(intermediary) == 1 else None

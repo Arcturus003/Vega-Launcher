@@ -30,6 +30,9 @@ class _EmptyListHint(QObject):
         return False
 
     def refresh(self):
+        from shiboken6 import isValid
+        if not (isValid(self.label) and isValid(self._list)):
+            return  # model signals can still fire while the list is being torn down
         self.label.setText(tx(self._en, self._tr))
         self.label.setGeometry(self._list.viewport().rect().adjusted(16, 0, -16, 0))
         self.label.setVisible(self._list.count() == 0)

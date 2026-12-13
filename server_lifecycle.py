@@ -1,4 +1,5 @@
 import os
+import time
 from PySide6.QtCore import QTimer
 from server_thread import MinecraftServerThread
 from sound_manager import SoundManager
@@ -174,6 +175,8 @@ class ServerLifecycleMixin:
             if hasattr(self, "btn_restart"):
                 self.btn_restart.setEnabled(False)
             self.btn_stop.setText(tx("Stopping...", "Kapatılıyor..."))
+            self._world_saved_since_stop = False
+            self._stop_requested_at = time.monotonic()
             self.process_coordinator.stop(timeout_sec=10.0)
             self._start_stop_watchdog(timeout_ms=10000)
             from PySide6.QtCore import QTimer
@@ -206,10 +209,16 @@ class ServerLifecycleMixin:
 
     def _on_stop_watchdog_timeout(self):
         if self.server_thread and self.server_thread.is_running:
+            waited = time.monotonic() - getattr(self, "_stop_requested_at", 0.0)
+            if not getattr(self, "_world_saved_since_stop", True) and waited < 120:
+                # Big modpacks can take far longer than 10 s to save; killing mid-save corrupts chunks
+                self._stop_watchdog_timer.start(5000)
+                return
             self.log(
                 tx("[INFO] Server shutdown finalized. Terminating inactive background threads...", "[BİLGİ] Sunucu kapanışı tamamlandı. Kalan arka plan süreçleri güvenle sonlandırılıyor...")
             )
-            self.force_kill_server()
+            # Modded servers often hang after saving; this kill is part of a normal stop, so a requested restart still happens
+            self.force_kill_server(keep_restart=True)
 
     def on_server_stopped(self):
         if hasattr(self, '_stop_watchdog_timer') and self._stop_watchdog_timer.isActive():
@@ -261,8 +270,9 @@ class ServerLifecycleMixin:
         if should_restart and was_user_stopped and self.server_dir and os.path.exists(self.server_dir):
             self.start_server()
 
-    def force_kill_server(self):
-        self._pending_restart = False
+    def force_kill_server(self, keep_restart=False):
+        if not keep_restart:
+            self._pending_restart = False
         if not hasattr(self, "process_coordinator"):
             self.process_coordinator = ServerProcessCoordinator(parser=getattr(self, "console_parser", None))
         if self.server_thread and self.process_coordinator._thread is not self.server_thread:

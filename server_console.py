@@ -219,8 +219,9 @@ class ServerConsoleMixin:
             return
         self._update_tps_card()
         if getattr(self, "_supports_tps_cmd", False):
-            self._pending_silent_tps_until = time.monotonic() + 5.0
             self._send_server_command("tps")
+            self._silent_tps_started_at = time.monotonic()  # after the send, so the poll itself is not a "user" command
+            self._pending_silent_tps_until = self._silent_tps_started_at + 5.0
 
     def log(self, text):
         if not hasattr(self, 'console_parser'):
@@ -228,9 +229,14 @@ class ServerConsoleMixin:
         if not hasattr(self, 'process_coordinator'):
             self.process_coordinator = ServerProcessCoordinator(parser=self.console_parser)
 
-        plain = _RE_ANSI_AND_MC.sub("", text or "").strip()
+        text = _RE_ANSI_AND_MC.sub("", text or "")  # Paper/Purpur color their console; raw codes showed up as [38;5;9m
+        plain = text.strip()
+        if any(m in plain for m in ("All dimensions are saved", "Closing Server")):  # "All chunks are saved" is per dimension
+            self._world_saved_since_stop = True  # lets the stop watchdog kill a server that hangs after saving
         now = time.monotonic()
         in_silent_tps = now <= getattr(self, "_pending_silent_tps_until", 0.0)
+        if in_silent_tps and getattr(self, "_last_user_cmd_at", 0.0) > getattr(self, "_silent_tps_started_at", 0.0):
+            in_silent_tps = False  # the user typed a command meanwhile: its reply (even "Unknown command") is theirs
 
         if _RE_BUKKIT_BANNER.search(plain):
             self._supports_tps_cmd = True
@@ -299,6 +305,9 @@ class ServerConsoleMixin:
                     self.btn_stop.setText(tx("Force Stop", "Kapatmaya Zorla", getattr(self, "lang", None)))
                 if hasattr(self, 'btn_restart'):
                     self.btn_restart.setEnabled(False)
+                # console/in-game /stop takes this path too, so the save guard starts here as well
+                self._world_saved_since_stop = False
+                self._stop_requested_at = time.monotonic()
                 self._start_stop_watchdog(timeout_ms=10000)
             elif ev.event_type == "world_saved":
                 self._start_stop_watchdog(timeout_ms=3000)
@@ -326,6 +335,7 @@ class ServerConsoleMixin:
         if self.process_coordinator._thread is not self.server_thread:
             self.process_coordinator.attach_thread(self.server_thread)
         self.process_coordinator.send_command(clean)
+        self._last_user_cmd_at = time.monotonic()
         return True
 
     def _warn_offline_command(self, cmd):

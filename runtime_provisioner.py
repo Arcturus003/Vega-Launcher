@@ -355,6 +355,48 @@ class RuntimeProvisioner:
         return RuntimeSpec(mc_version=mc_ver, loader="vanilla")
 
     @staticmethod
+    def _version_inside_server_jar(jar_path: str) -> Optional[str]:
+        """Game version named inside server.jar: Paper/Purpur and vanilla bundlers list it in
+        META-INF/versions.list (and version.json), the Fabric server launcher in install.properties."""
+        import zipfile
+        try:
+            with zipfile.ZipFile(jar_path) as z:
+                names = set(z.namelist())
+                if "install.properties" in names:
+                    m = re.search(r'(?m)^game-version=(\S+)', z.read("install.properties").decode("utf-8", "replace"))
+                    if m:
+                        return m.group(1)
+                if "META-INF/versions.list" in names:
+                    for line in z.read("META-INF/versions.list").decode("utf-8", "replace").splitlines():
+                        parts = line.split("\t")
+                        if len(parts) >= 2 and re.fullmatch(r'\d+\.\d+(?:\.\d+)?', parts[1]):
+                            return parts[1]
+                if "version.json" in names:
+                    vid = json.loads(z.read("version.json").decode("utf-8", "replace")).get("id")
+                    if vid and re.fullmatch(r'\d+\.\d+(?:\.\d+)?', str(vid)):
+                        return str(vid)
+        except (OSError, zipfile.BadZipFile, ValueError, KeyError):
+            pass
+        return None
+
+    @staticmethod
+    def _loader_inside_server_jar(jar_path: str) -> Optional[str]:
+        import zipfile
+        try:
+            with zipfile.ZipFile(jar_path) as z:
+                names = set(z.namelist())
+                if "install.properties" in names:
+                    return "fabric"
+                if "META-INF/versions.list" in names:
+                    listing = z.read("META-INF/versions.list").decode("utf-8", "replace").lower()
+                    for name in ("purpur", "paper", "spigot"):
+                        if name in listing:
+                            return name
+        except (OSError, zipfile.BadZipFile):
+            pass
+        return None
+
+    @staticmethod
     def detect_server_runtime(server_dir: str | Path) -> RuntimeSpec:
         s_dir = str(server_dir)
         if not s_dir or not os.path.exists(s_dir):
@@ -395,7 +437,36 @@ class RuntimeProvisioner:
                 elif os.path.exists(os.path.join(libs_dir, "net", "fabricmc")):
                     loader = "fabric"
 
-            for jf in jar_files:
+            # A jar-launched server (no run.bat) names its version inside server.jar; libraries/ may be left over
+            # from a previous Forge engine after a software switch, so it only decides for run.bat servers.
+            if not os.path.exists(os.path.join(s_dir, "run.bat")):
+                jar = os.path.join(s_dir, "server.jar")
+                version = RuntimeProvisioner._version_inside_server_jar(jar)
+                jar_loader = RuntimeProvisioner._loader_inside_server_jar(jar)
+                if jar_loader:
+                    loader = jar_loader
+
+            # Forge/NeoForge installers leave no versioned jar; libraries/net/minecraft/server/<mc> names the game version
+            if not version and os.path.isdir(libs_dir):
+                for parts in (("net", "minecraft", "server"), ("net", "fabricmc", "intermediary")):
+                    p = os.path.join(libs_dir, *parts)
+                    found = {m.group(1) for d in (os.listdir(p) if os.path.isdir(p) else [])
+                             if (m := re.match(r'(\d+\.\d+(?:\.\d+)?)(?:-|$)', d))}  # "1.20.4-20231207..." too
+                    if found:
+                        version = max(found, key=lambda v: [int(x) for x in v.split(".")])
+                        break
+                if not version:
+                    p = os.path.join(libs_dir, "net", "minecraftforge", "forge")
+                    for d in (os.listdir(p) if os.path.isdir(p) else []):
+                        m = re.match(r'(\d+\.\d+(?:\.\d+)?)-', d)
+                        if m:
+                            version = m.group(1)
+                            break
+
+            if not version:
+                version = RuntimeProvisioner._version_inside_server_jar(os.path.join(s_dir, "server.jar"))
+
+            for jf in ([] if version else jar_files):
                 match = re.search(r'(?<![\d\.])(1\.(?:[7-9]|\d{2})(?:\.\d+)?)(?![\d\.])', jf)
                 if match:
                     version = match.group(1)
@@ -800,6 +871,19 @@ class RuntimeProvisioner:
                         pass
 
         # Otomatik Playit.gg İndirme
+        if not any(k in software.lower() for k in ("forge", "neoforge")):
+            # A Forge/NeoForge run.bat left from the previous engine would still win over the new server.jar
+            for script in ("run.bat", "run.sh"):
+                old = os.path.join(server_dir, script)
+                if os.path.exists(old):
+                    try:
+                        os.replace(old, old + ".old")
+                        _log(tx(f"[INFO] Old {script} renamed to {script}.old (previous engine).",
+                                f"[BİLGİ] Eski {script}, {script}.old olarak yeniden adlandırıldı (önceki motor).", lang))
+                    except OSError as e:
+                        _log(tx(f"[WARNING] Could not rename old {script}: {e}",
+                                f"[UYARI] Eski {script} yeniden adlandırılamadı: {e}", lang))
+
         _log(tx("Downloading Playit.gg plugin/mod...", "Playit.gg altyapısı indiriliyor...", lang))
         try:
             playit_url = ""
@@ -823,6 +907,30 @@ class RuntimeProvisioner:
                     if playit_json:
                         playit_url = playit_json[0]["files"][0]["url"]
                 dest_folder = "mods"
+                # Playit Companion on Fabric needs Fabric API; without it every new Fabric server crashed on first start
+                for dep in (playit_json[0].get("dependencies") or []) if playit_json else []:
+                    if dep.get("dependency_type") != "required" or not dep.get("project_id"):
+                        continue
+                    req_dep = urllib.request.Request(
+                        f"https://api.modrinth.com/v2/project/{dep['project_id']}/version?game_versions=[%22{version}%22]&loaders=[%22{loader_id}%22]",
+                        headers=ModrinthAPI.HEADERS,
+                    )
+                    with urllib.request.urlopen(req_dep, timeout=15) as dep_resp:
+                        dep_versions = json.loads(dep_resp.read().decode("utf-8"))
+                    if not dep_versions or not dep_versions[0].get("files"):
+                        raise RuntimeError(f"required dependency {dep['project_id']} has no {loader_id} {version} build")
+                    dep_file = next((f for f in dep_versions[0]["files"] if f.get("primary")), dep_versions[0]["files"][0])
+                    os.makedirs(os.path.join(server_dir, "mods"), exist_ok=True)
+                    # shortcut: same mod detected by file-name stem ("fabric-api-"), upgrade to hash lookup if names diverge
+                    stem = re.split(r'-\d', dep_file["filename"], maxsplit=1)[0].lower() + "-"
+                    if any(n.lower().startswith(stem) for n in os.listdir(os.path.join(server_dir, "mods"))):
+                        continue  # e.g. Fabric API already copied in from an imported client profile
+                    with urllib.request.urlopen(urllib.request.Request(dep_file["url"], headers=ModrinthAPI.HEADERS), timeout=60) as d_resp:
+                        data = d_resp.read()
+                    with open(os.path.join(server_dir, "mods", dep_file["filename"]), "wb") as df:
+                        df.write(data)
+                    _log(tx(f"[INFO] Installed required dependency {dep_file['filename']}.",
+                            f"[BİLGİ] Gerekli bağımlılık kuruldu: {dep_file['filename']}.", lang))
 
             if playit_url and dest_folder:
                 os.makedirs(os.path.join(server_dir, dest_folder), exist_ok=True)
