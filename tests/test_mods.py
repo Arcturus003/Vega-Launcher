@@ -206,6 +206,9 @@ class PackContentTests(_Tmp):
         self.assertEqual(mm.content_kind(self._zip(f"{d}/e.jar", {"fabric.mod.json": '{"environment":"client"}'})),
                          "client_mod")
         self.assertEqual(mm.content_kind(self._zip(f"{d}/f.jar", {"lib/L.class": "x"})), "mod")
+        # jar-in-jar library container (Kotlin for Forge): no metadata, no classes, but required on servers
+        self.assertEqual(mm.content_kind(self._zip(f"{d}/kff.jar", {"META-INF/MANIFEST.MF": "FMLModType: LIBRARY",
+                                                                     "META-INF/jarjar/kotlin-stdlib.jar": "x"})), "mod")
         _write(f"{d}/g.jar", b"not a zip")
         self.assertEqual(mm.content_kind(f"{d}/g.jar"), "unknown")
 
