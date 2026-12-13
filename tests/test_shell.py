@@ -100,6 +100,20 @@ class WindowTests(unittest.TestCase):
         w.save_config()
         self.assertEqual(self._config()["settings"]["theme"], "x")
 
+    def test_profile_refresh_does_not_open_the_mods_drawer_on_other_pages(self):
+        w = self.w
+        w.profile_session.create_profile("p2", {"name": "Drawer", "ram": 2048, "version": "1.21.1",
+                                                "path": os.path.join(self.tmp.name, "profiles", "Drawer")},
+                                         w.ms_login, w.settings)
+        w.refresh_profile_list()
+        w.profile_list.setCurrentRow(0)
+        w.switch_tab("server")
+        w.on_profile_selected(force=True)  # what a game start/exit refresh does
+        self.assertTrue(w.right_stack.isHidden())
+        w.switch_tab("home")
+        self.assertFalse(w.right_stack.isHidden())
+        w.switch_tab("server")
+
     def test_engine_install_dialog_stays_until_install_ends(self):
         shown = []
         with mock.patch.object(self.main, "RuntimeInstallThread"), \

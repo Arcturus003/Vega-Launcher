@@ -1311,8 +1311,10 @@ oLink.Save
             mods_dir = os.path.join(pdata["path"], "mods")
             self.installed_mods_panel.load_mods(mods_dir, pdata, pid, self)
             self.right_stack.setCurrentWidget(self.installed_mods_panel)
-            self.right_stack.show()
-            self._fit_profiles_split()
+            # a refresh (game start/exit, language) must not open the drawer over the server or settings page
+            if self.stack.currentIndex() == 0:
+                self.right_stack.show()
+                self._fit_profiles_split()
 
             if hasattr(self, "profile_list"):
                 curr_row = self.profile_list.currentRow()
