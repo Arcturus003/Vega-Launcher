@@ -210,6 +210,67 @@ class DefaultLoaderInstallerAdapter:
         )
 
 
+_MOD_METADATA = ("META-INF/mods.toml", "META-INF/neoforge.mods.toml", "fabric.mod.json", "quilt.mod.json", "mcmod.info")
+
+
+def content_kind(path) -> str:
+    """What a downloaded archive really is: "mod", "client_mod" (Fabric environment=client),
+    "shaderpack", "resourcepack" or "unknown". CurseForge packs list every file without a type,
+    so shader/resource packs used to land in mods/ and stop the game from loading."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            names = z.namelist()
+            if any(m in names for m in _MOD_METADATA):
+                if "fabric.mod.json" in names and not any(m in names for m in _MOD_METADATA[:2]):
+                    try:
+                        if json.loads(z.read("fabric.mod.json").decode("utf-8", "replace")).get("environment") == "client":
+                            return "client_mod"
+                    except (ValueError, AttributeError):
+                        pass
+                return "mod"
+    except (OSError, zipfile.BadZipFile):
+        return "unknown"
+    if any(n.endswith(".class") for n in names):
+        return "mod"  # a plain library jar: let the loader decide
+    if any(n.startswith("shaders/") or "/shaders/" in n for n in names):
+        return "shaderpack"
+    if any(n == "pack.mcmeta" or n.endswith("/pack.mcmeta") for n in names):
+        return "resourcepack"
+    return "unknown"
+
+
+def _move_pack_out_of_mods(path: str, profile_dir: str) -> str:
+    """Move a shader/resource pack that was saved into mods/ to its own folder; returns the final path."""
+    folder = {"shaderpack": "shaderpacks", "resourcepack": "resourcepacks"}.get(content_kind(path))
+    if not folder:
+        return path
+    dest_dir = os.path.join(profile_dir, folder)
+    os.makedirs(dest_dir, exist_ok=True)
+    dest = os.path.join(dest_dir, os.path.splitext(os.path.basename(path))[0] + ".zip")
+    os.replace(path, dest)
+    return dest
+
+
+def relocate_misplaced_packs(profile_dir: str) -> list[str]:
+    """Move shader/resource packs out of a profile's mods/ (older CurseForge installs put them there,
+    and the loader refuses to start with them). Returns the moved file names."""
+    mods_dir = os.path.join(profile_dir, "mods")
+    moved = []
+    try:
+        names = os.listdir(mods_dir)
+    except OSError:
+        return moved
+    for name in names:
+        path = os.path.join(mods_dir, name)
+        if name.lower().endswith((".jar", ".zip")) and os.path.isfile(path):
+            try:
+                if _move_pack_out_of_mods(path, profile_dir) != path:
+                    moved.append(name)
+            except OSError:
+                pass
+    return moved
+
+
 class ModrinthAPI:
     BASE_URL = "https://api.modrinth.com/v2"
     HEADERS = {"User-Agent": f"VegaLauncher/{__version__} (https://github.com/Arcturus003/Vega-Launcher)"}
@@ -685,7 +746,7 @@ class ContentCatalog:
                         if is_cf:
                             parsed_url = urllib.parse.urlparse(fr.url)
                             parsed_name = os.path.basename(parsed_url.path)
-                            if parsed_name and parsed_name.lower().endswith(".jar"):
+                            if parsed_name and parsed_name.lower().endswith((".jar", ".zip")):
                                 file_basename = parsed_name
                             target_path = os.path.abspath(os.path.join(base_prof, "mods", file_basename))
                         else:
@@ -720,6 +781,8 @@ class ContentCatalog:
 
                         os.replace(part_path, target_path)
                         part_path = None
+                        if is_cf:
+                            _move_pack_out_of_mods(target_path, base_prof)
 
                     with lock:
                         completed[0] += 1

@@ -51,6 +51,12 @@ class _Transport:
         return self.download_ok
 
 
+class _NoLoader:
+    """Never touch the real .minecraft: a real loader install downloads and writes there."""
+    def install(self, mc_version, loader_name, loader_version, mc_dir, **kw):
+        return f"{loader_name}-{loader_version}"
+
+
 class _Tmp(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -147,7 +153,8 @@ class ModpackTests(_Tmp):
         prof = os.path.join(self.root, "profile")
         os.makedirs(prof, exist_ok=True)
         with mock.patch.object(mm.requests, "get", side_effect=get):
-            return prof, ContentCatalog(transport=_Transport()).install_modpack(prof, pack, is_local=True, is_update=is_update)
+            return prof, ContentCatalog(transport=_Transport(), loader_installer=_NoLoader(), mc_dir=self.root).install_modpack(
+                prof, pack, is_local=True, is_update=is_update)
 
     def test_offline_update_keeps_the_old_pack(self):
         prof = os.path.join(self.root, "profile")
@@ -179,6 +186,68 @@ class ModpackTests(_Tmp):
         self.assertIn("evil.jar", res.message)  # reported, not written outside the profile
         self.assertFalse(os.path.exists(os.path.join(self.root, "evil.jar")))
         self.assertFalse(os.path.exists(os.path.join(self.root, "escape.txt")))
+
+
+class PackContentTests(_Tmp):
+    """CurseForge packs list shader/resource packs like mods; in mods/ they stop the game from loading."""
+
+    def _zip(self, path, entries):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with zipfile.ZipFile(path, "w") as z:
+            for name, data in entries.items():
+                z.writestr(name, data)
+        return path
+
+    def test_content_kind(self):
+        d = self.root
+        self.assertEqual(mm.content_kind(self._zip(f"{d}/a.jar", {"META-INF/mods.toml": "x"})), "mod")
+        self.assertEqual(mm.content_kind(self._zip(f"{d}/b.jar", {"shaders/final.fsh": "x"})), "shaderpack")
+        self.assertEqual(mm.content_kind(self._zip(f"{d}/c.jar", {"pack.mcmeta": "{}"})), "resourcepack")
+        self.assertEqual(mm.content_kind(self._zip(f"{d}/e.jar", {"fabric.mod.json": '{"environment":"client"}'})),
+                         "client_mod")
+        self.assertEqual(mm.content_kind(self._zip(f"{d}/f.jar", {"lib/L.class": "x"})), "mod")
+        _write(f"{d}/g.jar", b"not a zip")
+        self.assertEqual(mm.content_kind(f"{d}/g.jar"), "unknown")
+
+    def test_curseforge_pack_routes_shader_and_resource_packs(self):
+        bodies = {"1": {"META-INF/mods.toml": "x"}, "2": {"shaders/final.fsh": "x"}, "3": {"pack.mcmeta": "{}"}}
+        blobs = {}
+        for fid, entries in bodies.items():
+            p = self._zip(f"{self.root}/blob{fid}.zip", entries)
+            with open(p, "rb") as f:
+                blobs[fid] = f.read()
+        pack = os.path.join(self.root, "cf.zip")
+        with zipfile.ZipFile(pack, "w") as z:
+            z.writestr("manifest.json", json.dumps({
+                "minecraft": {"version": "1.21.1", "modLoaders": [{"id": "neoforge-21.1.77", "primary": True}]},
+                "files": [{"projectID": 10 + int(f), "fileID": int(f)} for f in bodies]}))
+        prof = os.path.join(self.root, "profile")
+        os.makedirs(prof)
+
+        def get(url, **kw):
+            fid = url.rstrip("/").split("/")[-1]
+            return _Response(body=blobs[fid], url=f"https://edge.forgecdn.net/files/{fid}/file{fid}.jar")
+
+        with mock.patch.object(mm.requests, "get", side_effect=get), \
+             mock.patch("mod_manager.CurseForgeAPI.get_file_download_url", side_effect=lambda p, f: f"https://cf/{f}"):
+            res = ContentCatalog(transport=_Transport(), loader_installer=_NoLoader(),
+                                 mc_dir=self.root).install_modpack(prof, pack, is_local=True)
+        self.assertTrue(res.ok, res.message)
+        self.assertEqual(os.listdir(os.path.join(prof, "mods")), ["file1.jar"])
+        self.assertEqual(os.listdir(os.path.join(prof, "shaderpacks")), ["file2.zip"])
+        self.assertEqual(os.listdir(os.path.join(prof, "resourcepacks")), ["file3.zip"])
+
+    def test_relocate_repairs_an_old_profile(self):
+        prof = os.path.join(self.root, "profile")
+        self._zip(f"{prof}/mods/create.jar", {"META-INF/mods.toml": "x"})
+        self._zip(f"{prof}/mods/385587-8884656.jar", {"shaders/final.fsh": "x"})
+        self._zip(f"{prof}/mods/537890-6724067.jar", {"pack.mcmeta": "{}"})
+        moved = mm.relocate_misplaced_packs(prof)
+        self.assertEqual(sorted(moved), ["385587-8884656.jar", "537890-6724067.jar"])
+        self.assertEqual(os.listdir(f"{prof}/mods"), ["create.jar"])
+        self.assertEqual(os.listdir(f"{prof}/shaderpacks"), ["385587-8884656.zip"])
+        self.assertEqual(os.listdir(f"{prof}/resourcepacks"), ["537890-6724067.zip"])
+        self.assertEqual(mm.relocate_misplaced_packs(prof), [])  # second run: nothing to do
 
 
 if __name__ == "__main__":
