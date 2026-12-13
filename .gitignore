@@ -37,9 +37,6 @@ token.json
 credentials.json
 launcher_config.json
 
-# Agents Context
-.agents/
-
 # Extra secrets
 *.env
 .env
@@ -47,6 +44,3 @@ launcher_config.json
 *.key
 
 dist/
-graphify-out/
-ownership-map-out/
-skills-lock.json
