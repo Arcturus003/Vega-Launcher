@@ -10,6 +10,7 @@ ve sessizce kurulur, ardından uygulama yeniden açılır.
 1. **Sürümü artır** (iki yer de AYNI olmalı):
    - `version_info.py` → `__version__ = "1.1.0"`
    - `setup.iss` → `#define MyAppVersion "1.1.0"`
+   - `setup.iss` → `turkish.WhatsNew` / `english.WhatsNew`: kurulumun güncelleme ekranındaki "Bu sürümde" maddeleri (en fazla 3)
 2. **Derle:** PyInstaller ile `build_out\main\` klasörünü üret (build_vega_launcher skill'i),
    sonra Inno Setup ile `setup.iss`'i derle → `build_out\VegaLauncher_Setup_v1.1.0.exe`.
 3. **Commit + etiket + push:**
