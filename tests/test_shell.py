@@ -83,6 +83,11 @@ class WindowTests(unittest.TestCase):
         with open(self.w._get_profile_store().config_file, encoding="utf-8") as f:
             return json.load(f)
 
+    def test_isolated_window_never_uses_the_real_minecraft_dir(self):
+        # saves rewrite <mc_dir>/launcher_profiles.json; the real one lost its [Vega] profiles to test runs
+        self.assertTrue(os.path.normcase(self.w.mc_dir).startswith(os.path.normcase(self.tmp.name)))
+        self.assertEqual(self.w._get_profile_store().mc_dir, self.w.mc_dir)
+
     def test_profile_changes_are_saved(self):
         w = self.w
         w.profile_session.create_profile("p1", {"name": "Pack", "ram": 2048, "version": "1.21.1",

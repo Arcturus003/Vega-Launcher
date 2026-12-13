@@ -111,7 +111,10 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         self.ms_login = {}
         self.settings = dict(DEFAULT_SETTINGS)
 
-        self.mc_dir = os.path.join(os.getenv("APPDATA", ""), ".minecraft")
+        # An explicit data_dir (tests, isolated runs) gets its own .minecraft too: with the real one,
+        # every save rewrote the user's launcher_profiles.json from the throwaway profiles.
+        self.mc_dir = (os.path.join(data_dir, ".minecraft") if data_dir
+                       else os.path.join(os.getenv("APPDATA", ""), ".minecraft"))
         self.launch_pipeline = GameLaunchPipeline(mc_dir=self.mc_dir)
         self.auth_vault = DEFAULT_AUTH_VAULT
         self.profile_store = ProfileAndConfigStore(
