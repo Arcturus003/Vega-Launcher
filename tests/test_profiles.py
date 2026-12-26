@@ -146,6 +146,32 @@ class ProfileStoreTests(_TempStore):
         self.assertTrue(self.store.is_safe_profile_path(inside.upper()))
         self.assertFalse(self.store.is_safe_profile_path(self.root))
 
+    @unittest.skipUnless(os.name == "nt", "Windows file locks")
+    def test_a_profile_in_use_is_not_half_deleted(self):
+        prof = os.path.join(self.store.profiles_dir, "Pack")
+        _write(os.path.join(prof, "saves", "w", "level.dat"), "x")
+        _write(os.path.join(prof, "logs", "latest.log"), "x")
+        with open(os.path.join(prof, "logs", "latest.log")):
+            self.assertEqual(self.store.delete_profile_directory(prof), (False, "locked"))
+            self.assertTrue(os.path.exists(os.path.join(prof, "saves", "w", "level.dat")))
+        self.assertEqual(self.store.delete_profile_directory(prof), (True, ""))
+        self.assertEqual(os.listdir(self.store.profiles_dir), [])
+
+    def test_found_folder_gets_the_version_of_its_mods(self):
+        for i in range(3):
+            _write(os.path.join(self.store.profiles_dir, "Old", "mods", f"m{i}-1.21.1.jar"), "x")
+        self.assertEqual([p["version"] for p in self.store.load()[0].values()], ["1.21.1"])
+
+    def test_tlauncher_file_is_only_updated_never_created(self):
+        os.makedirs(self.store.mc_dir, exist_ok=True)
+        path = os.path.join(self.store.mc_dir, "tlauncher_profiles.json")
+        self.store.save({}, {}, {})
+        self.assertFalse(os.path.exists(path))
+        _write(path, "{}")
+        self.store.save({"p": {"name": "P"}}, {}, {})
+        with open(path, encoding="utf-8") as f:
+            self.assertIn("vega_p", json.load(f)["profiles"])
+
     def test_delete_profile_directory_containment(self):
         inside = os.path.join(self.store.profiles_dir, "Pack")
         _write(os.path.join(inside, "mods", "a.jar"), "x")
@@ -260,16 +286,24 @@ class PrismImportTests(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(prof["path"])), [INSTALLING_MARKER, "mods", "options.txt"])
         self.assertEqual((prof["loader"], prof["version"], prof["ram"]), ("fabric", "1.20.1", 6144))
         again = PrismInstanceImporter.import_instance(info, target)
-        self.assertEqual(os.path.basename(again["path"]), "CON__1")
+        self.assertEqual(os.path.basename(again["path"]), "CON_ (1)")
 
     def test_import_keeps_pack_scripts_and_map(self):
         inst = self._instance()
         info = PrismInstanceImporter.discover_instances([os.path.dirname(inst)])[0]
-        for d in ("kubejs", "local", "journeymap", "logs"):
+        for d in ("kubejs", "local", "journeymap", "scripts", "openloader", "screenshots", "logs"):
             os.makedirs(os.path.join(info.game_dir, d), exist_ok=True)
         prof = PrismInstanceImporter.import_instance(info, os.path.join(self.root, "profiles"))
-        self.assertLessEqual({"kubejs", "local", "journeymap"}, set(os.listdir(prof["path"])))
+        self.assertLessEqual({"kubejs", "local", "journeymap", "scripts", "openloader", "screenshots"}, set(os.listdir(prof["path"])))
         self.assertNotIn("logs", os.listdir(prof["path"]))
+
+    def test_import_gets_its_own_name_and_an_ascii_folder(self):
+        inst = self._instance(cfg="name=Зомби Pack\n")
+        info = PrismInstanceImporter.discover_instances([os.path.dirname(inst)])[0]
+        prof = PrismInstanceImporter.import_instance(info, os.path.join(self.root, "profiles"),
+                                                     existing_profiles={"x": {"name": "Зомби Pack"}})
+        self.assertEqual((prof["name"], os.path.basename(prof["path"])), ("Зомби Pack (1)", "Pack (1)"))
+        self.assertEqual(prof["loader_version"], "0.16.10")
 
     @unittest.skipUnless(os.name == "nt", "Windows file locks")
     def test_import_of_an_open_world_says_so(self):

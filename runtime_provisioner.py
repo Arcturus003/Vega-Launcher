@@ -10,6 +10,7 @@ import threading
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+from functools import cmp_to_key
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -18,6 +19,7 @@ from PySide6.QtCore import QThread, Signal
 import mc_versions
 from java_provisioner import DEFAULT_WINDOWS_JAVA_GLOBS, get_java_major_version
 from i18n import tx
+from mod_compat import compare_versions
 from net import requests, save_response
 
 
@@ -544,8 +546,8 @@ class RuntimeProvisioner:
         )
 
     def find_installed_loader_version(self, mc_version: Optional[str], loader: Optional[str],
-                                      mc_dir: Optional[str] = None) -> Optional[str]:
-        """Installed engine id in `<mc_dir>/versions/` for exactly this Minecraft version and loader, or None.
+                                      mc_dir: Optional[str] = None, loader_version: Optional[str] = None) -> Optional[str]:
+        """Newest (or exactly `loader_version`) installed engine id in `<mc_dir>/versions/` for exactly this Minecraft version and loader, or None.
         Matches the parsed Minecraft version, so "1.21" no longer picks "fabric-loader-x-1.21.4"."""
         target_mc_dir = mc_dir or self.mc_dir
         mc_version = str(mc_version or "")
@@ -556,11 +558,14 @@ class RuntimeProvisioner:
             return mc_version if is_version_installed(target_mc_dir, mc_version) else None
 
         try:
-            entries = sorted(os.listdir(os.path.join(str(target_mc_dir), "versions")), reverse=True)
+            entries = sorted(os.listdir(os.path.join(str(target_mc_dir), "versions")),
+                             key=cmp_to_key(compare_versions), reverse=True)
         except OSError:
             return None
         for entry in entries:
             low = entry.lower()
+            if loader_version and not re.search(rf"(?<![\d.]){re.escape(loader_version.lower())}(?![\d.])", low):
+                continue
             if loader_norm == "forge":
                 is_loader = "forge" in low and "neoforge" not in low
             else:
@@ -752,7 +757,9 @@ class RuntimeProvisioner:
         name, install = installers[loader]
         if on_progress:
             on_progress(0, 0, tx(f"Installing {name} {mc_ver}...", f"{name} {mc_ver} kuruluyor...", lang))
-        java_path = self.ensure_java_runtime(mc_ver, target_mc_dir, callback=cb, on_progress=on_progress, lang=lang)
+        # This Java only runs the installer, and Quilt's needs 17 even for a Java 8 game.
+        java_for = "1.20.1" if loader == "quilt" and mc_versions.required_java_major(mc_ver) < 17 else mc_ver
+        java_path = self.ensure_java_runtime(java_for, target_mc_dir, callback=cb, on_progress=on_progress, lang=lang)
         return install(mc_ver, target_mc_dir, spec.loader_version, callback=cb, java=java_path)
 
     def provision_server_runtime(

@@ -44,24 +44,9 @@ class PrismInstanceImporter:
     and performs clean, isolated copies into Vega Launcher's profile directory.
     """
 
-    ALLOWED_DIRS = {
-        "mods",
-        "saves",
-        "config",
-        "defaultconfigs",
-        "resourcepacks",
-        "shaderpacks",
-        "schematics",
-        "blueprints",
-        "kubejs",
-        "local",
-        "journeymap",
-    }
-    ALLOWED_FILES = {
-        "options.txt",
-        "servers.dat",
-        "hotbar.nbt",
-    }
+    # Rebuilt by the game or only about past runs; everything else belongs to the pack or the player.
+    SKIPPED = {"logs", "crash-reports", ".cache", ".fabric", ".quilt", ".mixin.out", "natives", "server-resource-packs",
+               "downloads", "usercache.json", "usernamecache.json"}
 
     @classmethod
     def get_default_search_paths(cls) -> List[str]:
@@ -213,9 +198,10 @@ class PrismInstanceImporter:
         target_profiles_dir: str,
         on_progress: Optional[Callable[[int, int, str], None]] = None,
         is_cancelled: Optional[Callable[[], bool]] = None,
+        existing_profiles: Optional[Dict[str, dict]] = None,
     ) -> Dict[str, Any]:
         """
-        Copies games files selectively from Prism instance into target_profiles_dir
+        Copies the game files (all but SKIPPED) from a Prism instance into target_profiles_dir
         and returns Vega Launcher profile metadata dictionary.
         """
         saves = Path(info.game_dir, "saves")
@@ -224,41 +210,26 @@ class PrismInstanceImporter:
                 raise RuntimeError(tx(f"The world '{world.name}' is open. Close the game and try again.",
                                       f"'{world.name}' dünyası açık. Oyunu kapatıp tekrar deneyin."))
 
-        # Sanitize folder name (strip trailing dots/spaces for Windows filesystem safety)
-        clean_name = safe_folder_name(info.name, fallback=safe_folder_name(info.id))
-        dest_dir = os.path.join(target_profiles_dir, clean_name)
-        counter = 1
-        orig_dest = dest_dir
-        while os.path.exists(dest_dir):
-            dest_dir = f"{orig_dest}_{counter}"
-            counter += 1
+        name, dest_dir = ProfileAndConfigStore(profiles_dir=target_profiles_dir).generate_unique_profile_name(
+            safe_folder_name(info.name, fallback=info.id), existing_profiles)
 
         ProfileAndConfigStore.begin_install(dest_dir)
 
         source_game_dir = info.game_dir
-        items_to_copy: List[str] = []
-
-        # Find items
-        if os.path.isdir(source_game_dir):
-            for item in os.listdir(source_game_dir):
-                item_lower = item.lower()
-                full_path = os.path.join(source_game_dir, item)
-                if os.path.isdir(full_path) and item_lower in cls.ALLOWED_DIRS:
-                    items_to_copy.append(item)
-                elif os.path.isfile(full_path) and item_lower in cls.ALLOWED_FILES:
-                    items_to_copy.append(item)
+        items_to_copy = ([i for i in os.listdir(source_game_dir) if i.lower() not in cls.SKIPPED]
+                         if os.path.isdir(source_game_dir) else [])
 
         total_items = max(1, len(items_to_copy))
         try:
             for idx, item in enumerate(items_to_copy):
                 if is_cancelled and is_cancelled():
-                    raise RuntimeError("Import cancelled by user.")
+                    raise RuntimeError(tx("Import cancelled.", "İçe aktarma iptal edildi."))
 
                 src = os.path.join(source_game_dir, item)
                 dst = os.path.join(dest_dir, item)
 
                 if on_progress:
-                    on_progress(idx, total_items, f"Copying {item}...")
+                    on_progress(idx, total_items, tx(f"Copying {item}...", f"{item} kopyalanıyor..."))
 
                 if os.path.isdir(src):
                     shutil.copytree(src, dst, dirs_exist_ok=True)
@@ -273,10 +244,10 @@ class PrismInstanceImporter:
             raise err
 
         if on_progress:
-            on_progress(total_items, total_items, "Completed!")
+            on_progress(total_items, total_items, tx("Completed!", "Tamamlandı!"))
 
         return {
-            "name": info.name,
+            "name": name,
             "version": info.version,
             "loader": info.loader,
             "loader_version": info.loader_version,
@@ -292,10 +263,11 @@ class InstanceImportWorkerThread(QThread):
     progress = Signal(int, int, str)
     finished_import = Signal(bool, object, str)  # success, profile_dict, error_msg
 
-    def __init__(self, info: PrismInstanceInfo, target_profiles_dir: str, parent=None):
+    def __init__(self, info: PrismInstanceInfo, target_profiles_dir: str, parent=None, existing_profiles=None):
         super().__init__(parent)
         self.info = info
         self.target_profiles_dir = target_profiles_dir
+        self.existing_profiles = dict(existing_profiles or {})
         self._is_cancelled = False
 
     def cancel(self):
@@ -308,6 +280,7 @@ class InstanceImportWorkerThread(QThread):
                 self.target_profiles_dir,
                 on_progress=lambda cur, tot, msg: self.progress.emit(cur, tot, msg),
                 is_cancelled=lambda: self._is_cancelled,
+                existing_profiles=self.existing_profiles,
             )
             self.finished_import.emit(True, profile, "")
         except Exception as e:

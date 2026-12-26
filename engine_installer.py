@@ -64,10 +64,7 @@ class EngineInstallDialog(QDialog):
         desc.setStyleSheet("color: #CCC;")
         layout.addWidget(desc)
         
-        available_loaders = RuntimeProvisioner.get_supported_loaders(self.base_mc_version)
-        supported = [l for l in ["Fabric", "Forge", "NeoForge"] if l in available_loaders]
-        if not supported:
-            supported = ["Forge"]
+        supported = RuntimeProvisioner.get_supported_loaders(self.base_mc_version) or ["Forge"]
 
         self.engine_combo = QComboBox()
         for ldr in supported:
@@ -113,6 +110,8 @@ class EngineInstallDialog(QDialog):
                 self.hint_lbl.setText(tx("High-performance, lightweight modern mod loader.", "Yüksek FPS ve hızlı yükleme sunan modern mod motoru."))
             elif ldr == "neoforge":
                 self.hint_lbl.setText(tx("Next-gen modern Forge engine for 1.20.2+.", "1.20.2+ için modern mimarili yeni nesil Forge motoru."))
+            elif ldr == "quilt":
+                self.hint_lbl.setText(tx("Runs Quilt mods and most Fabric mods.", "Quilt modlarını ve çoğu Fabric modunu çalıştırır."))
             else:
                 self.hint_lbl.setText("")
 

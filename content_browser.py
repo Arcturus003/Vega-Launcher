@@ -826,13 +826,14 @@ class DetailPanel(QWidget):
                 self.version_combo.setItemText(0, tx("Latest Version (Auto)", "En Son Sürüm (Otomatik)", lang))
         if not self.current_project:
             self.title.setText(tx("Waiting for Selection", "Seçim Bekleniyor", lang))
-            self.download_btn.setText(tx("Install Modpack as New Profile", "Modpack'i Kur ve Profil Oluştur", lang))
+        self.reset_download_text()
+
+    def reset_download_text(self):
+        """The button's normal text for the project on show, which may not be the one that was just downloaded."""
+        if (self.current_project or {}).get("project_type", "modpack") == "modpack":
+            self.download_btn.setText(tx("Install Modpack as New Profile", "Modpack'i Kur ve Profil Oluştur", self.lang))
         else:
-            ptype = self.current_project.get("project_type", "modpack")
-            if ptype == "modpack":
-                self.download_btn.setText(tx("Install Modpack as New Profile", "Modpack'i Kur ve Profil Oluştur", lang))
-            else:
-                self.download_btn.setText(tx("Download to Active Profile", "Aktif Profile İndir", lang))
+            self.download_btn.setText(tx("Download to Active Profile", "Aktif Profile İndir", self.lang))
 
     def update_info(self, data):
         prev = getattr(self, "current_project", None) or getattr(self, "current_data", None)
@@ -907,12 +908,8 @@ class DetailPanel(QWidget):
         self.desc.setText(data.get("description", ""))
         self.clear_gallery()
 
-        if ptype == "modpack":
-            self.modpack_settings_widget.setVisible(True)
-            self.download_btn.setText(tx("Install Modpack as New Profile", "Modpack'i Kur ve Profil Oluştur", self.lang))
-        else:
-            self.modpack_settings_widget.setVisible(False)
-            self.download_btn.setText(tx("Download to Active Profile", "Aktif Profile İndir", self.lang))
+        self.modpack_settings_widget.setVisible(ptype == "modpack")
+        self.reset_download_text()
 
         # drop the previous project's versions until this one's details arrive
         self.version_combo.clear()
@@ -1650,8 +1647,6 @@ class ModrinthBrowser(QWidget):
         self._set_featured_packs(packs)
 
     def _set_featured_packs(self, packs):
-        if isinstance(packs, dict):  # older single-pack cache entry
-            packs = [packs]
         self._featured_packs = [p for p in (packs or []) if isinstance(p, dict)]
         if not self._featured_packs or not hasattr(self, "featured_banner"):
             return
@@ -2316,7 +2311,7 @@ class ModrinthBrowser(QWidget):
         if results is None or not results:
             self.clear_grid()
             if results is None:
-                msg = tx("Failed to load items, check your internet connection.", "Modlar yüklenemedi, internet bağlantınızı kontrol edin.")
+                msg = tx("Failed to load items, check your internet connection.", "İçerikler yüklenemedi, internet bağlantınızı kontrol edin.")
             else:
                 msg = tx("No results found.", "Sonuç bulunamadı.")
             error_lbl = QLabel(msg, parent=self.grid_container)

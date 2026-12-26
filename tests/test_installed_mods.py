@@ -377,7 +377,7 @@ class InstalledModsPanelTests(unittest.TestCase):
         rp_rows = {}
         for i in range(self.panel.rp_list.count()):
             w = self.panel.rp_list.itemWidget(self.panel.rp_list.item(i))
-            rp_rows[w.pack_name] = w
+            rp_rows[w.name] = w
 
         self.assertEqual(rp_rows["CustomDir"].size_lbl.text(), "—")
         self.assertEqual(rp_rows["CustomDir"].status_lbl.text(), "Pasif")
@@ -386,13 +386,13 @@ class InstalledModsPanelTests(unittest.TestCase):
         self.assertEqual(rp_rows["Faithful.zip"].toggle_btn.property("state"), "on")
 
         # Toggle CustomDir ON -> writes to options.txt
-        rp_rows["CustomDir"].toggle_pack()
+        rp_rows["CustomDir"].toggle()
         self.assertEqual(rp_rows["CustomDir"].status_lbl.text(), "Etkin")
         self.assertEqual(im.read_enabled_resource_packs(options_path), {"Faithful.zip", "CustomDir"})
 
         # Delete Faithful.zip via confirmation dialog -> removes file & options entry
         with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
-            rp_rows["Faithful.zip"].delete_pack()
+            rp_rows["Faithful.zip"].delete()
         self.assertFalse(os.path.exists(os.path.join(rp_dir, "Faithful.zip")))
         self.assertEqual(im.read_enabled_resource_packs(options_path), {"CustomDir"})
         self.assertEqual(self.panel.rp_count_lbl.text(), "1")
@@ -427,7 +427,7 @@ class InstalledModsPanelTests(unittest.TestCase):
         rows = {}
         for i in range(self.panel.shader_list.count()):
             w = self.panel.shader_list.itemWidget(self.panel.shader_list.item(i))
-            rows[w.shader_name] = w
+            rows[w.name] = w
 
         self.assertEqual(rows["BSL.zip"].size_lbl.text(), "2.0 KB")
         self.assertTrue(rows["BSL.zip"].active_badge.isVisibleTo(rows["BSL.zip"]))
@@ -440,7 +440,7 @@ class InstalledModsPanelTests(unittest.TestCase):
         self.assertEqual(rows["Complementary"].toggle_btn.property("state"), "off")
 
         # Enable Complementary -> updates iris.properties and clears BSL active badge
-        rows["Complementary"].toggle_shader()
+        rows["Complementary"].toggle()
         self.assertTrue(rows["Complementary"].active_badge.isVisibleTo(rows["Complementary"]))
         self.assertFalse(rows["BSL.zip"].active_badge.isVisibleTo(rows["BSL.zip"]))
         self.assertEqual(im.read_active_shader(self.tmp.name), "Complementary")
@@ -452,14 +452,14 @@ class InstalledModsPanelTests(unittest.TestCase):
 
         # Delete cancelled (default No) -> folder kept and still active
         with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.No) as q_no:
-            rows["Complementary"].delete_shader()
+            rows["Complementary"].delete()
         self.assertEqual(q_no.call_args.args[-1], QMessageBox.No)
         self.assertTrue(os.path.isdir(os.path.join(sp_dir, "Complementary")))
         self.assertEqual(im.read_active_shader(self.tmp.name), "Complementary")
 
         # Delete confirmed -> removes folder & disables active shader
         with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
-            rows["Complementary"].delete_shader()
+            rows["Complementary"].delete()
         self.assertFalse(os.path.exists(os.path.join(sp_dir, "Complementary")))
         self.assertIsNone(im.read_active_shader(self.tmp.name))
         self.assertEqual(self.panel.shader_count_lbl.text(), "1")
@@ -468,6 +468,27 @@ class InstalledModsPanelTests(unittest.TestCase):
         with mock.patch.object(im, "safe_open_path") as opened:
             self.panel.btn_shader_folder.click()
         opened.assert_called_once_with(sp_dir)
+
+    @unittest.skipUnless(os.name == "nt", "Windows file locks")
+    def test_a_world_in_use_is_not_half_deleted(self):
+        region = os.path.join(self.tmp.name, "saves", "Home", "region")
+        os.makedirs(region)
+        for name in ("a.mca", "b.mca"):
+            with open(os.path.join(region, name), "wb") as f:
+                f.write(b"x")
+        with mock.patch.object(self.panel, "_start_mod_workers"):
+            self.panel.load_mods(self.mods_dir)
+        self.panel.refresh_worlds()
+        self.panel.world_list.setCurrentRow(0)
+        with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes), \
+             mock.patch.object(QMessageBox, "warning") as warned:
+            with open(os.path.join(region, "b.mca"), "rb"):
+                self.panel.delete_selected_world()
+            warned.assert_called_once()
+            self.assertEqual(sorted(os.listdir(region)), ["a.mca", "b.mca"])
+            self.panel.world_list.setCurrentRow(0)
+            self.panel.delete_selected_world()
+        self.assertEqual(os.listdir(os.path.join(self.tmp.name, "saves")), [])
 
     def test_theme_language_and_crash_tab_index(self):
         emerald = theme_manager.get_theme("emerald_lush")["primary_light"]

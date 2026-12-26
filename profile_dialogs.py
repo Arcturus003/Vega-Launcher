@@ -866,7 +866,8 @@ class AddProfileDialog(QDialog):
         self.import_status_lbl.setVisible(True)
         self.import_status_lbl.setText(tx("Starting import...", "İçe aktarma başlatılıyor..."))
 
-        self._import_worker = InstanceImportWorkerThread(info, target_dir, parent=self)
+        self._import_worker = InstanceImportWorkerThread(info, target_dir, parent=self,
+                                                         existing_profiles=getattr(parent, "profiles", None))
         self._import_worker.progress.connect(self._on_import_progress)
         self._import_worker.finished_import.connect(self._on_import_finished)
         self._import_worker.start()
@@ -1000,6 +1001,7 @@ class AddProfileDialog(QDialog):
                 "name": self.imported_data.get("name", ""),
                 "version": self.imported_data.get("version", ""),
                 "loader": self.imported_data.get("loader", "vanilla"),
+                "loader_version": self.imported_data.get("loader_version", ""),
                 "ram": self.imported_data.get("ram", 4096),
                 "imported_path": self.imported_data.get("path", "")
             }

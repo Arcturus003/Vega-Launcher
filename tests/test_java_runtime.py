@@ -168,6 +168,15 @@ class RuntimeProvisionerTests(unittest.TestCase):
         self.assertEqual(find("1.21.1", "vanilla"), "1.21.1")
         self.assertIsNone(find("", "fabric"))
 
+    def test_find_installed_loader_prefers_the_newest_or_the_asked_one(self):
+        for vid in ("neoforge-21.1.77", "neoforge-21.1.228", "fabric-loader-0.9.3-1.20.1", "fabric-loader-0.16.10-1.20.1"):
+            _install_version(self.mc, vid)
+        find = self.prov.find_installed_loader_version
+        self.assertEqual(find("1.21.1", "neoforge"), "neoforge-21.1.228")
+        self.assertEqual(find("1.20.1", "fabric"), "fabric-loader-0.16.10-1.20.1")
+        self.assertEqual(find("1.20.1", "fabric", loader_version="0.9.3"), "fabric-loader-0.9.3-1.20.1")
+        self.assertIsNone(find("1.20.1", "fabric", loader_version="0.16.1"))
+
     def test_resolve_forge_version_id(self):
         _install_version(self.mc, "1.20.1-forge-47.4.0")
         self.assertEqual(resolve_forge_version_id(self.mc, "1.20.1", "47.4.0"), "1.20.1-forge-47.4.0")
@@ -197,6 +206,13 @@ class RuntimeProvisionerTests(unittest.TestCase):
                 self.assertEqual(out, f"{loader}-id")
         self.assertEqual([c[0] for c in self.backend.calls], ["fabric", "quilt", "forge", "neoforge"])
         self.assertTrue(all(c[2] == "9.9" and c[3] == "C:/java.exe" for c in self.backend.calls))
+
+    def test_quilt_installer_never_runs_on_java_8(self):
+        with mock.patch.object(RuntimeProvisioner, "ensure_java_runtime", return_value="j") as ensure:
+            for loader, mc in (("quilt", "1.16.5"), ("quilt", "1.21.1"), ("fabric", "1.16.5")):
+                self.prov.install_client_runtime(RuntimeSpec(mc, loader))
+        self.assertEqual([c.args[0] for c in ensure.call_args_list], ["1.20.1", "1.21.1", "1.16.5"])
+        self.assertEqual(self.backend.calls[0][1], "1.16.5")
 
     def test_vanilla_and_unknown_loader_install_vanilla_with_forward_only_progress(self):
         progress = []

@@ -229,13 +229,15 @@ class LaunchFlowTests(unittest.TestCase):
         self._assert_play_restored()
         self.w._do_launch.assert_not_called()
 
-    def test_launch_error_resets_state(self):
-        self._launching()
-        self.w._is_game_running = True
-        self.w.on_launch_error("boom")
-        self._assert_play_restored()
-        self.assertFalse(self.w._is_game_running)
-        self.assertIn("boom", self.w.statusBar().currentMessage())
+    def test_play_waits_for_a_running_mod_update(self):
+        self.w.get_selected_profile = lambda: ("p", {"path": "x"})
+        self.w.installed_mods_panel = mock.Mock(is_updating_mods=mock.Mock(return_value=True))
+        self.w._continue_launch = mock.Mock()
+        with mock.patch("launch_flow.QMessageBox.information") as told:
+            self.w.on_play()
+        told.assert_called_once()
+        self.w._continue_launch.assert_not_called()
+        self.assertFalse(self.w._is_launching)
 
 
 class EngineInstallDialogTests(unittest.TestCase):
@@ -251,8 +253,14 @@ class EngineInstallDialogTests(unittest.TestCase):
         from engine_installer import EngineInstallDialog
         d = EngineInstallDialog({"name": "P", "version": "1.20.1", "loader": "neoforge"}, "p", self.main)
         items = [d.engine_combo.itemText(i) for i in range(d.engine_combo.count())]
-        self.assertEqual(items, ["Fabric", "Forge"])
+        self.assertEqual(items, ["Fabric", "Forge", "Quilt"])
         self.assertEqual(d.engine_combo.currentText(), "Forge")
+        d.deleteLater()
+
+    def test_quilt_profile_keeps_quilt_selected(self):
+        from engine_installer import EngineInstallDialog
+        d = EngineInstallDialog({"name": "P", "version": "quilt-loader-0.26.0-1.20.1", "loader": "quilt"}, "p", self.main)
+        self.assertEqual(d.engine_combo.currentText(), "Quilt")
         d.deleteLater()
 
     def test_install_runs_runtime_thread_and_saves_result(self):

@@ -1002,16 +1002,18 @@ class ModItemWidget(QWidget):
 _SCREENSHOT_ICON_CACHE = {}
 
 
-class ResourcePackItemWidget(QWidget):
-    def __init__(self, pack_path, pack_name, size_text, enabled, options_path, parent_panel, lang="tr"):
+class _PackItemWidget(QWidget):
+    """One row of the resource pack or shader list. Subclasses say what switching it on and deleting it means."""
+    FOLDER = ""
+    ON_BADGE = False  # a green badge instead of plain text while on
+
+    def __init__(self, path, name, size_text, on, parent_panel, lang="tr"):
         super().__init__()
         self.setObjectName("ModItemRow")
         self.setAttribute(Qt.WA_StyledBackground, True)
-        self.pack_path = pack_path
-        self.pack_name = pack_name
-        self.size_text = size_text
-        self.is_enabled = bool(enabled)
-        self.options_path = options_path
+        self.path = path
+        self.name = name
+        self.is_on = bool(on)
         self.parent_panel = parent_panel
         self.lang = lang
 
@@ -1022,9 +1024,9 @@ class ResourcePackItemWidget(QWidget):
         self.setFixedHeight(_MOD_ROW_HEIGHT)
 
         # AD column
-        self.name_lbl = QLabel(pack_name)
+        self.name_lbl = QLabel(name)
         self.name_lbl.setObjectName("ModNameLbl")
-        self.name_lbl.setToolTip(pack_path)
+        self.name_lbl.setToolTip(path)
         self.name_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         layout.addWidget(self.name_lbl, 1)
 
@@ -1036,180 +1038,15 @@ class ResourcePackItemWidget(QWidget):
         layout.addWidget(self.size_lbl, 0)
 
         # DURUM column
-        self.status_lbl = QLabel("")
-        self.status_lbl.setObjectName("ModStatusLbl")
-        self.status_lbl.setFixedWidth(_COL_STATUS_W)
-        self.status_lbl.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        layout.addWidget(self.status_lbl, 0)
-
-        # AKTİF column: centered 18x18 checkbox-style toggle
-        active_wrap = QWidget()
-        active_wrap.setFixedWidth(_COL_ACTIVE_W)
-        active_lay = QHBoxLayout(active_wrap)
-        active_lay.setContentsMargins(0, 0, 0, 0)
-        active_lay.setAlignment(Qt.AlignCenter)
-
-        self.toggle_btn = QPushButton()
-        self.toggle_btn.setObjectName("ModToggleBtn")
-        self.toggle_btn.setFixedSize(18, 18)
-        self.toggle_btn.setCursor(Qt.PointingHandCursor)
-        self.toggle_btn.clicked.connect(lambda checked=False: self.toggle_pack())
-        active_lay.addWidget(self.toggle_btn)
-        layout.addWidget(active_wrap, 0)
-
-        # Delete button at end of row
-        del_wrap = QWidget()
-        del_wrap.setFixedWidth(_COL_DEL_W)
-        del_lay = QHBoxLayout(del_wrap)
-        del_lay.setContentsMargins(0, 0, 0, 0)
-        del_lay.setAlignment(Qt.AlignCenter)
-
-        self.del_btn = QPushButton()
-        self.del_btn.setObjectName("ModDelBtn")
-        self.del_btn.setIcon(_trash_icon())
-        self.del_btn.setIconSize(QSize(14, 14))
-        self.del_btn.setFixedSize(26, 26)
-        self.del_btn.setCursor(Qt.PointingHandCursor)
-        self.del_btn.setToolTip(tx("Delete Resource Pack", "Kaynak Paketini Sil", self.lang))
-        self.del_btn.clicked.connect(lambda checked=False: self.delete_pack())
-        del_lay.addWidget(self.del_btn)
-        layout.addWidget(del_wrap, 0)
-
-        self.update_toggle_style()
-
-    def sizeHint(self):
-        return QSize(100, _MOD_ROW_HEIGHT)
-
-    def update_toggle_style(self):
-        if self.is_enabled:
-            self.toggle_btn.setText("✓")
-            self.toggle_btn.setToolTip(tx("Disable Resource Pack", "Kaynak Paketini Devre Dışı Bırak", self.lang))
-            self.status_lbl.setText(tx("Enabled", "Etkin", self.lang))
-            _set_style_prop(self.toggle_btn, "state", "on")
-            _set_style_prop(self.name_lbl, "state", "on")
-            _set_style_prop(self.size_lbl, "state", "on")
-            _set_style_prop(self.status_lbl, "state", "on")
-        else:
-            self.toggle_btn.setText("")
-            self.toggle_btn.setToolTip(tx("Enable Resource Pack", "Kaynak Paketini Etkinleştir", self.lang))
-            self.status_lbl.setText(tx("Inactive", "Pasif", self.lang))
-            _set_style_prop(self.toggle_btn, "state", "off")
-            _set_style_prop(self.name_lbl, "state", "off")
-            _set_style_prop(self.size_lbl, "state", "off")
-            _set_style_prop(self.status_lbl, "state", "off")
-
-    def set_language(self, lang="tr"):
-        self.lang = lang
-        self.update_toggle_style()
-        if hasattr(self, "del_btn"):
-            self.del_btn.setToolTip(tx("Delete Resource Pack", "Kaynak Paketini Sil", lang))
-
-    def toggle_pack(self):
-        if not self.options_path:
-            return
-        new_state = not self.is_enabled
-        try:
-            set_resource_pack_enabled(self.options_path, self.pack_name, new_state)
-            self.is_enabled = new_state
-            self.update_toggle_style()
-            try:
-                from sound_manager import SoundManager
-                if self.is_enabled:
-                    SoundManager.get_instance().play_lever_on()
-                else:
-                    SoundManager.get_instance().play_lever_off()
-            except Exception:
-                pass
-        except Exception as e:
-            err_msg = tx(f"Could not update resource pack state:\n{e}", f"Kaynak paketi durumu değiştirilemedi:\n{e}", self.lang)
-            QMessageBox.warning(self, tx("Error", "Hata", self.lang), err_msg)
-
-    def delete_pack(self):
-        import shutil
-        title = tx("Confirm", "Onay", self.lang)
-        msg = tx(
-            f"Are you sure you want to delete resource pack '{self.pack_name}'?",
-            f"'{self.pack_name}' kaynak paketini silmek istediğinize emin misiniz?",
-            self.lang,
-        )
-        if QMessageBox.question(self, title, msg, QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
-            return
-        try:
-            from sound_manager import SoundManager
-            SoundManager.get_instance().play_break()
-        except Exception:
-            pass
-        try:
-            root = self.parent_panel._get_profile_root()
-            rp_root = os.path.realpath(os.path.join(root, "resourcepacks")) if root else ""
-            target_real = os.path.realpath(self.pack_path)
-            if not rp_root or not target_real.startswith(rp_root + os.sep):
-                return
-            if os.path.isdir(target_real):
-                shutil.rmtree(target_real)
-            else:
-                os.remove(target_real)
-            if self.is_enabled and self.options_path and os.path.isfile(self.options_path):
-                try:
-                    set_resource_pack_enabled(self.options_path, self.pack_name, False)
-                except OSError:
-                    pass
-            self.parent_panel.refresh_resource_packs()
-        except Exception as e:
-            try:
-                from sound_manager import SoundManager
-                SoundManager.get_instance().play_error()
-            except Exception:
-                pass
-            err_msg = tx(f"Could not delete resource pack:\n{e}", f"Kaynak paketi silinemedi:\n{e}", self.lang)
-            QMessageBox.warning(self, tx("Error", "Hata", self.lang), err_msg)
-
-
-class ShaderPackItemWidget(QWidget):
-    def __init__(self, shader_path, shader_name, size_text, active, parent_panel, lang="tr"):
-        super().__init__()
-        self.setObjectName("ModItemRow")
-        self.setAttribute(Qt.WA_StyledBackground, True)
-        self.shader_path = shader_path
-        self.shader_name = shader_name
-        self.size_text = size_text
-        self.is_active = bool(active)
-        self.parent_panel = parent_panel
-        self.lang = lang
-
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(10, 0, 10, 0)
-        layout.setSpacing(10)
-        layout.setAlignment(Qt.AlignVCenter)
-        self.setFixedHeight(_MOD_ROW_HEIGHT)
-
-        # AD column
-        self.name_lbl = QLabel(shader_name)
-        self.name_lbl.setObjectName("ModNameLbl")
-        self.name_lbl.setToolTip(shader_path)
-        self.name_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        layout.addWidget(self.name_lbl, 1)
-
-        # BOYUT column
-        self.size_lbl = QLabel(size_text)
-        self.size_lbl.setObjectName("ModVerLbl")
-        self.size_lbl.setFixedWidth(_COL_VER_W)
-        self.size_lbl.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        layout.addWidget(self.size_lbl, 0)
-
-        # DURUM column: green "Aktif" badge or muted inactive label
         status_wrap = QWidget()
         status_wrap.setFixedWidth(_COL_STATUS_W)
         status_lay = QHBoxLayout(status_wrap)
         status_lay.setContentsMargins(0, 0, 0, 0)
         status_lay.setSpacing(0)
         status_lay.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-
         self.active_badge = QLabel("")
         self.active_badge.setObjectName("ShaderActiveBadge")
-        self.active_badge.hide()
         status_lay.addWidget(self.active_badge)
-
         self.status_lbl = QLabel("")
         self.status_lbl.setObjectName("ModStatusLbl")
         status_lay.addWidget(self.status_lbl)
@@ -1222,12 +1059,11 @@ class ShaderPackItemWidget(QWidget):
         active_lay = QHBoxLayout(active_wrap)
         active_lay.setContentsMargins(0, 0, 0, 0)
         active_lay.setAlignment(Qt.AlignCenter)
-
         self.toggle_btn = QPushButton()
         self.toggle_btn.setObjectName("ModToggleBtn")
         self.toggle_btn.setFixedSize(18, 18)
         self.toggle_btn.setCursor(Qt.PointingHandCursor)
-        self.toggle_btn.clicked.connect(lambda checked=False: self.toggle_shader())
+        self.toggle_btn.clicked.connect(lambda checked=False: self.toggle())
         active_lay.addWidget(self.toggle_btn)
         layout.addWidget(active_wrap, 0)
 
@@ -1237,84 +1073,73 @@ class ShaderPackItemWidget(QWidget):
         del_lay = QHBoxLayout(del_wrap)
         del_lay.setContentsMargins(0, 0, 0, 0)
         del_lay.setAlignment(Qt.AlignCenter)
-
         self.del_btn = QPushButton()
         self.del_btn.setObjectName("ModDelBtn")
         self.del_btn.setIcon(_trash_icon())
         self.del_btn.setIconSize(QSize(14, 14))
         self.del_btn.setFixedSize(26, 26)
         self.del_btn.setCursor(Qt.PointingHandCursor)
-        self.del_btn.setToolTip(tx("Delete Shader", "Shaderı Sil", self.lang))
-        self.del_btn.clicked.connect(lambda checked=False: self.delete_shader())
+        self.del_btn.clicked.connect(lambda checked=False: self.delete())
         del_lay.addWidget(self.del_btn)
         layout.addWidget(del_wrap, 0)
 
-        self.update_toggle_style()
+        self.set_language(lang)
+
+    def _texts(self) -> dict:
+        """on, enable, disable, delete, confirm, toggle_failed, delete_failed in the current language."""
+        raise NotImplementedError
+
+    def _switch(self, root: str, on: bool):
+        raise NotImplementedError
+
+    def _refresh_list(self):
+        raise NotImplementedError
 
     def sizeHint(self):
         return QSize(100, _MOD_ROW_HEIGHT)
 
-    def set_active(self, active: bool):
-        self.is_active = bool(active)
-        self.update_toggle_style()
-
-    def update_toggle_style(self):
-        if self.is_active:
-            self.toggle_btn.setText("✓")
-            self.toggle_btn.setToolTip(tx("Disable Shader", "Shaderı Kapat", self.lang))
-            self.active_badge.setText(tx("Active", "Aktif", self.lang))
-            self.active_badge.show()
-            self.status_lbl.hide()
-            _set_style_prop(self.toggle_btn, "state", "on")
-            _set_style_prop(self.name_lbl, "state", "on")
-            _set_style_prop(self.size_lbl, "state", "on")
-            _set_style_prop(self.status_lbl, "state", "on")
-        else:
-            self.toggle_btn.setText("")
-            self.toggle_btn.setToolTip(tx("Enable Shader", "Shaderı Etkinleştir", self.lang))
-            self.active_badge.hide()
-            self.status_lbl.setText(tx("Inactive", "Pasif", self.lang))
-            self.status_lbl.show()
-            _set_style_prop(self.toggle_btn, "state", "off")
-            _set_style_prop(self.name_lbl, "state", "off")
-            _set_style_prop(self.size_lbl, "state", "off")
-            _set_style_prop(self.status_lbl, "state", "off")
+    def set_active(self, on: bool):
+        self.is_on = bool(on)
+        texts = self._texts()
+        state = "on" if self.is_on else "off"
+        self.toggle_btn.setText("✓" if self.is_on else "")
+        self.toggle_btn.setToolTip(texts["disable" if self.is_on else "enable"])
+        self.active_badge.setText(texts["on"])
+        self.active_badge.setVisible(self.is_on and self.ON_BADGE)
+        self.status_lbl.setText(texts["on"] if self.is_on else tx("Inactive", "Pasif", self.lang))
+        self.status_lbl.setVisible(not (self.is_on and self.ON_BADGE))
+        for w in (self.toggle_btn, self.name_lbl, self.size_lbl, self.status_lbl):
+            _set_style_prop(w, "state", state)
 
     def set_language(self, lang="tr"):
         self.lang = lang
-        self.update_toggle_style()
-        if hasattr(self, "del_btn"):
-            self.del_btn.setToolTip(tx("Delete Shader", "Shaderı Sil", lang))
+        self.set_active(self.is_on)
+        self.del_btn.setToolTip(self._texts()["delete"])
 
-    def toggle_shader(self):
+    def toggle(self):
         root = self.parent_panel._get_profile_root()
         if not root:
             return
-        target = None if self.is_active else self.shader_name
+        on = not self.is_on
         try:
-            set_active_shader(root, target)
-            self.parent_panel._sync_active_shader_rows(target)
-            try:
-                from sound_manager import SoundManager
-                if target:
-                    SoundManager.get_instance().play_lever_on()
-                else:
-                    SoundManager.get_instance().play_lever_off()
-            except Exception:
-                pass
+            self._switch(root, on)
         except Exception as e:
-            err_msg = tx(f"Could not update shader state:\n{e}", f"Shader durumu değiştirilemedi:\n{e}", self.lang)
-            QMessageBox.warning(self, tx("Error", "Hata", self.lang), err_msg)
+            QMessageBox.warning(self, tx("Error", "Hata", self.lang), f"{self._texts()['toggle_failed']}\n{e}")
+            return
+        self.set_active(on)
+        try:
+            from sound_manager import SoundManager
+            if on:
+                SoundManager.get_instance().play_lever_on()
+            else:
+                SoundManager.get_instance().play_lever_off()
+        except Exception:
+            pass
 
-    def delete_shader(self):
+    def delete(self):
         import shutil
-        title = tx("Confirm", "Onay", self.lang)
-        msg = tx(
-            f"Are you sure you want to delete shader '{self.shader_name}'?",
-            f"'{self.shader_name}' shaderını silmek istediğinize emin misiniz?",
-            self.lang,
-        )
-        if QMessageBox.question(self, title, msg, QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+        if QMessageBox.question(self, tx("Confirm", "Onay", self.lang), self._texts()["confirm"],
+                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
         try:
             from sound_manager import SoundManager
@@ -1323,28 +1148,73 @@ class ShaderPackItemWidget(QWidget):
             pass
         try:
             root = self.parent_panel._get_profile_root()
-            sp_root = os.path.realpath(os.path.join(root, "shaderpacks")) if root else ""
-            target_real = os.path.realpath(self.shader_path)
-            if not sp_root or not os.path.normcase(target_real).startswith(os.path.normcase(sp_root) + os.sep):
+            folder = os.path.realpath(os.path.join(root, self.FOLDER)) if root else ""
+            target = os.path.realpath(self.path)
+            if not folder or not os.path.normcase(target).startswith(os.path.normcase(folder) + os.sep):
                 return
-            if os.path.isdir(target_real):
-                shutil.rmtree(target_real)
+            if os.path.isdir(target):
+                shutil.rmtree(target)
             else:
-                os.remove(target_real)
-            if self.is_active or read_active_shader(root) == self.shader_name:
+                os.remove(target)
+            if self.is_on:
                 try:
-                    set_active_shader(root, None)
+                    self._switch(root, False)
                 except OSError:
                     pass
-            self.parent_panel.refresh_shaders()
+            self._refresh_list()
         except Exception as e:
             try:
                 from sound_manager import SoundManager
                 SoundManager.get_instance().play_error()
             except Exception:
                 pass
-            err_msg = tx(f"Could not delete shader:\n{e}", f"Shader silinemedi:\n{e}", self.lang)
-            QMessageBox.warning(self, tx("Error", "Hata", self.lang), err_msg)
+            QMessageBox.warning(self, tx("Error", "Hata", self.lang), f"{self._texts()['delete_failed']}\n{e}")
+
+
+class ResourcePackItemWidget(_PackItemWidget):
+    FOLDER = "resourcepacks"
+
+    def _texts(self):
+        return {
+            "on": tx("Enabled", "Etkin", self.lang),
+            "enable": tx("Enable Resource Pack", "Kaynak Paketini Etkinleştir", self.lang),
+            "disable": tx("Disable Resource Pack", "Kaynak Paketini Devre Dışı Bırak", self.lang),
+            "delete": tx("Delete Resource Pack", "Kaynak Paketini Sil", self.lang),
+            "confirm": tx(f"Are you sure you want to delete resource pack '{self.name}'?",
+                          f"'{self.name}' kaynak paketini silmek istediğinize emin misiniz?", self.lang),
+            "toggle_failed": tx("Could not update resource pack state:", "Kaynak paketi durumu değiştirilemedi:", self.lang),
+            "delete_failed": tx("Could not delete resource pack:", "Kaynak paketi silinemedi:", self.lang),
+        }
+
+    def _switch(self, root, on):
+        set_resource_pack_enabled(os.path.join(root, "options.txt"), self.name, on)
+
+    def _refresh_list(self):
+        self.parent_panel.refresh_resource_packs()
+
+
+class ShaderPackItemWidget(_PackItemWidget):
+    FOLDER = "shaderpacks"
+    ON_BADGE = True
+
+    def _texts(self):
+        return {
+            "on": tx("Active", "Aktif", self.lang),
+            "enable": tx("Enable Shader", "Shaderı Etkinleştir", self.lang),
+            "disable": tx("Disable Shader", "Shaderı Kapat", self.lang),
+            "delete": tx("Delete Shader", "Shaderı Sil", self.lang),
+            "confirm": tx(f"Are you sure you want to delete shader '{self.name}'?",
+                          f"'{self.name}' shaderını silmek istediğinize emin misiniz?", self.lang),
+            "toggle_failed": tx("Could not update shader state:", "Shader durumu değiştirilemedi:", self.lang),
+            "delete_failed": tx("Could not delete shader:", "Shader silinemedi:", self.lang),
+        }
+
+    def _switch(self, root, on):
+        set_active_shader(root, self.name if on else None)
+        self.parent_panel._sync_active_shader_rows(self.name if on else None)  # only one shader is on at a time
+
+    def _refresh_list(self):
+        self.parent_panel.refresh_shaders()
 
 
 class _CountTabButton(QPushButton):
@@ -2149,6 +2019,10 @@ class InstalledModsPanel(QWidget):
                 self.update_all_btn.setEnabled(True)
                 self.update_all_btn.setText(f"{tx('Update all', 'Tümünü güncelle', self.lang)} ({len(self._update_files)})")
 
+    def is_updating_mods(self, profile_path: str) -> bool:
+        t = getattr(self, "_apply_thread", None)
+        return _thread_alive(t) and os.path.normcase(t.mods_dir) == os.path.normcase(os.path.join(profile_path, "mods"))
+
     def _update_all_mods(self):
         files = dict(getattr(self, "_update_files", {}))
         if not files or not self.current_dir or _thread_alive(getattr(self, "_apply_thread", None)):
@@ -2535,9 +2409,7 @@ class InstalledModsPanel(QWidget):
             item = QListWidgetItem(self.rp_list)
             item.setSizeHint(QSize(100, _MOD_ROW_HEIGHT))
             item.setData(Qt.UserRole, path)
-            w = ResourcePackItemWidget(
-                path, name, size_text, name in enabled_set, options_path, self, lang=self.lang
-            )
+            w = ResourcePackItemWidget(path, name, size_text, name in enabled_set, self, lang=self.lang)
             self.rp_list.setItemWidget(item, w)
 
     def open_mods_folder(self):
@@ -2602,7 +2474,7 @@ class InstalledModsPanel(QWidget):
         for i in range(self.shader_list.count()):
             w = self.shader_list.itemWidget(self.shader_list.item(i))
             if w and hasattr(w, "set_active"):
-                w.set_active(bool(active_name) and w.shader_name == active_name)
+                w.set_active(bool(active_name) and w.name == active_name)
 
     def refresh_shaders(self):
         self.shader_list.clear()
@@ -2754,7 +2626,8 @@ class InstalledModsPanel(QWidget):
         safe_open_path(saves_dir)
 
     def delete_selected_world(self):
-        import shutil
+        from backup_manager import is_world_dir_locked
+        from profile_store import delete_folder
         item = self.world_list.currentItem()
         w_path = item.data(Qt.UserRole) if item else None
         if not w_path or not os.path.exists(w_path):
@@ -2775,11 +2648,11 @@ class InstalledModsPanel(QWidget):
                 SoundManager.get_instance().play_break()
             except Exception:
                 pass
-            try:
-                shutil.rmtree(w_real)
-                self.refresh_worlds()
-            except Exception as e:
-                QMessageBox.warning(self, tx("Error", "Hata"), str(e))
+            if is_world_dir_locked(w_real) or not delete_folder(w_real):
+                QMessageBox.warning(self, tx("Failed to Delete", "Silinemedi"),
+                                    tx("The world is in use, so nothing was deleted. Close the game and try again.",
+                                       "Dünya kullanımda, bu yüzden hiçbir şey silinmedi. Oyunu kapatıp tekrar dene."))
+            self.refresh_worlds()
 
     def refresh_screenshots(self):
         import datetime

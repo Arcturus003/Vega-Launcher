@@ -25,21 +25,6 @@ class LaunchFlowMixin:
             self.action_bar.play_btn.setEnabled(True)
             self.action_bar.play_btn.setText(tx("PLAY", "OYNA"))
 
-    def on_launch_error(self, msg: str = ""):
-        self._is_launching = False
-        self._is_game_running = False
-        if hasattr(self, 'particle_overlay') and self.particle_overlay:
-            if self.isVisible() and not self.isMinimized():
-                self.particle_overlay.resume()
-        if hasattr(self, 'sound_mgr') and self.sound_mgr:
-            self.sound_mgr.play_error()
-        if hasattr(self, 'action_bar'):
-            self.action_bar.play_btn.setEnabled(True)
-            self.action_bar.play_btn.setText(tx("PLAY", "OYNA"))
-            self.action_bar.progress.setVisible(False)
-        if msg:
-            self.statusBar().showMessage(tx(f"Launch error: {msg}", f"Başlatma hatası: {msg}"))
-
     def prewarm_launch(self):
         """Pay the first-Play costs (minecraft_launcher_lib import ~0.5 s, `java -version` ~0.7 s)
         in the background after startup instead of freezing the window when Play is pressed.
@@ -76,6 +61,14 @@ class LaunchFlowMixin:
                     tx("Warning", "Uyarı"),
                     tx("Please select a profile.", "Lütfen bir profil seçin.")
                 )
+                return
+
+            panel = getattr(self, "installed_mods_panel", None)
+            if panel and panel.is_updating_mods(pdata.get("path", "")):
+                self._is_launching = False
+                QMessageBox.information(self, tx("Info", "Bilgi"),
+                                        tx("The mods of this profile are being updated. Please wait.",
+                                           "Bu profilin modları güncelleniyor. Lütfen bekleyin."))
                 return
 
             if hasattr(self, 'action_bar'):
@@ -452,8 +445,6 @@ class LaunchFlowMixin:
         self._is_game_running = True
         if hasattr(self, 'particle_overlay') and self.particle_overlay:
             self.particle_overlay.pause()
-        if hasattr(self, '_launch_splash'):
-            self._launch_splash.close()
         if hasattr(self, 'action_bar'):
             self.action_bar.play_btn.setText(tx("IN GAME", "OYUNDA"))
         self.statusBar().showMessage(tx("Game is running...", "Oyun çalışıyor..."))
@@ -505,9 +496,12 @@ class LaunchFlowMixin:
         self.showNormal()
         self.show()
         self.profile_session.add_playtime(pid, elapsed_seconds, self.ms_login, self.settings)
+        exit_code = getattr(getattr(self, "tracker_thread", None), "exit_code", 0) or 0
+        crashed_item = self._get_profile_item(pid) if exit_code != 0 else None
+        if crashed_item:  # the panel below must show the crashed profile, not one picked while playing
+            self.profile_list.setCurrentItem(crashed_item)
         self.on_profile_selected(force=True)
 
-        exit_code = getattr(getattr(self, "tracker_thread", None), "exit_code", 0) or 0
         if exit_code != 0:
             started_at = time.time() - elapsed_seconds - 10  # a little slack; older reports belong to other runs
             pdata = self.profiles.get(pid, {})
@@ -520,11 +514,7 @@ class LaunchFlowMixin:
                     self.crash_modal.show()
                 except Exception as diag_err:
                     print(f"[CrashDetective] Error launching modal: {diag_err}")
-            if hasattr(self, "installed_mods_panel"):
-                if profile_path and os.path.exists(profile_path):
-                    self.installed_mods_panel.current_dir = os.path.join(profile_path, "mods")
-                    self.installed_mods_panel.pdata = pdata
-                    self.installed_mods_panel.pid = pid
+            if crashed_item:
                 self.installed_mods_panel.show_crash_analysis(exit_code=exit_code, since=started_at)
             self.statusBar().showMessage(
                 tx(f"Game crashed (Code: {exit_code}) — Crash Detective opened.", f"Oyun hata ile kapandı (Kod: {exit_code}) — Kaza Dedektifi açıldı.")

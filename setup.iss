@@ -1,5 +1,5 @@
 ﻿; MyAppVersion version_info.py icindeki __version__ ile AYNI olmalidir (bkz. RELEASING.md)
-#define MyAppVersion "3.0.2"
+#define MyAppVersion "3.0.3"
 ; Onizleme derlemeleri bunlari /D ile degistirir; gercek kurulumda dokunma.
 #ifndef MyAppId
   #define MyAppId "Vega Launcher"
@@ -61,8 +61,8 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [CustomMessages]
 ; Her surumde guncelle: guncelleme ekranindaki "Bu surumde" notlari (%n = yeni satir)
-turkish.WhatsNew=· Modpack sunucuları açılıyor, Playit linki görünüyor%n· Sunucuyu bozan mod adıyla gösteriliyor%n· Java hata pencereleri artık çıkmıyor
-english.WhatsNew=· Modpack servers start and show their Playit link%n· The mod that breaks a server is named%n· Java error windows no longer pop up
+turkish.WhatsNew=· Microsoft girişi tarayıcıda kodla yapılıyor%n· Modpack kurma ve güncelleme daha güvenli%n· Sunucu açıklaması ve simgesi düzenlenebiliyor
+english.WhatsNew=· Microsoft sign-in uses a code in your browser%n· Safer modpack installs and updates%n· Server description and icon can be edited
 
 turkish.WindowTitle=Vega Launcher Kurulumu
 english.WindowTitle=Vega Launcher Setup

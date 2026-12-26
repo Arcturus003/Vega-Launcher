@@ -132,7 +132,7 @@ class InstallResult:
 PACK_SUBDIRS = ("mods", "config", "kubejs", "scripts", "defaultconfigs")
 # Folders a pack shares with the player: an update drops only the files the old version brought.
 SHARED_SUBDIRS = ("resourcepacks", "shaderpacks")
-PACK_FILES_LIST = ".vega_pack_files.json"  # those files, relative to the profile
+PACK_FILES_LIST = ".vega_pack_files.json"  # those files and the pack's mods, relative to the profile
 
 
 class TransactionalRollback:
@@ -237,6 +237,21 @@ def _write_pack_files(profile_dir: str, files: set[str]) -> None:
             json.dump(sorted(files), f)
     except OSError as err:  # the pack itself is installed; only the next update's clean-up suffers
         print(f"[Modpack] Could not save {path}: {err}")
+
+
+def _mod_names(profile_dir: str) -> set[str]:
+    """Mods in mods/ as "x.jar", switched-off ones too."""
+    try:
+        names = {n.removesuffix(".disabled") for n in os.listdir(os.path.join(profile_dir, "mods"))}
+    except OSError:
+        return set()
+    return {n for n in names if n.lower().endswith((".jar", ".zip"))}
+
+
+def mods_not_from_pack(profile_dir: str) -> Optional[list[str]]:
+    """Mods the player added, which a pack update deletes. None when the pack was installed before its mods were listed."""
+    pack = {rel.removeprefix("mods/") for rel in _read_pack_files(profile_dir) if rel.startswith("mods/")}
+    return sorted(_mod_names(profile_dir) - pack) if pack else None
 
 
 def _enabled_resource_packs(profile_dir: str) -> set[str]:
@@ -939,13 +954,16 @@ class ContentCatalog:
         files: list[dict],
         is_curseforge: bool,
         base_prof: str,
+        stage_dir: str,
         _emit_status: Callable[[str], None],
         _emit_val: Callable[[int, int], None],
         _cancelled: Callable[[], bool],
         cancel_item_msg: str,
         lang: str,
     ) -> list[str]:
+        """Files outside the pack folders go to stage_dir: TransactionalRollback does not cover their real place."""
         total = len(files)
+        cf_files = CurseForgeAPI.get_files([f.get("fileID") or f.get("fileId") for f in files]) if is_curseforge else {}
         completed = [0]
         lock = threading.Lock()
         failed_mods: list[str] = []
@@ -959,10 +977,13 @@ class ContentCatalog:
                 fid = file_info.get("fileID") or file_info.get("fileId")
                 if not pid or not fid:
                     return True, ""
-                api_dl = CurseForgeAPI.get_file_download_url(pid, fid)
+                known = cf_files.get(str(fid))
+                api_dl = known["url"] if known else CurseForgeAPI.get_file_download_url(pid, fid)
+                hashes = {"sha1": known["sha1"]} if known else {}
                 cf_url = api_dl or f"https://www.curseforge.com/api/v1/mods/{pid}/files/{fid}/download"
                 dl_url = cf_url
                 file_basename = f"{pid}-{fid}.jar"
+                target_root = base_prof
                 is_cf = True
             else:
                 path = file_info.get("path")
@@ -970,6 +991,9 @@ class ContentCatalog:
                 file_basename = os.path.basename(path) if path else (tx("Unknown File", "Bilinmeyen Dosya", lang))
                 if not path or not downloads:
                     return False, file_basename + (tx(" (No download link)", " (İndirme linki yok)", lang))
+                hashes = file_info.get("hashes") if isinstance(file_info.get("hashes"), dict) else {}
+                top = os.path.normpath(path).split(os.sep)[0].lower()
+                target_root = base_prof if top in PACK_SUBDIRS + SHARED_SUBDIRS else stage_dir
                 dl_url = None
                 is_cf = False
 
@@ -996,15 +1020,14 @@ class ContentCatalog:
                                 file_basename = parsed_name
                             target_path = os.path.abspath(os.path.join(base_prof, "mods", file_basename))
                         else:
-                            target_path = os.path.abspath(os.path.join(base_prof, file_info.get("path", "")))
+                            target_path = os.path.abspath(os.path.join(target_root, path))
                         # abspath, not realpath: under 15 parallel downloads realpath can return a "\\?\" prefixed path and fail the check.
 
-                        if not target_path.startswith(base_prof + os.sep):
+                        if not target_path.startswith(target_root + os.sep):
                             err_label = f"Project ID: {file_info.get('projectID')}" if is_cf else file_basename
                             return False, tx(f"{err_label} (Invalid file path)", f"{err_label} (Geçersiz dosya yolu)", lang)
                         os.makedirs(os.path.dirname(target_path), exist_ok=True)
 
-                        hashes = file_info.get("hashes") if isinstance(file_info.get("hashes"), dict) else {}
                         hash_algo = "sha512" if hashes.get("sha512") else ("sha1" if hashes.get("sha1") else None)
                         expected_hash = str(hashes.get(hash_algo) or "").lower() if hash_algo else ""
                         hasher = None
@@ -1179,8 +1202,9 @@ class ContentCatalog:
                 _emit_status(
                     tx(f"Reading requirements: MC {mc_version}, Loader: {new_version_id}", f"Gereksinimler okunuyor: MC {mc_version}, Yükleyici: {new_version_id}", lang)
                 )
+                stage_dir = os.path.abspath(os.path.join(tmpdirname, ".vega_staged"))
                 failed_mods = self._download_archive_entries(
-                    files, is_curseforge, base_prof, _emit_status, _emit_val, _cancelled, cancel_item_msg, lang
+                    files, is_curseforge, base_prof, stage_dir, _emit_status, _emit_val, _cancelled, cancel_item_msg, lang
                 )
 
                 if _cancelled():
@@ -1215,7 +1239,8 @@ class ContentCatalog:
                     tx("Copying settings, worlds, and config files...", "Ayarlar, Haritalar ve Config dosyaları kopyalanıyor...", lang)
                 )
                 _emit_val(0, 0)
-                if not _copy_overrides(tmpdirname, base_prof, is_update, undo_dir, _cancelled, override_dirs):
+                if not _copy_overrides(tmpdirname, base_prof, is_update, undo_dir, _cancelled,
+                                       (os.path.basename(stage_dir), *override_dirs)):
                     rollback_mgr.rollback()
                     return InstallResult(
                         ok=False,
@@ -1223,6 +1248,7 @@ class ContentCatalog:
                         rolled_back=rollback_mgr.rolled_back,
                     )
                 pack_files = _shared_files(base_prof) - not_from_pack
+                pack_files |= {f"mods/{n}" for n in _mod_names(base_prof)}
                 if is_update:
                     pack_files |= _keep_player_packs(base_prof)
 
@@ -1280,40 +1306,17 @@ class ContentCatalog:
     def extract_zip_safely(
         zip_path: str,
         target_dir: str,
-        pattern: Optional[Callable[[str], bool]] = None,
-        flatten: bool = False,
-    ) -> list[str]:
-        """
-        Safely extracts entries from a zip archive ensuring no path traversal (Zip Slip).
-        Returns a list of extracted file names.
-        """
-        extracted = []
+    ) -> None:
+        """Safely extracts entries from a zip archive ensuring no path traversal (Zip Slip)."""
         real_target = os.path.realpath(target_dir)
         os.makedirs(real_target, exist_ok=True)
         with zipfile.ZipFile(zip_path, "r") as zip_ref:
             for zip_info in zip_ref.infolist():
                 if zip_info.is_dir():
                     continue
-                filename = zip_info.filename
-                if pattern and not pattern(filename):
-                    continue
-                if flatten:
-                    base_name = os.path.basename(filename)
-                    if not base_name or ".." in base_name:
-                        continue
-                    dest = os.path.realpath(os.path.join(real_target, base_name))
-                    if not (dest.startswith(real_target + os.sep) or dest == real_target):
-                        continue
-                    zip_info.filename = base_name
+                dest = os.path.realpath(os.path.join(real_target, zip_info.filename))
+                if dest.startswith(real_target + os.sep):
                     zip_ref.extract(zip_info, real_target)
-                    extracted.append(base_name)
-                else:
-                    dest = os.path.realpath(os.path.join(real_target, filename))
-                    if not (dest.startswith(real_target + os.sep) or dest == real_target):
-                        continue
-                    zip_ref.extract(zip_info, real_target)
-                    extracted.append(filename)
-        return extracted
 
 
 DEFAULT_CATALOG = ContentCatalog()
@@ -1719,21 +1722,23 @@ def apply_mod_updates(mods_dir: str, updates: dict[str, dict[str, str]], downloa
     Returns (updated, failed, {held back: what it clashes with})."""
     import mod_compat
     failed: list[str] = []
-    ready: dict[str, tuple[str, str, str]] = {}  # real name -> (old path, new path, downloaded file)
+    downloads: dict[str, tuple[str, str]] = {}  # real name -> (new name, downloaded file)
+
+    def installed_path(real: str) -> Optional[str]:
+        path = os.path.join(mods_dir, real)
+        return next((p for p in (path, path + ".disabled") if os.path.isfile(p)), None)
+
     total = len(updates)
     try:
         for i, (real, info) in enumerate(updates.items(), 1):
             if is_cancelled and is_cancelled():
                 return [], failed, {}
-            old = os.path.join(mods_dir, real)
-            if not os.path.isfile(old):
-                old += ".disabled"
             new_name = info.get("filename") or ""
             tmp = os.path.join(mods_dir, real + ".vega-update")
-            ready[real] = (old, os.path.join(mods_dir, new_name + (".disabled" if old.endswith(".disabled") else "")), tmp)
+            downloads[real] = (new_name, tmp)
             try:
                 # Filename comes from the network: no paths, jars only.
-                if (not os.path.isfile(old) or not info.get("url") or os.path.basename(new_name) != new_name
+                if (not installed_path(real) or not info.get("url") or os.path.basename(new_name) != new_name
                         or "/" in new_name or "\\" in new_name or not new_name.lower().endswith(".jar")):
                     raise ValueError(new_name)
                 if not download(info["url"], tmp) or _sha1_file(tmp) != info.get("sha1"):
@@ -1743,17 +1748,24 @@ def apply_mod_updates(mods_dir: str, updates: dict[str, dict[str, str]], downloa
             if on_progress:
                 on_progress(i, total)
 
+        # Looked up after the downloads: the user may have switched off or deleted a mod meanwhile.
+        ready: dict[str, tuple[str, str, str]] = {}  # real name -> (old path, new path, downloaded file)
+        for real, (new_name, tmp) in downloads.items():
+            old = installed_path(real)
+            if old and real not in failed:
+                ready[real] = (old, os.path.join(mods_dir, new_name + (".disabled" if old.endswith(".disabled") else "")), tmp)
+
         # Disabled mods are not loaded, so they can neither clash nor satisfy anyone.
         installed = {n: mod_compat.read_mod_info(os.path.join(mods_dir, n), loader) or mod_compat.ModInfo()
                      for n in os.listdir(mods_dir) if n.lower().endswith(".jar")}
         incoming = {r: mod_compat.read_mod_info(tmp, loader) for r, (old, _dest, tmp) in ready.items()
-                    if r not in failed and not old.endswith(".disabled")}
+                    if not old.endswith(".disabled")}
         held = {r: "?" for r, info in incoming.items() if info is None}  # cannot be checked: keep the old one
         held.update(mod_compat.find_held_updates(installed, {r: i for r, i in incoming.items() if i}, platform or {}))
         if is_cancelled and is_cancelled():
             return [], failed, {}
 
-        done = [r for r in ready if r not in failed and r not in held]
+        done = [r for r in ready if r not in held]
         moves: list[tuple[str, str]] = []  # every rename so far, to be undone if a jar is locked (game open)
         try:
             for real in done:
@@ -1780,7 +1792,7 @@ def apply_mod_updates(mods_dir: str, updates: dict[str, dict[str, str]], downloa
                     pass  # not a .jar any more, so the game ignores it
         return done, failed, held
     finally:
-        for _old, _dest, tmp in ready.values():
+        for _name, tmp in downloads.values():
             try:
                 os.remove(tmp)
             except OSError:

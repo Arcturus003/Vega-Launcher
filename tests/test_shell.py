@@ -135,6 +135,54 @@ class WindowTests(unittest.TestCase):
         w.save_config()
         self.assertEqual(self._config()["settings"]["theme"], "x")
 
+    def _two_profiles(self):
+        for n in ("İstanbul", "IŞIK"):
+            path = os.path.join(self.w.profiles_dir, n)
+            os.makedirs(os.path.join(path, "mods"), exist_ok=True)
+            self.w.profile_session.create_profile(n, {"name": n, "ram": 2048, "version": "1.21.1", "path": path},
+                                                  self.w.ms_login, self.w.settings)
+        self.w.refresh_profile_list()
+
+    def test_profile_search_ignores_turkish_case(self):
+        self._two_profiles()
+        for text, pid in (("istanbul", "İstanbul"), ("ışık", "IŞIK")):
+            self.w.filter_profiles(text)
+            self.assertFalse(self.w._get_profile_item(pid).isHidden(), text)
+        self.assertTrue(self.w._get_profile_item("İstanbul").isHidden())
+        self.w.filter_profiles("")
+
+    def test_crash_selects_the_profile_that_crashed(self):
+        w = self.w
+        self._two_profiles()
+        w.profile_list.setCurrentItem(w._get_profile_item("İstanbul"))
+        w.on_profile_selected()
+        w.tracker_thread = mock.Mock(exit_code=1)
+        with mock.patch("crash_analyzer.VegaCrashDetectiveModal"), mock.patch.object(w, "isVisible", return_value=True), \
+             mock.patch.object(w, "show"), mock.patch.object(w, "showNormal"):
+            w.on_game_closed("IŞIK", 5)
+        w.tracker_thread = None
+        self.assertEqual((w.get_selected_profile()[0], w.installed_mods_panel.pid, w.hero_title.text()), ("IŞIK",) * 3)
+
+    def test_profile_is_not_deleted_while_the_game_runs(self):
+        w = self.w
+        self._two_profiles()
+        w.profile_list.setCurrentItem(w._get_profile_item("IŞIK"))
+        with mock.patch.object(w, "_is_game_running", True, create=True), mock.patch.object(self.main.QMessageBox, "warning") as warned:
+            w.delete_profile(confirmed=True)
+        warned.assert_called_once()
+        self.assertIn("IŞIK", w.profiles)
+        self.assertTrue(os.path.isdir(w.profiles["IŞIK"]["path"]))
+
+    def test_shortcut_goes_to_the_real_desktop(self):
+        self._two_profiles()
+        self.w.profile_list.setCurrentItem(self.w._get_profile_item("IŞIK"))
+        desk = os.path.join(self.tmp.name, "OneDrive", "Desktop")
+        os.makedirs(desk, exist_ok=True)
+        with mock.patch.object(self.main.QStandardPaths, "writableLocation", return_value=desk), \
+             mock.patch.object(self.main.QMessageBox, "information"), mock.patch.object(self.main.QMessageBox, "warning"):
+            self.w.create_profile_shortcut()
+        self.assertEqual(os.listdir(desk), ["IŞIK.lnk"])
+
     def test_profile_refresh_does_not_open_the_mods_drawer_on_other_pages(self):
         w = self.w
         w.profile_session.create_profile("p2", {"name": "Drawer", "ram": 2048, "version": "1.21.1",
@@ -153,6 +201,8 @@ class WindowTests(unittest.TestCase):
         w = self.w
         folder = os.path.join(self.tmp.name, "profiles", "Cancelled")
         os.makedirs(os.path.join(folder, "mods"))
+        w.dl_thread = mock.Mock(_cancelled=True, resolved_version_id=None)
+        self.addCleanup(delattr, w, "dl_thread")
         w.pending_modpack = ("Cancelled", folder, None, None, None, 4096)
         w.on_modpack_finished(False, "Modpack kurulumu iptal edildi.", "")
         self.assertFalse(os.path.exists(folder))
@@ -162,6 +212,48 @@ class WindowTests(unittest.TestCase):
         w.pending_modpack = ("Existing", kept, "p", "v", "pid", None)  # an update never deletes the profile
         w.on_modpack_finished(False, "iptal", "")
         self.assertTrue(os.path.exists(kept))
+
+        w.dl_thread = mock.Mock(_cancelled=False, resolved_version_id=None, last_result=None)
+        with mock.patch.object(self.main.QMessageBox, "critical") as err:  # a failed file's name is not a cancel
+            w.on_modpack_finished(False, "CancelBlockUpdate-1.0.jar", "")
+        err.assert_called_once()
+
+    def test_pack_update_names_the_players_mods_and_forgets_the_old_game_version(self):
+        w = self.w
+        prof = os.path.join(self.tmp.name, "profiles", "Upd")
+        os.makedirs(os.path.join(prof, "mods"))
+        for name in ("pack.jar", "mine.jar"):
+            open(os.path.join(prof, "mods", name), "wb").close()
+        with open(os.path.join(prof, ".vega_pack_files.json"), "w") as f:
+            f.write('["mods/pack.jar"]')
+        pdata = {"name": "Upd", "path": prof, "version": "fabric-loader-0.16.9-1.20.1", "game_version": "1.20.1",
+                 "loader": "fabric", "ram": 4096}
+        w.profiles["upd"] = pdata
+        self.addCleanup(w.profiles.pop, "upd", None)
+        with mock.patch.object(self.main.QMessageBox, "question", return_value=self.main.QMessageBox.No) as ask:
+            w.update_modpack("upd", "PACK", "v2")
+        self.assertIn("mine.jar", ask.call_args[0][2])
+        self.assertNotIn("pack.jar", ask.call_args[0][2])
+        w.pending_modpack = ("Upd", prof, "PACK", "v2", "upd", None)
+        with mock.patch.object(self.main.QMessageBox, "information"):
+            w.on_modpack_finished(True, "ok", "fabric-loader-0.16.9-1.21.1")
+        self.assertEqual(self.main.CompatibilityPolicy.for_profile(pdata, "mod").game_version, "1.21.1")
+
+    def test_download_button_text_follows_the_open_project(self):
+        panel = self.w.detail_panel
+        self.addCleanup(setattr, panel, "current_project", panel.current_project)
+        texts = []
+        for ptype in ("modpack", "mod"):
+            panel.current_project = {"project_type": ptype}
+            panel.reset_download_text()
+            texts.append(panel.download_btn.text())
+        self.assertNotEqual(*texts)
+        panel.current_project = {"project_type": "modpack"}
+        self.w.dl_thread = mock.Mock(last_result=mock.Mock(already_exists=True))
+        self.addCleanup(delattr, self.w, "dl_thread")
+        with mock.patch.object(self.main.QMessageBox, "information"):
+            self.w.on_download_finished(True, "ok")  # a mod download ends while a pack is open
+        self.assertEqual(panel.download_btn.text(), texts[0])
 
     def test_update_button_finds_the_profile_that_is_behind(self):
         w = self.w

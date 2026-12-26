@@ -159,6 +159,22 @@ class InstallArtifactTests(_Tmp):
                              ([], ["sodium-0.5.jar"], {}))
             self.assertEqual(os.listdir(self.mods), ["sodium-0.5.jar"])
 
+    def test_mod_switched_off_or_deleted_while_updating_stays_so(self):
+        new = b"PK\x05\x06" + b"\0" * 18  # an empty but valid jar
+        for n in "abc":
+            _write(os.path.join(self.mods, f"{n}-1.jar"), new)
+
+        def download(url, dest):
+            _write(dest, new)
+            if url == "c":  # the user acts while the last file downloads
+                os.rename(os.path.join(self.mods, "a-1.jar"), os.path.join(self.mods, "a-1.jar.disabled"))
+                os.remove(os.path.join(self.mods, "b-1.jar"))
+            return True
+        sha1 = hashlib.sha1(new).hexdigest()
+        updates = {f"{n}-1.jar": {"url": n, "filename": f"{n}-2.jar", "sha1": sha1} for n in "abc"}
+        self.assertEqual(mm.apply_mod_updates(self.mods, updates, download=download), (["a-1.jar", "c-1.jar"], [], {}))
+        self.assertEqual(sorted(os.listdir(self.mods)), ["a-2.jar.disabled", "c-2.jar"])
+
     def test_disabled_mod_counts_as_installed(self):
         _write(os.path.join(self.mods, "sodium-0.5.jar.disabled"), b"old")
         cat = ContentCatalog(transport=_Transport())
@@ -288,12 +304,16 @@ class DependencyTests(_Tmp):
         self.assertEqual([d["project_id"] for d in deps if d["dependency_type"] == "required"], ["7"])
 
 
+_real_get_files = mm.CurseForgeAPI.get_files  # ModpackTests.setUp patches it
+
+
 class ModpackTests(_Tmp):
     def setUp(self):
         super().setUp()
-        waits = mock.patch.object(mm, "_RETRY_WAITS", (0, 0))
-        waits.start()
-        self.addCleanup(waits.stop)
+        for patch in (mock.patch.object(mm, "_RETRY_WAITS", (0, 0)),
+                      mock.patch.object(mm.CurseForgeAPI, "get_files", return_value={})):  # no network
+            patch.start()
+            self.addCleanup(patch.stop)
 
     def _pack(self, files, overrides=None):
         path = os.path.join(self.root, "pack.mrpack")
@@ -446,6 +466,69 @@ class ModpackTests(_Tmp):
         self.assertTrue(install(3).ok)
         self.assertEqual(packs(), ["mine", "mine.zip", "rp-3.zip", "s-3.zip"])
         self.assertFalse([n for n in os.listdir(prof) if ".old_bak" in n])
+
+    def test_files_outside_the_pack_folders_are_undone_and_respect_the_player(self):
+        prof = os.path.join(self.root, "profile")
+
+        def read():
+            out = []
+            for name in ("options.txt", "global_packs/a.zip"):
+                with open(os.path.join(prof, name), "rb") as f:
+                    out.append(f.read())
+            return out
+
+        for name in ("options.txt", "global_packs/a.zip", "mods/old.jar"):
+            _write(os.path.join(prof, name), b"old")
+        pack = self._pack([{"path": p, "downloads": ["https://x/" + p]}
+                           for p in ("options.txt", "global_packs/a.zip", "mods/../new/b.txt", "mods/a.jar")])
+        self.assertFalse(self._install(pack, True, lambda url, **k: _Response(fail=url.endswith("a.jar")))[1].ok)
+        self.assertEqual(read(), [b"old", b"old"])
+        self.assertFalse(os.path.exists(os.path.join(prof, "new")))
+        self.assertTrue(self._install(pack, True, lambda url, **k: _Response())[1].ok)
+        self.assertEqual(read(), [b"old", b"jar"])  # options.txt is the player's
+        self.assertTrue(os.path.exists(os.path.join(prof, "new", "b.txt")))
+
+    def test_mods_the_player_added_are_told_apart(self):
+        pack = self._pack([{"path": f"mods/{n}.jar", "downloads": ["https://x"]} for n in "ab"])
+        prof, _ = self._install(pack, False, lambda url, **k: _Response())
+        self.assertEqual(mm.mods_not_from_pack(prof), [])
+        os.rename(os.path.join(prof, "mods", "a.jar"), os.path.join(prof, "mods", "a.jar.disabled"))
+        _write(os.path.join(prof, "mods", "mine.jar"))
+        self.assertEqual(mm.mods_not_from_pack(prof), ["mine.jar"])
+        os.remove(os.path.join(prof, mm.PACK_FILES_LIST))
+        self.assertIsNone(mm.mods_not_from_pack(prof))
+
+    def test_curseforge_file_with_the_wrong_content_is_refused(self):
+        pack = os.path.join(self.root, "cf.zip")
+        with zipfile.ZipFile(pack, "w") as z:
+            z.writestr("manifest.json", json.dumps({"minecraft": {"version": "1.21.1"}, "files": [
+                {"projectID": 1, "fileID": 1}, {"projectID": 2, "fileID": 2}]}))
+        known = {f: {"url": f"https://cf/{f}.jar", "sha1": hashlib.sha1(b"jar").hexdigest()} for f in "12"}
+        with mock.patch.object(mm.CurseForgeAPI, "get_files", return_value=known), \
+                mock.patch.object(mm.CurseForgeAPI, "get_file_download_url", side_effect=AssertionError("asked per file")), \
+                mock.patch.object(mm.CurseForgeAPI, "get_project_label", return_value="Two"):
+            prof, res = self._install(pack, False, lambda url, **k: _Response(b"<html>" if "2" in url else b"jar", url=url))
+        self.assertEqual(res.failed_files, ("Two",))
+        self.assertEqual(os.listdir(os.path.join(prof, "mods")), ["1.jar"])
+
+    def test_curseforge_files_are_asked_in_one_request(self):
+        reply = mock.Mock()
+        reply.json.return_value = {"data": [{"id": 5, "downloadUrl": None, "hashes": [
+            {"algo": 2, "value": "md5"}, {"algo": 1, "value": "sha"}]}]}
+        session = mock.Mock(post=mock.Mock(return_value=reply))
+        with mock.patch.object(mm.CurseForgeAPI, "get_session", return_value=session):
+            self.assertEqual(_real_get_files([5, None]), {"5": {"url": None, "sha1": "sha"}})
+            session.post.side_effect = OSError("offline")
+            self.assertEqual(_real_get_files([5]), {})
+
+    def test_curseforge_search_puts_the_typed_name_first(self):
+        reply = mock.Mock()
+        reply.json.return_value = {"data": [{"id": i, "name": n} for i, n in enumerate(("Big Pack", "ATM 10", "ATM 9"))]}
+        with mock.patch.object(mm.CurseForgeAPI, "_get", return_value=reply):
+            def names(**kw):
+                return [h["title"] for h in mm.CurseForgeAPI.search_projects("atm 9", "modpack", **kw)]
+            self.assertEqual(names(), ["ATM 9", "Big Pack", "ATM 10"])
+            self.assertEqual(names(index="downloads"), ["Big Pack", "ATM 10", "ATM 9"])
 
     def test_update_keeps_shared_packs_of_a_profile_without_a_list(self):
         prof = os.path.join(self.root, "profile")
@@ -634,6 +717,7 @@ class PackContentTests(_Tmp):
             return _Response(body=blobs[fid], url=f"https://edge.forgecdn.net/files/{fid}/file{fid}.jar")
 
         with mock.patch.object(mm.requests, "get", side_effect=get), \
+             mock.patch.object(mm.CurseForgeAPI, "get_files", return_value={}), \
              mock.patch("mod_manager.CurseForgeAPI.get_file_download_url", side_effect=lambda p, f: f"https://cf/{f}"):
             res = ContentCatalog(transport=_Transport(), loader_installer=_NoLoader(),
                                  mc_dir=self.root).install_modpack(prof, pack, is_local=True)

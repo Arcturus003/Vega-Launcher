@@ -1,6 +1,6 @@
 from version_info import __author__, __version__
 import i18n
-from i18n import tx, is_en
+from i18n import tx, is_en, search_key
 
 import sys
 import os
@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
                                QHBoxLayout, QPushButton, QLabel, QLineEdit,
                                QStackedWidget, QSplitter, QMessageBox, QDialog, QListWidget, QListWidgetItem, QProgressDialog,
                                QFrame, QFileDialog, QMenu)
-from PySide6.QtCore import Qt, QTimer, QSize, QUrl, QPoint
+from PySide6.QtCore import Qt, QTimer, QSize, QUrl, QPoint, QStandardPaths
 from PySide6.QtGui import QIcon, QShortcut, QKeySequence
 
 from mod_manager import (
@@ -31,12 +31,13 @@ from mod_manager import (
     CompatibilityPolicy,
     DownloadModThread,
     DownloadModpackThread,
+    mods_not_from_pack,
     TransactionalRollback,
     DEFAULT_CATALOG,
     DEFAULT_CURSEFORGE_CATALOG,
 )
 from ui_components import NavBar, ActionBar, safe_open_path, park_thread, _PARKED_THREADS
-from installed_mods import InstalledModsPanel, mod_list_theme_qss
+from installed_mods import InstalledModsPanel, _thread_alive, mod_list_theme_qss
 from card_widget import CardWidget
 from settings_page import SettingsPageMixin
 from launch_flow import LaunchFlowMixin
@@ -843,12 +844,12 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         self._refresh_account_status_label()
 
     def filter_profiles(self, text):
-        search_text = text.lower()
+        search_text = search_key(text)
         for i in range(self.profile_list.count()):
             item = self.profile_list.item(i)
             pid = item.data(Qt.UserRole)
             pdata = self.profiles.get(pid, {})
-            name = pdata.get("name", "").lower()
+            name = search_key(pdata.get("name", ""))
             item.setHidden(search_text not in name)
 
     def open_profile_folder(self):
@@ -869,7 +870,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
             return
 
         pname = pdata.get("name", tx("Profile", "Profil")).strip()
-        desktop_dir = os.path.join(os.environ.get("USERPROFILE", os.path.expanduser("~")), "Desktop")
+        desktop_dir = QStandardPaths.writableLocation(QStandardPaths.DesktopLocation)  # OneDrive may have moved it
         if not os.path.exists(desktop_dir):
             try:
                 os.makedirs(desktop_dir, exist_ok=True)
@@ -1384,11 +1385,11 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         pid = current_item.data(Qt.UserRole)
         return pid, self.profiles.get(pid)
 
-    def _find_installed_engine_version(self, mc_version, loader):
+    def _find_installed_engine_version(self, mc_version, loader, loader_version=None):
         from runtime_provisioner import DEFAULT_PROVISIONER
-        return DEFAULT_PROVISIONER.find_installed_loader_version(mc_version, loader, mc_dir=self.mc_dir)
+        return DEFAULT_PROVISIONER.find_installed_loader_version(mc_version, loader, mc_dir=self.mc_dir, loader_version=loader_version)
 
-    def install_engine_for_profile(self, profile_id, mc_version, loader="fabric"):
+    def install_engine_for_profile(self, profile_id, mc_version, loader="fabric", loader_version=None):
         lang = (getattr(self, "settings", {}) or {}).get("language", "tr")
         loader = (loader or "fabric").lower().strip()
         mc_version = RuntimeProvisioner.extract_base_version(mc_version, default=mc_version)
@@ -1401,7 +1402,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
             )
             return
 
-        existing = self._find_installed_engine_version(mc_version, loader)
+        existing = self._find_installed_engine_version(mc_version, loader, loader_version)
         if existing:
             if profile_id in self.profiles:
                 self.profiles[profile_id]["version"] = existing
@@ -1436,7 +1437,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         progress_dlg.setMinimumDuration(0)
         progress_dlg.setValue(0)
 
-        spec = RuntimeSpec(mc_version=mc_version, loader=loader)
+        spec = RuntimeSpec(mc_version=mc_version, loader=loader, loader_version=loader_version)
         thread = RuntimeInstallThread(spec, mc_dir=self.mc_dir, lang=lang)
         self._active_threads = [t for t in getattr(self, "_active_threads", []) if t.isRunning()]
         self._active_threads.append(thread)
@@ -1536,11 +1537,19 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
                 self.sound_mgr.play_pop()
 
             # Otomatik motor indirme ve profil ile eşleştirme
-            self.install_engine_for_profile(profile_id, base_mc_version, loader_type)
+            self.install_engine_for_profile(profile_id, base_mc_version, loader_type, data.get("loader_version") or None)
 
     def delete_profile(self, confirmed=False):
         pid, pdata = self.get_selected_profile()
         if not pid or not pdata: return
+        dl = getattr(self, "dl_thread", None)
+        if (getattr(self, "_is_launching", False) or getattr(self, "_is_game_running", False)
+                or (_thread_alive(dl) and dl.isRunning())
+                or self.installed_mods_panel.is_updating_mods(pdata.get("path", ""))):
+            QMessageBox.warning(self, tx("Failed to Delete", "Silinemedi"),
+                                tx("Close the game and wait for running downloads, then try again.",
+                                   "Oyunu kapat, süren indirmelerin bitmesini bekle, sonra tekrar dene."))
+            return
         if not confirmed:
             reply = QMessageBox.question(
                 self,
@@ -1561,9 +1570,9 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
                 else:
                     real_target = os.path.realpath(profile_path)
                     QMessageBox.warning(self, tx("Failed to Delete", "Silinemedi"), 
-                        tx(f"Profile folder could not be deleted (it may be in use by another program):\n{real_target}\n\n"
-                        "Please delete the folder manually and try again.", f"Profil klasörü silinemedi (başka bir program tarafından kullanılıyor olabilir):\n{real_target}\n\n"
-                        "Lütfen klasörü manuel olarak silin, ardından tekrar deneyin."))
+                        tx(f"The profile folder is in use by another program, so nothing was deleted:\n{real_target}\n\n"
+                        "Close that program and try again.", f"Profil klasörünü başka bir program kullanıyor, bu yüzden hiçbir şey silinmedi:\n{real_target}\n\n"
+                        "O programı kapatıp tekrar deneyin."))
                 return
 
         # Klasör başarıyla silindi (veya zaten yoktu) -> config'den de kaldır
@@ -1794,7 +1803,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         self.dl_thread.start()
 
     def on_download_finished(self, success, msg):
-        self.detail_panel.download_btn.setText(tx("Download to Active Profile", "Aktif Profile İndir"))
+        self.detail_panel.reset_download_text()
         self.detail_panel.download_btn.setEnabled(True)
         last_res = getattr(getattr(self, "dl_thread", None), "last_result", None)
         if last_res and getattr(last_res, "already_exists", False):
@@ -1866,7 +1875,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
             if hasattr(self, "install_modal") and self.install_modal:
                 self.install_modal.close()
 
-            self.detail_panel.download_btn.setText(tx("Install Modpack as New Profile", "Modpack'i Kur ve Profil Oluştur"))
+            self.detail_panel.reset_download_text()
             self.detail_panel.download_btn.setEnabled(True)
             pack_name, pack_path, proj_id, ver_id, existing_pid, selected_ram = self.pending_modpack
 
@@ -1882,6 +1891,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
                     profile_id = existing_pid
                     if new_version_id:
                         self.profiles[profile_id]["version"] = new_version_id
+                        self.profiles[profile_id].pop("game_version", None)  # the old pack's; it would win over "version"
                     if proj_id:
                         self.profiles[profile_id]["project_id"] = proj_id
                     if ver_id:
@@ -1941,7 +1951,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
                     self.sound_mgr.play_error()
                 if not existing_pid:  # this install made the folder; left behind it would come back as a "1.20.1" profile
                     self._get_profile_store().delete_profile_directory(pack_path)
-                if "iptal" in msg.lower() or "cancel" in msg.lower():
+                if getattr(getattr(self, "dl_thread", None), "_cancelled", False):  # not from msg: it can name a "Cancel..." mod
                     self.statusBar().showMessage(msg, 5000)
                 else:
                     self._show_pack_result(False, tx("Installation Error", "Kurulum Hatası"), msg)
@@ -1977,10 +1987,25 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
             )
             return
 
+        own_mods = mods_not_from_pack(pdata["path"])
+        if own_mods is None:
+            own_txt = tx("Mods you added yourself will be deleted too.", "Kendi eklediğin modlar da silinecek.")
+        elif own_mods:
+            names = "\n".join(own_mods[:10]) + (f"\n... (+{len(own_mods) - 10})" if len(own_mods) > 10 else "")
+            own_txt = tx(f"These mods are not the pack's own files and will be deleted too. A world that uses them loses their blocks:\n{names}",
+                         f"Şu modlar paketin kendi dosyaları değil, onlar da silinecek. Onları kullanan dünyalar bloklarını kaybeder:\n{names}")
+        else:
+            own_txt = ""
         reply = QMessageBox.question(
             self,
             tx('Update', 'Güncelleme'),
-            tx("The modpack will be updated. Its mods, config, kubejs, scripts and defaultconfigs folders will be replaced. Do you want to proceed?", "Modpaketi güncellenecek. Eski mods, config, kubejs, scripts ve defaultconfigs klasörleri silinecek. Onaylıyor musunuz?"),
+            "\n\n".join(filter(None, (
+                tx("The modpack will be updated. Its mods, config, kubejs, scripts and defaultconfigs folders will be replaced, "
+                   "and mods you switched off come back on.",
+                   "Modpaketi güncellenecek. Eski mods, config, kubejs, scripts ve defaultconfigs klasörleri silinecek, "
+                   "kapattığın modlar yeniden açılacak."),
+                own_txt,
+                tx("Do you want to proceed?", "Onaylıyor musunuz?")))),
             QMessageBox.Yes | QMessageBox.No
         )
         if reply != QMessageBox.Yes:

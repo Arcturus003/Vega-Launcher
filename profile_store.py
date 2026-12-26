@@ -49,6 +49,25 @@ def safe_folder_name(name: Any, fallback: str = "Profile") -> str:
     return clean
 
 
+def delete_folder(path: str) -> bool:
+    """Delete a folder completely, or leave it untouched and return False when a program (the running game) uses it."""
+    trash = f"{path}.vega-deleted-{uuid.uuid4().hex[:8]}"
+    try:
+        os.rename(path, trash)  # Windows refuses this while any file inside is open, before anything is lost
+    except OSError:
+        return False
+    shutil.rmtree(trash, ignore_errors=True)
+    if os.path.exists(trash) and os.name == "nt":  # read-only files
+        subprocess.run(["cmd.exe", "/c", "rd", "/s", "/q", trash], check=False,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if os.path.isdir(trash):
+        try:
+            Path(trash, INSTALLING_MARKER).touch()  # never listed as a profile; removed at the next start
+        except OSError:
+            pass
+    return True
+
+
 DEFAULT_SETTINGS: dict[str, Any] = {
 
     "language": "tr",
@@ -225,9 +244,10 @@ class ProfileAndConfigStore:
                 full_d = os.path.join(self.profiles_dir, d)
                 if (os.path.isdir(full_d) and d not in existing_names
                         and not os.path.exists(os.path.join(full_d, INSTALLING_MARKER))):
+                    from runtime_provisioner import RuntimeProvisioner
                     profiles[str(uuid.uuid4())] = {
                         "name": d,
-                        "version": "1.20.1",
+                        "version": RuntimeProvisioner.guess_mc_version_from_mods(os.path.join(full_d, "mods")) or "1.20.1",
                         "ram": def_ram,
                         "path": full_d,
                     }
@@ -280,6 +300,8 @@ class ProfileAndConfigStore:
 
         for file_name in target_files:
             file_path = os.path.join(target_mc_dir, file_name)
+            if file_name == "tlauncher_profiles.json" and not os.path.exists(file_path):
+                continue  # TLauncher is not installed
             data: dict[str, Any] = {"profiles": {}}
 
             if os.path.exists(file_path):
@@ -387,7 +409,7 @@ class ProfileAndConfigStore:
         Safely deletes a profile directory inside `profiles_dir`.
         Returns (ok, reason) where reason is "" on success,
         "outside_containment" if path escapes profiles_dir,
-        or "locked" if files remain locked on disk.
+        or "locked" if a program uses the folder; nothing is deleted then.
         """
         if not profile_path or not os.path.exists(str(profile_path)):
             return True, ""
@@ -395,25 +417,7 @@ class ProfileAndConfigStore:
         if not self.is_safe_profile_path(profile_path):
             return False, "outside_containment"
 
-        real_target = os.path.realpath(str(profile_path))
-        try:
-            shutil.rmtree(real_target, ignore_errors=True)
-        except Exception:
-            pass
-
-        if os.path.exists(real_target) and os.name == "nt":
-            try:
-                subprocess.run(
-                    ["cmd.exe", "/c", "rd", "/s", "/q", real_target],
-                    check=False,
-                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                )
-            except Exception:
-                pass
-
-        if os.path.exists(real_target):
-            return False, "locked"
-        return True, ""
+        return (True, "") if delete_folder(os.path.realpath(str(profile_path))) else (False, "locked")
 
     def get_setting(self, key: str, default: Any = None) -> Any:
         data = self.read_raw_config()

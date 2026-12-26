@@ -30,12 +30,9 @@ LOADER_IDS = {
 
 SORT_FIELDS = {
     "relevance": 2,      # Popularity (CurseForge standard sort)
-    "popularity": 2,     # Popularity
     "downloads": 6,      # TotalDownloads (Fixed: was 5 which is Author)
     "updated": 3,        # LastUpdated
     "newest": 11,        # ReleasedDate (Fixed: was 2 which is Popularity)
-    "name": 4,           # Name
-    "author": 5,         # Author
 }
 
 CATEGORY_MAPS = {
@@ -130,6 +127,10 @@ class CurseForgeAPI:
         except Exception as e:
             print(f"[CurseForgeAPI] search_projects error: {e}")
             return None  # "could not ask", which is not "nothing found"
+
+        q = (query or "").strip().lower()
+        if q and index == "relevance":  # sorted by popularity: the pack typed by name must not sit below bigger ones
+            data.sort(key=lambda m: not str(m.get("name") or "").lower().startswith(q))
 
         results = []
         for m in data:
@@ -320,6 +321,20 @@ class CurseForgeAPI:
             return f"{m['name']} ({(m.get('links') or {}).get('websiteUrl') or project_id})"
         except Exception:
             return ""
+
+    @classmethod
+    def get_files(cls, file_ids: Sequence[str | int]) -> dict[str, dict]:
+        """{file id: {"url", "sha1"}} in one request; empty when CurseForge cannot be asked."""
+        try:
+            r = cls.get_session().post(f"{BASE_URL}/mods/files", json={"fileIds": [int(i) for i in file_ids if i]}, timeout=20)
+            r.raise_for_status()
+            return {str(f["id"]): {
+                "url": f.get("downloadUrl"),
+                "sha1": next((h["value"] for h in f.get("hashes") or [] if h.get("algo") == 1), None),
+            } for f in r.json()["data"]}
+        except Exception as e:
+            print(f"[CurseForgeAPI] get_files error: {e}")
+            return {}
 
     @classmethod
     def get_file_download_url(cls, project_id: str | int, file_id: str | int) -> Optional[str]:
