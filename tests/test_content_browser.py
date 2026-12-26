@@ -230,7 +230,7 @@ class ContentBrowserStyleAndBehaviorTests(unittest.TestCase):
         with mock.patch.object(cb.ModrinthBrowser, "load_trending"):
             browser = cb.ModrinthBrowser("mod")
         hits = lambda n: [{"project_id": f"p{i}", "title": f"Mod {i}"} for i in range(n)]
-        with mock.patch.object(cb, "_resolve_search_thread_cls", return_value=_FakeSearchThread), \
+        with mock.patch.object(cb, "ModrinthSearchThread", _FakeSearchThread), \
              mock.patch.object(cb.ModrinthBrowser, "_get_installed_tokens", return_value=set()):
             _FakeSearchThread.created.clear()
             browser.search_input.setText("sodium")
@@ -318,12 +318,12 @@ class ContentBrowserStyleAndBehaviorTests(unittest.TestCase):
             {"project_id": "pack_b", "title": "B", "follows": 40_000, "date_modified": recent_dt},
         ]
         # Same pick all week, regardless of hit order (follower counts reshuffle between fetches).
-        week = [cb.select_featured_pack(hits, now=now + timedelta(days=d))["project_id"] for d in range(-6, 1)]
+        week = [cb.select_featured_packs(hits, now=now + timedelta(days=d), count=1)[0]["project_id"] for d in range(-6, 1)]
         self.assertEqual(len(set(week)), 1)
-        self.assertEqual(cb.select_featured_pack(list(reversed(hits)), now=now)["project_id"], week[0])
+        self.assertEqual(cb.select_featured_packs(list(reversed(hits)), now=now, count=1)[0]["project_id"], week[0])
 
         # Rotates week to week, visits every maintained pack, never the stale one while others qualify.
-        picks = [cb.select_featured_pack(hits, now=now + timedelta(weeks=k))["project_id"] for k in range(3)]
+        picks = [cb.select_featured_packs(hits, now=now + timedelta(weeks=k), count=1)[0]["project_id"] for k in range(3)]
         self.assertEqual(sorted(picks), ["pack_a", "pack_b", "pack_c"])
 
         # Several packs a week: a window that slides one step per week.
@@ -336,8 +336,8 @@ class ContentBrowserStyleAndBehaviorTests(unittest.TestCase):
         self.assertEqual(len(cb.select_featured_packs(many[:2], now=now)), 2)
 
         # Only stale packs left: still shows something.
-        self.assertEqual(cb.select_featured_pack([hits[0]], now=now)["project_id"], "stale_giant")
-        self.assertIsNone(cb.select_featured_pack([], now=now))
+        self.assertEqual(cb.select_featured_packs([hits[0]], now=now, count=1)[0]["project_id"], "stale_giant")
+        self.assertFalse(cb.select_featured_packs([], now=now))
 
         # Banner exists only on modpack browser, not on mod/shader
         cb._FEATURED_PACK_CACHE["ts"] = 0.0
@@ -356,7 +356,7 @@ class ContentBrowserStyleAndBehaviorTests(unittest.TestCase):
         self.assertIn("#111322", pack_b.featured_banner.styleSheet())
         self.assertEqual(pack_b.featured_badge_lbl.text(), "HAFTANIN PAKETİ")
 
-        with mock.patch.object(cb, "_resolve_search_thread_cls", return_value=_FakeSearchThread):
+        with mock.patch.object(cb, "ModrinthSearchThread", _FakeSearchThread):
             pack_b.load_featured_pack()
             self.assertEqual(len(_FakeSearchThread.created), 1)
             th = _FakeSearchThread.created[0]
@@ -394,7 +394,7 @@ class ContentBrowserStyleAndBehaviorTests(unittest.TestCase):
         self.assertEqual(pack_b._featured_dots, [])
 
         # Daily cache avoids a second network thread
-        with mock.patch.object(cb, "_resolve_search_thread_cls", return_value=_FakeSearchThread):
+        with mock.patch.object(cb, "ModrinthSearchThread", _FakeSearchThread):
             pack_b.load_featured_pack()
             self.assertEqual(len(_FakeSearchThread.created), 1)
 
@@ -493,9 +493,12 @@ class ContentBrowserStyleAndBehaviorTests(unittest.TestCase):
             os.makedirs(os.path.join(only_extra_dir, "mods"), exist_ok=True)
             with open(os.path.join(only_extra_dir, "mods", "sodium-extra-0.5.0.jar"), "wb") as f:
                 f.write(b"x")
+            with open(os.path.join(only_extra_dir, "mods", "iris-1.7.jar.disabled"), "wb") as f:
+                f.write(b"x")
             extra_tokens = cb.scan_installed_entries(only_extra_dir, "mod")
             self.assertFalse(cb.is_project_installed({"slug": "sodium", "title": "Sodium"}, extra_tokens, "mod"))
             self.assertTrue(cb.is_project_installed({"slug": "sodium-extra", "title": "Sodium Extra"}, extra_tokens, "mod"))
+            self.assertTrue(cb.is_project_installed({"slug": "iris"}, extra_tokens, "mod"))
 
             win.deleteLater()
 

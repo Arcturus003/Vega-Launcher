@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import tempfile
@@ -77,6 +78,24 @@ class DownloadTests(_Tmp):
             self.assertEqual(f.read(), b"old")
         self.assertEqual(os.listdir(self.root), ["a.jar"])
 
+    def test_cut_off_server_download_keeps_the_working_jar(self):
+        from runtime_provisioner import RuntimeProvisioner
+        jar = os.path.join(self.root, "server.jar")
+        _write(jar, b"works")
+        prov = RuntimeProvisioner(mc_dir=self.root)
+        with mock.patch.object(net.requests, "get", return_value=_Response(b"half", length=1000), create=True):
+            with self.assertRaises(IOError):
+                prov.provision_server_runtime("Purpur", "1.21.1", jar)
+        with open(jar, "rb") as f:
+            self.assertEqual(f.read(), b"works")
+        with mock.patch.object(net.requests, "get", return_value=_Response(b"newer", length=5), create=True):
+            with self.assertRaises(Exception):
+                prov.provision_server_runtime("Purpur", "1.21.1", jar, is_cancelled=lambda: True)
+            prov.provision_server_runtime("Purpur", "1.21.1", jar)
+        with open(jar, "rb") as f:
+            self.assertEqual(f.read(), b"newer")
+        self.assertEqual([n for n in os.listdir(self.root) if n.endswith(".part")], [])
+
     def test_full_body_replaces(self):
         dest = os.path.join(self.root, "a.jar")
         _write(dest, b"old")
@@ -116,6 +135,31 @@ class InstallArtifactTests(_Tmp):
         self.assertTrue(res.ok)
         self.assertEqual(os.listdir(self.mods), ["sodium-0.6.jar"])
 
+    @unittest.skipUnless(os.name == "nt", "Windows file locks")
+    def test_locked_old_mod_never_leaves_two_versions(self):
+        old = os.path.join(self.mods, "sodium-0.5.jar")
+        _write(old, b"old")
+        cat = ContentCatalog(transport=_Transport())
+        with open(old, "rb"):  # like the running game: no delete sharing
+            res = cat.install_artifact(self.root, self.policy, project_id="p", overwrite=True)
+            self.assertEqual((res.ok, res.conflicting_file), (False, "sodium-0.5.jar"))
+            self.assertEqual(os.listdir(self.mods), ["sodium-0.5.jar"])
+
+            def download(_url, dest):
+                _write(dest, b"new")
+                return True
+            info = {"url": "u", "filename": "sodium-0.6.jar", "sha1": hashlib.sha1(b"new").hexdigest()}
+            self.assertEqual(mm.apply_mod_updates(self.mods, {"sodium-0.5.jar": info}, download=download),
+                             ([], ["sodium-0.5.jar"]))
+            self.assertEqual(os.listdir(self.mods), ["sodium-0.5.jar"])
+
+    def test_disabled_mod_counts_as_installed(self):
+        _write(os.path.join(self.mods, "sodium-0.5.jar.disabled"), b"old")
+        cat = ContentCatalog(transport=_Transport())
+        self.assertTrue(cat.install_artifact(self.root, self.policy, project_id="p").already_exists)
+        self.assertTrue(cat.install_artifact(self.root, self.policy, project_id="p", overwrite=True).ok)
+        self.assertEqual(os.listdir(self.mods), ["sodium-0.6.jar"])
+
     def test_policy(self):
         self.assertEqual(CompatibilityPolicy("mod", loader="Quilt").effective_loaders, ("quilt", "fabric"))
         self.assertEqual(CompatibilityPolicy("shader", loader="fabric").effective_loaders, ())
@@ -136,6 +180,52 @@ class InstallArtifactTests(_Tmp):
         t.task_finished.connect(lambda ok, msg: got.append((ok, msg)))
         t.run()
         self.assertEqual(got, [(False, "disk full")])
+
+
+class DependencyTests(_Tmp):
+    """One mod brings what it needs, and what those need, into a game profile."""
+    DEPS = {"main": ["lib", "off", "gone", "twin"], "lib": ["base", "main"]}
+
+    class _Net(_Transport):
+        def get_latest_version_file(self, pid, game_version=None, loader=None):
+            if pid == "gone":
+                return None
+            deps = [{"project_id": d, "dependency_type": "required"} for d in DependencyTests.DEPS.get(pid, [])]
+            return {"url": pid, "filename": f"{pid}-1.jar", "version_id": "v",
+                    "dependencies": deps + [{"project_id": "extra", "dependency_type": "optional"}]}
+
+        def get_project_details(self, pid):
+            return {"title": pid.title()}
+
+        def download_file(self, url, dest):
+            with zipfile.ZipFile(dest, "w") as z:
+                z.writestr("fabric.mod.json", json.dumps({"id": url}))
+            return True
+
+    def test_required_mods_come_along(self):
+        mods = os.path.join(self.root, "mods")
+        _write(os.path.join(mods, "off-1.jar.disabled"))
+        self._Net().download_file("twin", os.path.join(mods, "[CF] other name.jar"))  # same mod, other site
+        t = mm.DownloadModThread(project_id="main", target_root=self.root, catalog=ContentCatalog(transport=self._Net()),
+                                 policy=CompatibilityPolicy("mod", "1.21.1", "fabric"), lang="en")
+        got = []
+        t.task_finished.connect(lambda ok, msg: got.append((ok, msg)))
+        t.run()
+        self.assertEqual(sorted(os.listdir(mods)), ["[CF] other name.jar", "base-1.jar", "lib-1.jar", "main-1.jar", "off-1.jar.disabled"])
+        ok, msg = got[0]
+        self.assertTrue(ok)
+        self.assertIn("Also installed required: lib-1.jar, base-1.jar.", msg)
+        self.assertIn("switched off: off-1.jar", msg)
+        self.assertIn("Could not install required: Gone", msg)
+
+    def test_curseforge_files_name_their_required_mods(self):
+        from curseforge_api import CurseForgeAPI
+        reply = mock.Mock()
+        reply.json.return_value = {"data": [{"id": 5001, "fileName": "a.jar", "downloadUrl": "https://x/a.jar", "dependencies": [
+            {"modId": 7, "relationType": 3}, {"modId": 8, "relationType": 2}]}]}
+        with mock.patch.object(CurseForgeAPI, "_get", return_value=reply):
+            deps = CurseForgeAPI.get_latest_version_file("1")["dependencies"]
+        self.assertEqual([d["project_id"] for d in deps if d["dependency_type"] == "required"], ["7"])
 
 
 class ModpackTests(_Tmp):
@@ -164,6 +254,64 @@ class ModpackTests(_Tmp):
         self.assertFalse(res.ok)
         self.assertTrue(res.rolled_back)
         self.assertEqual(os.listdir(os.path.join(prof, "mods")), ["old.jar"])
+
+    def test_update_missing_one_mod_keeps_the_old_pack(self):
+        prof = os.path.join(self.root, "profile")
+        _write(os.path.join(prof, "mods", "old.jar"), b"old")
+        pack = self._pack([{"path": f"mods/{n}.jar", "downloads": [f"https://x/{n}.jar"]} for n in "ab"])
+        prof, res = self._install(pack, True, lambda url, **k: _Response(fail=url.endswith("b.jar")))
+        self.assertFalse(res.ok)
+        self.assertIn("b.jar", res.message)
+        self.assertEqual(os.listdir(os.path.join(prof, "mods")), ["old.jar"])
+
+    def test_update_keeps_player_settings_and_undoes_replaced_files(self):
+        prof = os.path.join(self.root, "profile")
+
+        def read(name):
+            with open(os.path.join(prof, name), "rb") as f:
+                return f.read()
+
+        for name in ("options.txt", "servers.dat", "kubejs/a.js"):
+            _write(os.path.join(prof, name), b"mine")
+        _write(os.path.join(prof, "mods", "old.jar"))
+        pack = self._pack([{"path": "mods/a.jar", "downloads": ["https://x/a.jar"]}],
+                          {"options.txt": "pack", "servers.dat": "pack", "kubejs/a.js": "pack", "kubejs/b.js": "pack",
+                           "zz/last.txt": "pack"})
+        real_copy = mm.shutil.copy2
+
+        def full_disk(src, dst):
+            if os.path.basename(dst) == "last.txt":
+                raise OSError("disk full")
+            return real_copy(src, dst)
+
+        with mock.patch.object(mm.shutil, "copy2", side_effect=full_disk):
+            _, res = self._install(pack, True, lambda *a, **k: _Response())
+        self.assertFalse(res.ok)
+        self.assertEqual(read("kubejs/a.js"), b"mine")
+        self.assertFalse(os.path.exists(os.path.join(prof, "kubejs", "b.js")))
+        self.assertEqual(os.listdir(os.path.join(prof, "mods")), ["old.jar"])
+
+        _, res = self._install(pack, True, lambda *a, **k: _Response())
+        self.assertTrue(res.ok, res.message)
+        self.assertEqual([read(n) for n in ("options.txt", "servers.dat", "kubejs/a.js")], [b"mine", b"mine", b"pack"])
+
+    def test_update_cut_short_by_a_crash_keeps_the_old_mods(self):
+        prof = os.path.join(self.root, "profile")
+        mods, bak = os.path.join(prof, "mods"), os.path.join(prof, "mods.old_bak")
+        _write(os.path.join(mods, "good.jar"))
+        mm.TransactionalRollback(prof).__enter__()  # the process dies here
+        _write(os.path.join(mods, "half.jar"))
+        pack = self._pack([{"path": "mods/a.jar", "downloads": ["https://x/a.jar"]}])
+        self._install(pack, True, lambda *a, **k: _Response(fail=True))
+        self.assertEqual(os.listdir(mods), ["good.jar"])
+        self.assertFalse(os.path.exists(bak))
+
+        # died while deleting the backup of a finished update: the new mods win
+        _write(os.path.join(bak, "older.jar"))
+        _write(bak + ".done", b"")
+        mm.TransactionalRollback(prof).rollback()
+        self.assertEqual(os.listdir(mods), ["good.jar"])
+        self.assertEqual(os.listdir(prof), ["mods"])
 
     def test_mirrors_server_only_files_and_overrides(self):
         asked = []

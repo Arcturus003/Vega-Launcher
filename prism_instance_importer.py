@@ -3,13 +3,15 @@ from __future__ import annotations
 import json
 import os
 import shutil
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import QThread, Signal
 
-from profile_store import safe_folder_name
+from backup_manager import is_world_dir_locked
+from i18n import tx
+from profile_store import ProfileAndConfigStore, safe_folder_name
 
 # Prism component uid -> loader. Exact ids: "quilt" in uid also matched org.quiltmc.hashed.
 _LOADER_UIDS = {
@@ -51,6 +53,9 @@ class PrismInstanceImporter:
         "shaderpacks",
         "schematics",
         "blueprints",
+        "kubejs",
+        "local",
+        "journeymap",
     }
     ALLOWED_FILES = {
         "options.txt",
@@ -213,6 +218,12 @@ class PrismInstanceImporter:
         Copies games files selectively from Prism instance into target_profiles_dir
         and returns Vega Launcher profile metadata dictionary.
         """
+        saves = Path(info.game_dir, "saves")
+        for world in saves.iterdir() if saves.is_dir() else ():
+            if is_world_dir_locked(str(world)):
+                raise RuntimeError(tx(f"The world '{world.name}' is open. Close the game and try again.",
+                                      f"'{world.name}' dünyası açık. Oyunu kapatıp tekrar deneyin."))
+
         # Sanitize folder name (strip trailing dots/spaces for Windows filesystem safety)
         clean_name = safe_folder_name(info.name, fallback=safe_folder_name(info.id))
         dest_dir = os.path.join(target_profiles_dir, clean_name)
@@ -222,7 +233,7 @@ class PrismInstanceImporter:
             dest_dir = f"{orig_dest}_{counter}"
             counter += 1
 
-        os.makedirs(dest_dir, exist_ok=True)
+        ProfileAndConfigStore.begin_install(dest_dir)
 
         source_game_dir = info.game_dir
         items_to_copy: List[str] = []

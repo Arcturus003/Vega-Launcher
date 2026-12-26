@@ -1,8 +1,10 @@
 import datetime
 import json
 import os
+import re
 import shutil
 import sys
+import tempfile
 import zipfile
 from dataclasses import dataclass
 from typing import Callable, List, Optional, Protocol, Tuple
@@ -196,7 +198,7 @@ class GoogleDriveBackupAdapter:
                             on_stage(login_msg)
                         try:
                             flow = InstalledAppFlow.from_client_secrets_file(creds_path, self.SCOPES)
-                            creds = flow.run_local_server(port=0, open_browser=True, timeout_seconds=45)
+                            creds = flow.run_local_server(port=0, open_browser=True, timeout_seconds=180)
                         except Exception as e:
                             flow_err = str(e)
                 else:
@@ -204,7 +206,7 @@ class GoogleDriveBackupAdapter:
                         on_stage(login_msg)
                     try:
                         flow = InstalledAppFlow.from_client_secrets_file(creds_path, self.SCOPES)
-                        creds = flow.run_local_server(port=0, open_browser=True, timeout_seconds=45)
+                        creds = flow.run_local_server(port=0, open_browser=True, timeout_seconds=180)
                     except Exception as e:
                         flow_err = str(e)
 
@@ -281,8 +283,44 @@ class GoogleDriveBackupAdapter:
             media = None
 
 
+# A running game holds a mandatory lock on this file: reading it fails, and it carries no world data.
+SESSION_LOCK = "session.lock"
+
+
+def is_world_dir_locked(world_dir: str) -> bool:
+    """True while a game or server holds the world. Windows lets a locked file be opened, only reading it fails."""
+    try:
+        with open(os.path.join(world_dir, SESSION_LOCK), "rb") as f:
+            f.read(1)
+        return False
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
 class BackupManager:
     """Deep module encapsulating server/world ZIP backup creation, ZipSlip-safe restore, and cloud upload coordination."""
+
+    @staticmethod
+    def write_zip(files: List[Tuple[str, str]], zip_path: str, on_file: Optional[Callable[[int], None]] = None) -> int:
+        """Zip (path, arcname) pairs through a .part file: an unreadable file raises and leaves no half backup behind."""
+        os.makedirs(os.path.dirname(os.path.abspath(zip_path)), exist_ok=True)
+        part = zip_path + ".part"
+        try:
+            with zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED) as zipf:
+                for i, (file_path, arcname) in enumerate(files):
+                    zipf.write(file_path, arcname)
+                    if on_file:
+                        on_file(i + 1)
+            os.replace(part, zip_path)
+        except BaseException:
+            try:
+                os.remove(part)
+            except OSError:
+                pass
+            raise
+        return len(files)
 
     @staticmethod
     def collect_server_backup_files(server_dir: str) -> List[Tuple[str, str]]:
@@ -298,6 +336,8 @@ class BackupManager:
                 if is_world or item in ("plugins", "mods", "config"):
                     for root, _, files in os.walk(item_path):
                         for file in files:
+                            if file == SESSION_LOCK:
+                                continue
                             file_path = os.path.join(root, file)
                             arcname = os.path.relpath(file_path, server_dir)
                             files_to_zip.append((file_path, arcname))
@@ -331,44 +371,14 @@ class BackupManager:
         if on_stage:
             on_stage(tx(f"Creating ZIP... (0/{total_files})", f"ZIP oluşturuluyor... (0/{total_files})", lang))
 
-        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zipf:
-            for i, (file_path, arcname) in enumerate(files_to_zip):
-                zipf.write(file_path, arcname)
-                if total_files > 0 and on_progress:
-                    on_progress(int((i + 1) / total_files * 50))
-                if on_stage and ((i + 1) % 50 == 0 or i + 1 == total_files):
-                    on_stage(tx(f"Creating ZIP... ({i + 1}/{total_files})", f"ZIP oluşturuluyor... ({i + 1}/{total_files})", lang))
+        def _on_file(done: int) -> None:
+            if on_progress:
+                on_progress(int(done / total_files * 50))
+            if on_stage and (done % 50 == 0 or done == total_files):
+                on_stage(tx(f"Creating ZIP... ({done}/{total_files})", f"ZIP oluşturuluyor... ({done}/{total_files})", lang))
+
+        cls.write_zip(files_to_zip, zip_path, _on_file)
         return zip_path
-
-    @classmethod
-    def create_server_backup(
-        cls,
-        server_dir: str,
-        zip_path: Optional[str] = None,
-        label: Optional[str] = None,
-    ) -> Tuple[str, int]:
-        """Create a server ZIP archive at `zip_path` (or inside `<server_dir>/backups/`) and return `(zip_path, file_count)`."""
-        if not zip_path:
-            backups_dir = os.path.join(server_dir, "backups")
-            os.makedirs(backups_dir, exist_ok=True)
-            stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-            server_name = os.path.basename(os.path.normpath(server_dir))
-            safe_label = ""
-            if label:
-                import re as _re
-                cleaned = _re.sub(r'[<>:"/\\|?*]', "", label).strip()
-                if cleaned:
-                    safe_label = f"_{cleaned}"
-            zip_path = os.path.join(backups_dir, f"{server_name}_{stamp}{safe_label}.zip")
-        else:
-            os.makedirs(os.path.dirname(os.path.abspath(zip_path)), exist_ok=True)
-
-        files_to_zip = cls.collect_server_backup_files(server_dir)
-        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zipf:
-            for file_path, arcname in files_to_zip:
-                zipf.write(file_path, arcname)
-        return zip_path, len(files_to_zip)
-
 
     @classmethod
     def run_server_backup(
@@ -441,15 +451,53 @@ class BackupManager:
 
     @staticmethod
     def restore_archive_safely(zip_path: str, target_dir: str) -> None:
-        # ZipFile.extract already strips "..", drive letters and absolute paths (no ZipSlip).
+        """Replace what the archive contains: newer region files and mods must not survive next to the old ones.
+        The current files are set aside first and come back if anything fails."""
+        os.makedirs(target_dir, exist_ok=True)
         with zipfile.ZipFile(zip_path, "r") as zipf:
-            zipf.extractall(target_dir)
+            tops = set()
+            for name in zipf.namelist():
+                parts = [p for p in re.split(r"[\\/]", os.path.splitdrive(name)[1]) if p not in ("", ".", "..")]
+                if parts and parts[0].lower() != "backups":  # never move the folder that holds the archive
+                    tops.add(parts[0])
+            aside = tempfile.mkdtemp(prefix=".before_restore_", dir=target_dir)
+            moved, done = [], []
+            try:
+                for top in tops:
+                    current = os.path.join(target_dir, top)
+                    if os.path.lexists(current):
+                        os.rename(current, os.path.join(aside, top))
+                        moved.append(top)
+                    done.append(top)
+                # ZipFile.extract already strips "..", drive letters and absolute paths (no ZipSlip).
+                zipf.extractall(target_dir)
+            except BaseException:
+                for top in done:
+                    new = os.path.join(target_dir, top)
+                    if os.path.isdir(new):
+                        shutil.rmtree(new, ignore_errors=True)
+                    elif os.path.lexists(new):
+                        os.remove(new)
+                    if top in moved:
+                        os.rename(os.path.join(aside, top), new)
+                os.rmdir(aside)  # empty now; if something could not go back, it is still in there
+                raise
+        shutil.rmtree(aside, ignore_errors=True)
 
     @staticmethod
     def create_world_archive(base_zip_without_ext: str, world_dir: str) -> str:
         if not world_dir or not os.path.isdir(world_dir):
             raise FileNotFoundError(f"World directory not found: {world_dir}")
-        return shutil.make_archive(base_zip_without_ext, "zip", world_dir)
+        zip_path = f"{base_zip_without_ext}.zip"
+        BackupManager.write_zip(BackupManager.collect_world_files(world_dir), zip_path)
+        return zip_path
+
+    @staticmethod
+    def collect_world_files(world_dir: str) -> List[Tuple[str, str]]:
+        return [
+            (os.path.join(root, file), os.path.relpath(os.path.join(root, file), world_dir))
+            for root, _, files in os.walk(world_dir) for file in files if file != SESSION_LOCK
+        ]
 
     @staticmethod
     def list_backups(target_dir: str) -> List[str]:

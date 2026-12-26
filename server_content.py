@@ -8,7 +8,7 @@ from server_instance import ServerInstance, ServerProperties
 from backup_manager import BackupManager, GoogleDriveBackupAdapter
 from server_downloader import ServerSoftwareDialog
 from sound_manager import SoundManager
-from server_process_coordinator import ServerProcessCoordinator
+from server_process_coordinator import ServerProcessCoordinator, ServerState
 from i18n import tx
 
 def get_base_dir():
@@ -64,6 +64,7 @@ class BackupThread(QThread):
     backup_finished = Signal(bool, str)
     stage_update = Signal(str)
     progress_update = Signal(int)
+    archive_done = Signal()  # the server's files are no longer being read; an upload may still run
     
     def __init__(self, server_dir, delete_local=False, server_thread=None, cloud_adapter=None, lang="tr", coordinator=None):
         super().__init__()
@@ -91,8 +92,13 @@ class BackupThread(QThread):
                 self.stage_update.emit(
                     tx("Saving server world (save-off / save-all)...", "Sunucu dünyası kaydediliyor (save-off / save-all)...", self.lang)
                 )
-                quiesce_cm = coord.quiesce_for_backup(flush_timeout_sec=3.0)
-                quiesce_cm.__enter__()
+                cm = coord.quiesce_for_backup()
+                try:
+                    cm.__enter__()
+                except TimeoutError:
+                    raise RuntimeError(tx("The server did not finish saving the world in time. Try again later.",
+                                          "Sunucu dünyayı zamanında kaydedemedi. Daha sonra tekrar deneyin.", self.lang)) from None
+                quiesce_cm = cm
 
         def _after():
             nonlocal quiesce_cm
@@ -101,6 +107,14 @@ class BackupThread(QThread):
                     quiesce_cm.__exit__(None, None, None)
                 finally:
                     quiesce_cm = None
+            self.archive_done.emit()
+
+        def _progress(value):
+            # quiesce_cm is set only while zipping a running server; its final save would change files already read
+            if quiesce_cm is not None and (not coord.is_running() or coord.state == ServerState.STOPPING):
+                raise RuntimeError(tx("The server was stopped during the backup. Take the backup again.",
+                                      "Yedek alınırken sunucu durduruldu. Yedeği yeniden alın.", self.lang))
+            self.progress_update.emit(value)
 
         adapter = self.cloud_adapter or GoogleDriveBackupAdapter(
             base_dir=get_base_dir(),
@@ -110,7 +124,7 @@ class BackupThread(QThread):
             self.server_dir,
             delete_local=self.delete_local,
             on_stage=self.stage_update.emit,
-            on_progress=self.progress_update.emit,
+            on_progress=_progress,
             before_archive=_before,
             after_archive=_after,
             cloud_adapter=adapter,
@@ -469,7 +483,20 @@ class ServerContentMixin:
             except Exception as e:
                 self.log(tx(f"[ERROR] Could not create folder: {e}", f"[HATA] Klasör oluşturulamadı: {e}"))
 
+    def _on_ram_changed(self, ram_gb):
+        if hasattr(self, "lbl_ram_alloc"):
+            self.lbl_ram_alloc.setText(f"{ram_gb} GB")
+        if not self.server_dir or not os.path.isdir(self.server_dir):
+            return
+        inst = self._get_server_instance()
+        if ram_gb != inst.read_ram_gb():
+            try:
+                inst.write_ram_gb(ram_gb)
+            except OSError as e:
+                self.log(tx(f"[ERROR] Could not save the RAM amount: {e}", f"[HATA] RAM miktarı kaydedilemedi: {e}"))
+
     def load_server_properties(self):
+        self.ram_spinbox.setValue(self._get_server_instance().read_ram_gb() if self.server_dir else ServerInstance.DEFAULT_RAM_GB)
         props = self._get_server_instance().read_properties() if self.server_dir else ServerProperties()
         self._last_saved_props = None
         self.spin_max_players.setValue(props.max_players)
@@ -552,6 +579,18 @@ class ServerContentMixin:
             self.backup_list.addItem(file)
         self.update_dashboard_cards()
 
+    def _backup_in_progress(self) -> bool:
+        """True (and says so) while this server's files are being zipped: changing them now would spoil the backup."""
+        if not self.server_dir or getattr(self, "_archiving_dir", None) != self.server_dir:
+            return False
+        QMessageBox.information(self, tx("Backup in progress", "Yedek alınıyor"),
+                                tx("This server is being backed up. Try again when the backup file is ready.",
+                                   "Bu sunucunun yedeği alınıyor. Yedek dosyası hazır olunca tekrar deneyin."))
+        return True
+
+    def _on_archive_done(self):
+        self._archiving_dir = None
+
     def take_backup(self, checked=False):
         if not self.server_dir: return
         lang = getattr(self, "lang", "tr")
@@ -589,10 +628,13 @@ class ServerContentMixin:
         self._api_threads.append(thread)
         thread.stage_update.connect(lambda text: self._backup_progress.setLabelText(text) if getattr(self, '_backup_progress', None) else None)
         thread.progress_update.connect(lambda val: self._backup_progress.setValue(val) if getattr(self, '_backup_progress', None) else None)
+        thread.archive_done.connect(self._on_archive_done)
         thread.backup_finished.connect(self.on_backup_finished)
+        self._archiving_dir = self.server_dir
         thread.start()
 
     def on_backup_finished(self, success, message):
+        self._archiving_dir = None
         self.btn_take_backup.setEnabled(True)
         if hasattr(self, '_backup_progress') and self._backup_progress:
             self._backup_progress.setValue(100)
@@ -615,7 +657,7 @@ class ServerContentMixin:
             self.log(tx(f"[ERROR] {message}", f"[HATA] {message}"))
 
     def restore_backup(self):
-        if not self.server_dir: return
+        if not self.server_dir or self._backup_in_progress(): return
         lang = getattr(self, "lang", "tr")
         if self.server_thread and (self.server_thread.isRunning() or getattr(self.server_thread, 'is_running', False)):
             QMessageBox.warning(
@@ -625,19 +667,13 @@ class ServerContentMixin:
             )
             return
 
-        level = self._get_server_instance().read_properties().level_name or "world"
-        lock_path = os.path.join(self.server_dir, level, "session.lock")
-        if os.path.isfile(lock_path):
-            try:
-                with open(lock_path, "r+b"):
-                    pass
-            except (PermissionError, OSError):
-                QMessageBox.warning(
-                    self,
-                    tx("Warning", "Uyarı"),
-                    tx("Server world files are currently in use by another process. Please wait for the server to fully shut down.", "Sunucu dünya dosyaları başka bir işlem tarafından kilitlenmiş. Lütfen sunucunun tamamen kapanmasını bekleyin.")
-                )
-                return
+        if self._get_server_instance().is_world_locked():
+            QMessageBox.warning(
+                self,
+                tx("Warning", "Uyarı"),
+                tx("Server world files are currently in use by another process. Please wait for the server to fully shut down.", "Sunucu dünya dosyaları başka bir işlem tarafından kilitlenmiş. Lütfen sunucunun tamamen kapanmasını bekleyin.")
+            )
+            return
             
         selected = self.backup_list.currentItem()
         if not selected:
@@ -651,7 +687,7 @@ class ServerContentMixin:
         reply = QMessageBox.question(
             self,
             tx("Confirm", "Onay"),
-            tx("The selected backup will be restored. Existing files may be overwritten. Are you sure?", "Seçilen yedek geri yüklenecek. Mevcut dosyalar üzerine yazılabilir. Emin misiniz?"),
+            tx("The selected backup will be restored. The current world, mods and settings will be replaced by the ones in the backup. Are you sure?", "Seçilen yedek geri yüklenecek. Şu anki dünya, modlar ve ayarlar yedektekilerle değiştirilecek. Emin misiniz?"),
             QMessageBox.Yes | QMessageBox.No
         )
         if reply == QMessageBox.Yes:
@@ -860,37 +896,27 @@ class ServerContentMixin:
             self.lbl_mod_status.setText(tx("Download failed!", "İndirme başarısız!"))
             self.log(tx(f"[ERROR] {message}", f"[HATA] {message}"))
 
-    def _get_installed_mods_dir(self) -> str:
-        if not self.server_dir:
-            return ""
-        mods_dir = os.path.join(self.server_dir, "mods")
-        if os.path.isdir(mods_dir):
-            return mods_dir
-        plugins_dir = os.path.join(self.server_dir, "plugins")
-        if os.path.isdir(plugins_dir):
-            return plugins_dir
-        return ""
+    def _installed_mod_files(self) -> list[str]:
+        """Jars in mods/ and plugins/: a Purpur server made from a profile or from Fabric has both folders."""
+        found = []
+        for sub in ("mods", "plugins"):
+            folder = os.path.join(self.server_dir or "", sub)
+            if self.server_dir and os.path.isdir(folder):
+                found += [p for f in os.listdir(folder) if f.lower().endswith((".jar", ".jar.disabled"))
+                          and os.path.isfile(p := os.path.join(folder, f))]
+        return sorted(found, key=lambda p: os.path.basename(p).lower())
 
     def refresh_installed_mods_list(self):
         if not hasattr(self, "installed_mod_list"):
             return
         self.installed_mod_list.clear()
-        target_dir = self._get_installed_mods_dir()
-        if not target_dir:
-            return
         try:
-            entries = sorted(
-                (
-                    f for f in os.listdir(target_dir)
-                    if f.lower().endswith((".jar", ".jar.disabled"))
-                    and os.path.isfile(os.path.join(target_dir, f))
-                ),
-                key=str.lower,
-            )
+            entries = self._installed_mod_files()
         except OSError:
             entries = []
         from urllib.parse import unquote
-        for fname in entries:
+        for path in entries:
+            fname = os.path.basename(path)
             disabled = fname.lower().endswith(".disabled")
             # CurseForge/Modrinth downloads keep URL escapes (%5B, %20) in file names
             shown = unquote(fname[:-len(".jar.disabled")] if disabled else fname[:-len(".jar")])
@@ -898,7 +924,7 @@ class ServerContentMixin:
                 shown += "  " + tx("(disabled)", "(kapalı)")
             item = QListWidgetItem(shown)
             item.setToolTip(fname)
-            item.setData(Qt.UserRole, os.path.join(target_dir, fname))
+            item.setData(Qt.UserRole, path)
             self.installed_mod_list.addItem(item)
         if hasattr(self, "lbl_installed_mods_title"):
             self.lbl_installed_mods_title.setText(
@@ -907,7 +933,9 @@ class ServerContentMixin:
     def open_installed_mods_folder(self):
         if not self.server_dir or not os.path.isdir(self.server_dir):
             return
-        target = self._get_installed_mods_dir() or self.server_dir
+        files = self._installed_mod_files()
+        target = os.path.dirname(files[0]) if files else next(
+            (d for d in (os.path.join(self.server_dir, s) for s in ("mods", "plugins")) if os.path.isdir(d)), self.server_dir)
         from ui_components import safe_open_path
         safe_open_path(target)
 
@@ -938,14 +966,11 @@ class ServerContentMixin:
             )
             return
 
-        target_dir = self._get_installed_mods_dir()
-        if not target_dir:
-            return
         filename = selected.text().strip()
-        raw_path = selected.data(Qt.UserRole) or os.path.join(target_dir, filename)
-        real_dir = os.path.realpath(target_dir)
-        real_target = os.path.realpath(raw_path)
-        in_dir = os.path.normcase(real_target).startswith(os.path.normcase(real_dir + os.sep))
+        real_target = os.path.realpath(selected.data(Qt.UserRole) or "")
+        in_dir = any(
+            os.path.normcase(real_target).startswith(os.path.normcase(os.path.realpath(os.path.join(self.server_dir, s)) + os.sep))
+            for s in ("mods", "plugins"))
         if not in_dir or not real_target.lower().endswith((".jar", ".jar.disabled")) or not os.path.isfile(real_target):
             QMessageBox.warning(
                 self,

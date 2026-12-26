@@ -1964,7 +1964,7 @@ class InstalledModsPanel(QWidget):
             if hasattr(self, "btn_world_del") and self.btn_world_del: self.btn_world_del.setStyleSheet(del_btn_style)
             if hasattr(self, "btn_shot_del") and self.btn_shot_del: self.btn_shot_del.setStyleSheet(del_btn_style)
 
-            if hasattr(self, "lbl_crash_diagnosis") and not ("Diagnosis:" in self.lbl_crash_diagnosis.text() or "Teşhis:" in self.lbl_crash_diagnosis.text() or "Crash" in self.lbl_crash_diagnosis.text() or "hata ile kapandı" in self.lbl_crash_diagnosis.text()):
+            if hasattr(self, "lbl_crash_diagnosis") and not ("Diagnosis:" in self.lbl_crash_diagnosis.text() or "Teşhis:" in self.lbl_crash_diagnosis.text()):
                 self.lbl_crash_diagnosis.setStyleSheet("background-color: #0D0E18; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 8px; padding: 12px; font-family: 'Segoe UI', sans-serif; font-size: 12px; color: #F1F5F9;")
         except Exception:
             pass
@@ -2893,88 +2893,39 @@ class InstalledModsPanel(QWidget):
             except Exception as e:
                 QMessageBox.warning(self, tx("Error", "Hata"), str(e))
 
-    def _diagnose_log_text(self, content, is_crash_report=False, exit_code=0):
-        import re
-        if not content.strip():
-            return tx("No log data generated yet.", "Henüz log veya çökme kaydı oluşmadı.")
-        if "OutOfMemoryError" in content or "Java heap space" in content:
-            return (
-                tx("Diagnosis: Out of Memory (RAM). Increase profile RAM in Settings or Profile Edit.", "Teşhis: Bellek (RAM) Yetersizliği (`OutOfMemoryError`). Profilin RAM miktarını artırın.")
-            )
-        if "UnsupportedClassVersionError" in content or "class file version" in content:
-            return (
-                tx("Diagnosis: Incompatible Java Version (`UnsupportedClassVersionError`). Reset custom Java path in Settings or install Java 17/21.", "Teşhis: Uyumsuz Java Sürümü (`UnsupportedClassVersionError`). Ayarlar'dan Özel Java Yolunu sıfırlayın veya uygun Java (17/21) sürümünü seçin.")
-            )
-        mod_match = re.search(r"(?:Mod ID:\s*'[^']+'|Missing or unsupported mandatory dependencies|missing mandatory dependencies|ModResolutionException|FormattedException|ModLoadingException|requires\s+[a-z0-9_]+\s+[0-9])[^\n]{0,120}", content, re.IGNORECASE)
-        if mod_match or "Missing or unsupported mandatory dependencies" in content or "net.fabricmc.loader.impl.FormattedException" in content or "ModLoadingException" in content:
-            snippet = mod_match.group(0).strip() if mod_match else ""
-            return (
-                tx(f"Diagnosis: Missing or incompatible Mod dependency! {snippet}", f"Teşhis: Eksik kütüphane modu veya uyumsuz mod çakışması! ({snippet})")
-            )
-        if "MixinApplyError" in content or "MixinTransformerError" in content or "MixinPrepareError" in content:
-            return (
-                tx("Diagnosis: Mixin Mod Conflict (`MixinApplyError`). Disable recently added mods in the Mods tab.", "Teşhis: Mixin Mod Çakışması (`MixinApplyError`). Son eklediğiniz modları Modlar sekmesinden devre dışı bırakıp deneyin.")
-            )
-        if is_crash_report or (exit_code and exit_code != 0):
-            return (
-                tx(f"Crash / Non-zero exit detected (Code: {exit_code}). Check stack trace below.", f"Oyun hata ile kapandı (Çıkış kodu: {exit_code}). Aşağıdaki hata dökümünü inceleyin.")
-            )
-        return tx("Latest session log looks healthy (no crash signature detected).", "Son oturum logu normal görünüyor (çökme imzası tespit edilmedi).")
-
-    def refresh_logs(self, exit_code=0):
+    def refresh_logs(self, exit_code=0, since=None):
         root = self._get_profile_root()
         if not root or not os.path.exists(root):
             self.lbl_crash_diagnosis.setText(tx("Select a profile first.", "Lütfen önce bir profil seçin."))
             self.log_viewer.setPlainText("")
             return
-        crash_dir = os.path.join(root, "crash-reports")
-        latest_log = os.path.join(root, "logs", "latest.log")
-        chosen_file = None
-        is_crash = False
-        if os.path.exists(crash_dir):
-            c_files = [os.path.join(crash_dir, f) for f in os.listdir(crash_dir) if f.lower().endswith((".txt", ".log"))]
-            if c_files:
-                c_files.sort(key=lambda p: os.path.getmtime(p), reverse=True)
-                # Prefer crash report if newer than latest.log or if exit_code != 0
-                if exit_code != 0 or not os.path.exists(latest_log) or os.path.getmtime(c_files[0]) >= os.path.getmtime(latest_log) - 10:
-                    chosen_file = c_files[0]
-                    is_crash = True
-        if not chosen_file and os.path.exists(latest_log):
-            chosen_file = latest_log
-        if not chosen_file:
+        from crash_analyzer import CrashAnalyzer
+        report = CrashAnalyzer.analyze_profile(root, exit_code=exit_code, lang=self.lang, since=since)
+        if not report.log_file_path:
             self.lbl_crash_diagnosis.setText(tx("No logs or crash reports found in this profile yet.", "Bu profilde henüz log veya çökme raporu bulunmuyor."))
             self.log_viewer.setPlainText("")
             return
-        try:
-            file_size = os.path.getsize(chosen_file)
-            buffer_size = min(file_size, 262144)
-            with open(chosen_file, "rb") as f:
-                if file_size > buffer_size:
-                    f.seek(file_size - buffer_size)
-                raw_bytes = f.read()
-            text = raw_bytes.decode("utf-8", errors="replace")
-            lines = text.splitlines(keepends=True)
-            content = "".join(lines[-400:])
-        except Exception as e:
-            content = str(e)
-        diag = self._diagnose_log_text(content, is_crash_report=is_crash, exit_code=exit_code)
-        self.lbl_crash_diagnosis.setText(f"{diag}\n{os.path.basename(chosen_file)}")
-        if "Diagnosis:" in diag or "Teşhis:" in diag or "Crash" in diag or "hata ile kapandı" in diag:
-            self.lbl_crash_diagnosis.setStyleSheet("background-color: rgba(60, 20, 25, 0.95); border: 1px solid #FF5555; border-radius: 8px; padding: 10px; font-size: 12px; font-weight: bold; color: #FFD2D2;")
-        else:
+        file_name = os.path.basename(report.log_file_path)
+        if exit_code == 0 and not report.recognized and file_name == "latest.log":
+            diag = tx("Latest session log looks healthy (no crash signature detected).", "Son oturum logu normal görünüyor (çökme imzası tespit edilmedi).")
             self.lbl_crash_diagnosis.setStyleSheet("background-color: rgba(20, 42, 35, 0.95); border: 1px solid #10B981; border-radius: 8px; padding: 10px; font-size: 12px; font-weight: bold; color: #D1FAE5;")
-        self.log_viewer.setPlainText(content)
+        else:
+            diag = f"{tx('Diagnosis:', 'Teşhis:')} {report.title}\n{report.diagnosis}\n{report.suggested_action}"
+            self.lbl_crash_diagnosis.setStyleSheet("background-color: rgba(60, 20, 25, 0.95); border: 1px solid #FF5555; border-radius: 8px; padding: 10px; font-size: 12px; font-weight: bold; color: #FFD2D2;")
+        self.lbl_crash_diagnosis.setText(f"{diag}\n{file_name}")
+        self.log_viewer.setPlainText(report.raw_log)
         sb = self.log_viewer.verticalScrollBar()
-        if sb:
+        if sb and file_name == "latest.log":  # a crash report has its exception at the top
             sb.setValue(sb.maximum())
 
-    def show_crash_analysis(self, exit_code=1):
+    def show_crash_analysis(self, exit_code=1, since=None):
         self.switch_sub_tab(5)
-        self.refresh_logs(exit_code=exit_code)
+        self.refresh_logs(exit_code=exit_code, since=since)
 
     def copy_log_report(self):
         from PySide6.QtWidgets import QApplication
-        txt = self.lbl_crash_diagnosis.text() + "\n\n" + self.log_viewer.toPlainText()
+        from crash_analyzer import CrashAnalyzer
+        txt = CrashAnalyzer.sanitize_log(self.lbl_crash_diagnosis.text() + "\n\n" + self.log_viewer.toPlainText())
         try:
             from sound_manager import SoundManager
             SoundManager.get_instance().play_pop()

@@ -1,14 +1,14 @@
 import os
 import shutil
+import time
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QComboBox,
                                QPushButton, QButtonGroup, QStackedWidget, QMessageBox,
-                               QApplication, QFrame, QSizePolicy)
+                               QApplication, QFrame, QProgressDialog, QSizePolicy)
 from PySide6.QtCore import Qt, QFileSystemWatcher, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
 from profile_store import ProfileAndConfigStore
 from server_instance import (
     ServerInstance,
-    ServerProperties,
 )
 from sound_manager import SoundManager
 from server_console_parser import ServerConsoleParser
@@ -18,8 +18,7 @@ from server_lifecycle import ServerLifecycleMixin
 from server_net import get_local_ip
 from server_pages import (ServerPagesMixin, _btn_neutral_qss, _btn_cyan_outline_qss,
                           _btn_amber_hover_qss, _btn_danger_hover_qss, _filter_pill_qss, _input_qss)
-from server_content import (ServerContentMixin, BackupThread, RestoreThread, ProfileSelectDialog,
-                            get_base_dir, detect_server_loader_and_version)
+from server_content import ServerContentMixin, RestoreThread, get_base_dir
 from i18n import tx, is_en
 
 
@@ -626,16 +625,37 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
         self.refresh_player_list()
         self.update_dashboard_cards()
 
+    def _save_and_stop_for_exit(self):
+        """App close: stop like the Stop button does. The stop watchdog ends a server that saved but hangs,
+        or one that still has not saved after 120 s; a big modded world needs far more than a second."""
+        thread = self.server_thread
+        if not getattr(self, "_user_stopped", False):  # else a stop is already under way: keep its state
+            self._user_stopped = True
+            self._world_saved_since_stop = False
+            self._stop_requested_at = time.monotonic()
+        self._start_stop_watchdog(timeout_ms=10000)
+        dlg = QProgressDialog(tx("Saving the world and stopping the server...", "Dünya kaydediliyor ve sunucu durduruluyor..."),
+                              None, 0, 0)
+        dlg.setWindowTitle("Vega Launcher")
+        dlg.setWindowFlags(Qt.Dialog | Qt.CustomizeWindowHint | Qt.WindowTitleHint)  # no X: closing it must not cut the save short
+        dlg.setMinimumWidth(400)
+        dlg.show()
+        give_up_at = time.monotonic() + 150
+        while (thread.is_running or thread.isRunning()) and time.monotonic() < give_up_at:
+            thread.stop_server()  # sent once (stdin closes after it); repeated for a server that was still starting
+            QApplication.processEvents()
+            time.sleep(0.05)
+        self._stop_watchdog_timer.stop()
+        if thread.is_running:
+            self.force_kill_server()
+        dlg.close()
+
     def cleanup(self):
         self._pending_restart = False
         if hasattr(self, '_stop_watchdog_timer') and self._stop_watchdog_timer.isActive():
             self._stop_watchdog_timer.stop()
         if self.server_thread and (self.server_thread.isRunning() or getattr(self.server_thread, 'is_running', False)):
-            try:
-                # Non-blocking / fast 1.0s grace period during app shutdown to prevent UI thread freeze
-                self.server_thread.terminate_process(timeout=1.0)
-            except Exception:
-                self.force_kill_server()
+            self._save_and_stop_for_exit()
         else:
             self.force_kill_server()
         if hasattr(self, '_fs_watcher'):
@@ -654,13 +674,16 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
                         if hasattr(th, 'cancel'):
                             th.cancel()
                         th.quit()
-                        th.wait(1000)
+                        # a restore cut short would leave the server without part of its world
+                        th.wait(120000 if isinstance(th, RestoreThread) else 1000)
                 except Exception:
                     pass
             self._api_threads.clear()
 
     def delete_server(self):
         if self.server_dir and os.path.exists(self.server_dir):
+            if self._backup_in_progress():
+                return
             if self.server_thread and self.server_thread.is_running:
                 QMessageBox.warning(
                     self,

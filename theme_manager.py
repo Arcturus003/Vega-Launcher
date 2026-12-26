@@ -252,10 +252,6 @@ def generate_theme_qss(base_qss: str, theme_key: str) -> str:
     return qss
 
 
-def get_banner_preset(preset_key: str) -> Dict[str, str]:
-    return BANNER_PRESETS.get(preset_key, BANNER_PRESETS["end_void"])
-
-
 def get_banner_preset_names(lang: str = "tr") -> List[tuple]:
     is_en = lang == "en"
     result = []

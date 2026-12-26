@@ -4,9 +4,11 @@ import struct
 import tempfile
 import unittest
 import zipfile
+from unittest import mock
 
 from backup_manager import BackupManager, CloudUploadResult
 from join_pack import JoinPackError, address_warning, build_join_pack, detect_pack_runtime, write_servers_dat
+from server_instance import ServerInstance
 
 
 def _write(path, data=b"x"):
@@ -71,12 +73,6 @@ class BackupTests(unittest.TestCase):
         with zipfile.ZipFile(path) as z:
             self.assertEqual(len(z.namelist()), 6)
 
-    def test_create_server_backup_sanitizes_label(self):
-        path, count = BackupManager.create_server_backup(self.srv, label='before:"update"?')
-        self.assertTrue(path.endswith('_beforeupdate.zip'))
-        self.assertEqual(count, 6)
-        self.assertEqual(BackupManager.list_backups(self.srv), [os.path.basename(path)])
-
     def test_run_server_backup_keeps_local_copy_when_upload_fails(self):
         cloud = _FakeCloud(success=False)
         calls = []
@@ -102,6 +98,30 @@ class BackupTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(calls, ["after"])
 
+    def test_backup_fails_when_the_server_stops_while_zipping(self):
+        from server_content import BackupThread
+        from server_process_coordinator import ServerProcessCoordinator
+        thread = mock.Mock(is_running=True)
+        coord = ServerProcessCoordinator()
+        coord.attach_thread(thread)
+        thread.send_command.side_effect = lambda c: c.startswith("save-all") and coord.handle_stdout_line("[x/INFO]: Saved the game")
+        for stopped in (False, True):
+            t = BackupThread(self.srv, server_thread=thread, cloud_adapter=_FakeCloud(True), coordinator=coord)
+            got, archived = [], []
+            t.backup_finished.connect(lambda ok, msg: got.append(ok))
+            t.archive_done.connect(lambda: archived.append(1))
+            real = BackupManager.collect_server_backup_files
+
+            def collect(d):
+                if stopped:
+                    coord.handle_stdout_line("[x/INFO]: Stopping server")
+                return real(d)
+
+            with mock.patch.object(BackupManager, "collect_server_backup_files", side_effect=collect):
+                t.run()
+            self.assertEqual((got, archived), ([not stopped], [1]))
+        self.assertEqual(len([f for f in os.listdir(os.path.join(self.srv, "backups")) if not f.endswith(".zip")]), 0)
+
     def test_restore_blocks_zip_slip(self):
         evil = os.path.join(self.tmp.name, "evil.zip")
         with zipfile.ZipFile(evil, "w") as z:
@@ -111,6 +131,53 @@ class BackupTests(unittest.TestCase):
         BackupManager.restore_archive_safely(evil, target)
         self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "escaped.txt")))
         self.assertTrue(os.path.exists(os.path.join(target, "world", "level.dat")))
+
+    def test_restore_replaces_instead_of_mixing(self):
+        archive = BackupManager.create_server_archive(self.srv, timestamp="t")
+        _write(os.path.join(self.srv, "world", "region", "r.5.5.mca"), b"newer")
+        _write(os.path.join(self.srv, "mods", "broken.jar"))
+        _write(os.path.join(self.srv, "ops.json"), b"changed")
+        BackupManager.restore_archive_safely(archive, self.srv)
+        self.assertEqual(os.listdir(os.path.join(self.srv, "mods")), ["create.jar"])
+        self.assertEqual(os.listdir(os.path.join(self.srv, "world")), ["level.dat"])
+        with open(os.path.join(self.srv, "ops.json"), "rb") as f:
+            self.assertEqual(f.read(), b"x")
+        self.assertTrue(os.path.exists(os.path.join(self.srv, "server.jar")))  # not in the archive: untouched
+        self.assertTrue(os.path.exists(archive))
+        self.assertEqual([n for n in os.listdir(self.srv) if n.startswith(".before_restore_")], [])
+
+    def test_failed_restore_puts_the_old_files_back(self):
+        archive = BackupManager.create_server_archive(self.srv, timestamp="t")
+        _write(os.path.join(self.srv, "mods", "added.jar"), b"mine")
+        with mock.patch.object(zipfile.ZipFile, "extractall", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                BackupManager.restore_archive_safely(archive, self.srv)
+        self.assertEqual(sorted(os.listdir(os.path.join(self.srv, "mods"))), ["added.jar", "create.jar"])
+        self.assertTrue(os.path.exists(os.path.join(self.srv, "world", "level.dat")))
+        self.assertEqual([n for n in os.listdir(self.srv) if n.startswith(".before_restore_")], [])
+
+    @unittest.skipUnless(os.name == "nt", "mandatory file locks are a Windows feature")
+    def test_running_server_is_detected_and_can_be_backed_up(self):
+        import msvcrt
+        lock = os.path.join(self.srv, "world", "session.lock")
+        _write(lock, b"abc")
+        self.assertFalse(ServerInstance(self.srv).is_world_locked())
+        with open(lock, "r+b") as held:
+            msvcrt.locking(held.fileno(), msvcrt.LK_NBLCK, 3)  # what Java's FileChannel.tryLock does
+            self.assertTrue(ServerInstance(self.srv).is_world_locked())
+            path = BackupManager.create_server_archive(self.srv, timestamp="t")
+            world = BackupManager.create_world_archive(os.path.join(self.tmp.name, "w"), os.path.join(self.srv, "world"))
+            held.seek(0)
+            msvcrt.locking(held.fileno(), msvcrt.LK_UNLCK, 3)
+        for p in (path, world):
+            with zipfile.ZipFile(p) as z:
+                self.assertFalse([n for n in z.namelist() if n.endswith("session.lock")])
+
+    def test_failed_backup_leaves_no_half_zip(self):
+        files = [(os.path.join(self.srv, "ops.json"), "ops.json"), (os.path.join(self.srv, "gone"), "gone")]
+        with self.assertRaises(OSError):
+            BackupManager.write_zip(files, os.path.join(self.srv, "backups", "b.zip"))
+        self.assertEqual(os.listdir(os.path.join(self.srv, "backups")), [])
 
     def test_create_world_archive(self):
         out = BackupManager.create_world_archive(os.path.join(self.tmp.name, "w"), os.path.join(self.srv, "world"))

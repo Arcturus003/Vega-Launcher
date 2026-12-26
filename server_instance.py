@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import filecmp
 import json
 import os
 import re
@@ -160,6 +161,19 @@ class ServerInstance:
         with open(os.path.join(self.server_dir, "server.properties"), "w", encoding="utf-8") as f:
             f.write(DEFAULT_SERVER_PROPERTIES)
 
+    DEFAULT_RAM_GB = 4
+
+    def read_ram_gb(self) -> int:
+        try:
+            with open(os.path.join(self.server_dir, "vega_server.json"), encoding="utf-8") as f:
+                return int(json.load(f)["ram_gb"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return self.DEFAULT_RAM_GB
+
+    def write_ram_gb(self, ram_gb: int) -> None:
+        with open(os.path.join(self.server_dir, "vega_server.json"), "w", encoding="utf-8") as f:
+            json.dump({"ram_gb": ram_gb}, f)
+
     def has_launch_artifact(self) -> bool:
         if not self.server_dir or not os.path.exists(self.server_dir):
             return False
@@ -242,6 +256,8 @@ class ServerInstance:
         s_mods = os.path.join(self.server_dir, "mods")
         if not os.path.exists(c_mods):
             return SyncDiff(0, 0)
+        if os.path.exists(c_mods + ".old_bak") and not os.path.exists(c_mods + ".old_bak.done"):
+            return SyncDiff(0, 0)  # a modpack update is running: mods/ is incomplete, and a world loses missing mods' blocks
 
         os.makedirs(s_mods, exist_ok=True)
         client_mods = set(os.listdir(c_mods))
@@ -266,19 +282,37 @@ class ServerInstance:
                 except Exception:
                     pass
 
+        # Remove what an earlier sync brought and the client no longer has; a mod only the server has was never listed.
+        synced_file = os.path.join(self.server_dir, "vega_synced_mods.json")
+        try:
+            with open(synced_file, encoding="utf-8") as f:
+                synced = set(json.load(f))
+        except (OSError, ValueError, TypeError):
+            synced = set()
+        still_there = set()
+        if client_mods:
+            for f_name in (synced & server_mods) - client_mods - server_bad:
+                try:
+                    os.remove(os.path.join(s_mods, f_name))
+                    removed += 1
+                except OSError:
+                    still_there.add(f_name)  # locked: try again next time
+        else:
+            still_there = synced & server_mods  # an emptied client folder is more likely a broken profile
+
         for f_name in client_mods:
             if f_name in client_skip:
                 continue
             c_path = os.path.join(c_mods, f_name)
             s_path = os.path.join(s_mods, f_name)
             if os.path.isfile(c_path):
-                need_copy = not os.path.exists(s_path) or os.path.getsize(c_path) != os.path.getsize(s_path)
-                if need_copy:
-                    try:
+                try:
+                    # cmp: same size and time (copy2 keeps the time) is enough, otherwise it compares the bytes
+                    if not os.path.exists(s_path) or not filecmp.cmp(c_path, s_path):
                         shutil.copy2(c_path, s_path)
                         added += 1
-                    except Exception:
-                        pass
+                except Exception:
+                    pass
             elif os.path.isdir(c_path) and not os.path.exists(s_path):
                 try:
                     shutil.copytree(c_path, s_path)
@@ -286,7 +320,16 @@ class ServerInstance:
                 except Exception:
                     pass
 
+        now_synced = still_there | {
+            f for f in client_mods - client_skip if os.path.isfile(os.path.join(s_mods, f))
+        }
+        with open(synced_file, "w", encoding="utf-8") as f:
+            json.dump(sorted(now_synced), f)
         return SyncDiff(added=added, removed=removed)
+
+    def is_world_locked(self) -> bool:
+        from backup_manager import is_world_dir_locked
+        return is_world_dir_locked(os.path.join(self.server_dir, self.read_properties().level_name or "world"))
 
     def read_properties(self) -> ServerProperties:
         props = ServerProperties()

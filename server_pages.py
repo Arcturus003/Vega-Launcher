@@ -717,9 +717,7 @@ class ServerPagesMixin:
         self.ram_spinbox.setFixedWidth(84)
         self.ram_spinbox.setFixedHeight(30)
         self.ram_spinbox.setStyleSheet(_input_qss(mono=True, height=30))
-        self.ram_spinbox.valueChanged.connect(
-            lambda val=4: self.lbl_ram_alloc.setText(f"{val} GB") if hasattr(self, "lbl_ram_alloc") else None
-        )
+        self.ram_spinbox.valueChanged.connect(self._on_ram_changed)
         ram_layout.addWidget(self.ram_spinbox)
         layout_kontrol.addLayout(ram_layout)
 

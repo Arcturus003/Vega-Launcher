@@ -1,10 +1,12 @@
-from PySide6.QtWidgets import (QPushButton, QLabel, QProgressBar, QSpacerItem, QSizePolicy, QFrame, QComboBox,
+from PySide6.QtWidgets import (QPushButton, QLabel, QProgressBar, QSpacerItem, QSizePolicy, QFrame,
                                QHBoxLayout, QVBoxLayout, QMenu)
-from PySide6.QtCore import Qt, Signal, QPoint
-from PySide6.QtGui import QFontDatabase, QIcon
+from PySide6.QtCore import Qt, Signal, QPoint, QThread
+from PySide6.QtGui import QIcon, QPixmap
 import os
+import re
 import time
 from i18n import tx
+from net import requests
 
 _LAST_OPEN_TIMES: dict[str, float] = {}
 
@@ -52,8 +54,6 @@ def safe_open_path(target_path: str, cooldown: float = 1.0) -> bool:
         return False
 
 
-_FONTS_LOADED = False
-
 _ICON_CACHE: dict = {}
 
 def ui_icon(group: str, name: str) -> QIcon:
@@ -65,23 +65,25 @@ def ui_icon(group: str, name: str) -> QIcon:
     return icon
 
 
-def _ensure_minecraft_fonts():
-    global _FONTS_LOADED
-    if _FONTS_LOADED:
-        return
-    try:
-        from PySide6.QtWidgets import QApplication
-        if not QApplication.instance():
+class SkinPreviewThread(QThread):
+    """Downloads the face (with the hat layer) of a player's skin."""
+    preview_loaded = Signal(str, bytes)
+
+    def __init__(self, username: str, parent=None):
+        super().__init__(parent)
+        self.username = username
+
+    def run(self):
+        if not self.username or len(self.username) < 3:
             return
-        base_dir = os.path.dirname(os.path.abspath(__file__))
-        fonts_dir = os.path.join(base_dir, "assets", "fonts")
-        if os.path.exists(fonts_dir):
-            for fname in os.listdir(fonts_dir):
-                if fname.lower().endswith((".ttf", ".otf")):
-                    QFontDatabase.addApplicationFont(os.path.join(fonts_dir, fname))
-        _FONTS_LOADED = True
-    except Exception:
-        pass
+        url = f"https://minotar.net/helm/{self.username}/64.png"
+        try:
+            from version_info import __version__
+            resp = requests.get(url, timeout=3, headers={"User-Agent": f"VegaLauncher/{__version__}"})
+            if resp.status_code == 200 and resp.content:
+                self.preview_loaded.emit(self.username, resp.content)
+        except Exception:
+            pass
 
 
 class UserCard(QFrame):
@@ -108,8 +110,9 @@ class UserCard(QFrame):
         layout.setContentsMargins(8, 6, 8, 6)
         layout.setSpacing(8)
         
-        self.avatar_lbl = QLabel("")
-        self.avatar_lbl.setStyleSheet("font-size: 16px; background: transparent; border: none;")
+        self.avatar_lbl = QLabel()
+        self.avatar_lbl.setFixedSize(32, 32)
+        self.avatar_lbl.setStyleSheet("background: transparent; border: none;")
         layout.addWidget(self.avatar_lbl)
         
         info_layout = QVBoxLayout()
@@ -128,35 +131,69 @@ class UserCard(QFrame):
         
         self.is_logged_in = False
         self.user_name = ""
+        self._face = QPixmap()
+        self.faces_dir = None  # set by the launcher; faces are not saved without it
         self.lang = "tr"
+        self._update_display()
 
     def set_language(self, lang="tr"):
         self.lang = lang
         self._update_display()
 
     def update_user(self, name: str, is_logged_in: bool, account_type: str = "msa"):
+        changed = (name or "") != self.user_name
         self.is_logged_in = is_logged_in
         self.user_name = name or ""
         self.account_type = account_type
+        if changed:
+            self._face = QPixmap(self._face_file())  # null when nothing is saved yet
         self._update_display()
+        if is_logged_in and (changed or self._face.isNull()):  # once per start even with a saved face: skins change
+            worker = SkinPreviewThread(self.user_name)
+            worker.preview_loaded.connect(self._on_face_loaded)
+            worker.start()
+            park_thread(worker)  # closing the app must not destroy it while it runs
+
+    def _face_file(self) -> str:
+        """Where this account's face is saved, "" when it cannot be. The name comes from a config file, so only a real player name may become a path."""
+        if self.faces_dir and re.fullmatch(r"[A-Za-z0-9_]{1,16}", self.user_name):
+            return os.path.join(self.faces_dir, f"{self.user_name.lower()}.png")
+        return ""
+
+    def _on_face_loaded(self, username: str, image_bytes: bytes):
+        face = QPixmap()
+        if username != self.user_name or not face.loadFromData(image_bytes):  # a late answer for another account is dropped
+            return
+        self._face = face
+        self._update_display()
+        path = self._face_file()
+        if path:
+            try:
+                os.makedirs(self.faces_dir, exist_ok=True)
+                with open(path, "wb") as f:
+                    f.write(image_bytes)
+            except OSError:
+                pass  # only a picture: it is downloaded again next time
 
     def _update_display(self):
-        self.avatar_lbl.setFixedSize(30, 30)
-        self.avatar_lbl.setAlignment(Qt.AlignCenter)
+        face = self._face
         if self.is_logged_in and self.user_name:
             self.name_lbl.setText(self.user_name)
             offline = getattr(self, "account_type", "msa") == "offline"
             self.status_lbl.setText(tx("Offline ▾", "Çevrimdışı ▾") if offline else "Microsoft ▾")
             self.status_lbl.setStyleSheet("font-size: 10px; color: #34D399; background: transparent; border: none;")
-            initial = self.user_name[0].upper() if self.user_name else "M"
-            self.avatar_lbl.setText(initial)
-            self.avatar_lbl.setStyleSheet("background-color: #7C3AED; color: #FFFFFF; font-weight: 900; font-size: 13px; border-radius: 15px; border: 1px solid #A78BFA;")
         else:
+            face = QPixmap()
             self.name_lbl.setText(tx("Guest", "Misafir"))
             self.status_lbl.setText(tx("Sign In ▾", "Giriş Yapılmadı ▾"))
             self.status_lbl.setStyleSheet("font-size: 10px; color: #94A3B8; background: transparent; border: none;")
-            self.avatar_lbl.setText("")
-            self.avatar_lbl.setStyleSheet("font-size: 14px; background: rgba(255, 255, 255, 0.05); border-radius: 15px; border: 1px solid #282830;")
+        if face.isNull():
+            from particle_overlay import get_particles_dir
+            face = QPixmap(os.path.join(os.path.dirname(get_particles_dir()), "unknown_face.png"))
+        ratio = self.devicePixelRatioF()
+        face = face.scaled(self.avatar_lbl.size() * ratio, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        face.setDevicePixelRatio(ratio)
+        self.avatar_lbl.setPixmap(face)
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:

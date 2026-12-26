@@ -1,4 +1,5 @@
 import unittest
+from unittest import mock
 
 from server_console_parser import ServerConsoleParser
 from server_process_coordinator import ServerProcessCoordinator, ServerState
@@ -48,6 +49,20 @@ class ConsoleParserTests(unittest.TestCase):
     def test_tunnel_address(self):
         ev = self.p.feed_line("[e4mc/INFO]: Domain assigned: cool-fox.gl.joinmc.link")
         self.assertIn(("tunnel_detected", "cool-fox.gl.joinmc.link"), [(e.event_type, e.data) for e in ev])
+
+    def test_players_cannot_fake_server_messages(self):
+        self.p.feed_line("[12:00:00] [Server thread/INFO]: Bob_1 joined the game")
+        for said in ("Stopping server", "All dimensions are saved", "join evil-1.ply.gg", "Done (1s)!"):
+            for line in (f"[12:00:01] [Server thread/INFO]: <Bob_1> {said}",
+                         f"[12:00:01 INFO]: Bob_1: {said}",  # chat plugin format
+                         f"[12:00:01] [Server thread/INFO]: * Bob_1 {said}",
+                         f"[12:00:01 INFO]: Bob_1 issued server command: /msg Al {said}"):
+                self.assertEqual(self.p.feed_line(line), [], line)
+        for real in ("[12:00:02] [Server thread/INFO]: Stopping server", "[12:00:02 INFO]: Stopping the server",
+                     "[12:00:02] [Server thread/INFO]: [Bob_1: Stopping the server]",
+                     "[12:00:02] [Server thread/INFO] (Minecraft) Stopping server",
+                     "[12:00:02] [Server thread/INFO] [minecraft/MinecraftServer]: Stopping server"):
+            self.assertEqual(_types(self.p.feed_line(real)), ["stopping"], real)
 
     def test_playit_claim_url_emitted_once_and_chat_ignored(self):
         line = "[playit_companion/]: Visit https://playit.gg/claim/abc-123 to link"
@@ -156,9 +171,25 @@ class ProcessCoordinatorTests(unittest.TestCase):
 
     def test_quiesce_for_backup_toggles_saving(self):
         self.c.attach_thread(self.t)
-        self.c.handle_stdout_line("[x/INFO]: Saved the game")
-        with self.c.quiesce_for_backup(flush_timeout_sec=1.0):
-            self.assertEqual(self.t.commands, ["save-off", "save-all flush"])
+        self.c.handle_stdout_line("[x/INFO]: Saved the game")  # an older save must not count
+        waited = []
+
+        def later(_seconds):
+            waited.append(1)
+            line = "ThreadedAnvilChunkStorage (world): All chunks are saved" if len(waited) < 3 else "Saved the game"
+            self.c.handle_stdout_line(f"[x/INFO]: {line}")
+
+        with mock.patch("server_process_coordinator.time.sleep", side_effect=later):
+            with self.c.quiesce_for_backup(flush_timeout_sec=5.0):
+                self.assertEqual(self.t.commands, ["save-off", "save-all flush"])
+        self.assertEqual(len(waited), 3)
+        self.assertEqual(self.t.commands[-1], "save-on")
+
+    def test_quiesce_refuses_an_unfinished_save_and_turns_saving_back_on(self):
+        self.c.attach_thread(self.t)
+        with self.assertRaises(TimeoutError):
+            with self.c.quiesce_for_backup(flush_timeout_sec=0.0):
+                self.fail("the zip must not start")
         self.assertEqual(self.t.commands[-1], "save-on")
 
     def test_quiesce_when_stopped_sends_nothing(self):

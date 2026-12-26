@@ -3,9 +3,10 @@ from __future__ import annotations
 import base64
 import os
 import socket
-import time
-from dataclasses import dataclass
-from typing import Any, Dict, Optional
+from typing import Any, Optional
+
+from i18n import tx
+from net import requests
 
 # DPAPI Windows native protection
 _DPAPI_AVAILABLE = False
@@ -28,14 +29,108 @@ if os.name == "nt":
         _DPAPI_AVAILABLE = False
 
 
-@dataclass(frozen=True)
-class AuthSession:
-    username: str
-    uuid: str
-    access_token: str
-    account_type: str = "msa"  # "msa", "ely", "offline"
-    is_offline: bool = False
-    raw_data: dict = None
+# Sign-in with the official launcher's own id: the user types a short code on microsoft.com, nothing is copied back.
+CLIENT_ID = "00000000402b5328"
+_SCOPE = "service::user.auth.xboxlive.com::MBI_SSL"
+_DEVICE_CODE_URL = "https://login.live.com/oauth20_connect.srf"
+_TOKEN_URL = "https://login.live.com/oauth20_token.srf"
+
+
+class LoginError(Exception):
+    """Microsoft, Xbox or Minecraft refused the account; the text is shown to the user."""
+
+
+def _checked(response):
+    """Server trouble is a network problem (requests.HTTPError), not a refused account."""
+    if response.status_code == 429 or response.status_code >= 500:
+        response.raise_for_status()
+    return response
+
+
+def request_device_code() -> dict:
+    """{user_code, device_code, verification_uri, interval, expires_in}"""
+    r = _checked(requests.post(_DEVICE_CODE_URL, timeout=15, data={
+        "client_id": CLIENT_ID, "scope": _SCOPE, "response_type": "device_code"}))
+    r.raise_for_status()
+    return r.json()
+
+
+def poll_device_code(device_code: str) -> tuple[Optional[dict], str]:
+    """(tokens, "") once the user signed in, else (None, error), e.g. "authorization_pending"."""
+    r = _checked(requests.post(_TOKEN_URL, timeout=15, data={
+        "client_id": CLIENT_ID, "device_code": device_code,
+        "grant_type": "urn:ietf:params:oauth:grant-type:device_code"}))
+    data = r.json()
+    return (data, "") if "access_token" in data else (None, str(data.get("error") or f"HTTP {r.status_code}"))
+
+
+def refresh_login(refresh_token: str) -> dict:
+    """New account data from a stored Microsoft refresh token."""
+    r = _checked(requests.post(_TOKEN_URL, timeout=15, data={
+        "client_id": CLIENT_ID, "scope": _SCOPE, "grant_type": "refresh_token", "refresh_token": refresh_token}))
+    tokens = r.json()
+    if "access_token" not in tokens:
+        raise LoginError(str(tokens.get("error") or f"HTTP {r.status_code}"))
+    return complete_login({"refresh_token": refresh_token, **tokens})
+
+
+def _xsts_error(code: Any, lang: Optional[str]) -> str:
+    if code == 2148916233:
+        return tx("This Microsoft account has no Xbox profile. Create one at xbox.com, then try again.",
+                  "Bu Microsoft hesabının Xbox profili yok. xbox.com adresinden oluşturup tekrar deneyin.", lang)
+    if code == 2148916235:
+        return tx("Xbox Live is not available in this account's country.", "Xbox Live bu hesabın ülkesinde kullanılamıyor.", lang)
+    if code in (2148916236, 2148916237):
+        return tx("This account needs adult verification on xbox.com.", "Bu hesap için xbox.com üzerinde yetişkin doğrulaması gerekiyor.", lang)
+    if code == 2148916238:
+        return tx("This is a child account; an adult must add it to a Microsoft family first.",
+                  "Bu bir çocuk hesabı; önce bir yetişkinin onu Microsoft ailesine eklemesi gerekiyor.", lang)
+    return tx(f"Xbox refused the sign-in ({code}).", f"Xbox girişi reddetti ({code}).", lang)
+
+
+def complete_login(tokens: dict, lang: Optional[str] = None) -> dict:
+    """Microsoft tokens -> Xbox Live -> XSTS -> Minecraft -> account data (profile + tokens)."""
+    json_headers = {"Accept": "application/json"}
+    # The ticket prefix depends on how the token was issued ("t=" for launcher ids, "d=" for Azure apps, or none);
+    # a wrong one only answers 400/401.
+    for prefix in ("t=", "d=", ""):
+        r = _checked(requests.post("https://user.auth.xboxlive.com/user/authenticate", timeout=15, headers=json_headers, json={
+            "Properties": {"AuthMethod": "RPS", "SiteName": "user.auth.xboxlive.com",
+                           "RpsTicket": prefix + tokens["access_token"]},
+            "RelyingParty": "http://auth.xboxlive.com", "TokenType": "JWT"}))
+        if r.status_code == 200:
+            break
+    else:
+        raise LoginError(tx(f"Xbox Live refused the sign-in (HTTP {r.status_code}).",
+                            f"Xbox Live girişi reddetti (HTTP {r.status_code}).", lang))
+    xbl = r.json()
+
+    r = _checked(requests.post("https://xsts.auth.xboxlive.com/xsts/authorize", timeout=15, headers=json_headers, json={
+        "Properties": {"SandboxId": "RETAIL", "UserTokens": [xbl["Token"]]},
+        "RelyingParty": "rp://api.minecraftservices.com/", "TokenType": "JWT"}))
+    if r.status_code != 200:
+        try:
+            code = r.json().get("XErr")
+        except ValueError:
+            code = None
+        raise LoginError(_xsts_error(code or f"HTTP {r.status_code}", lang))
+    userhash = xbl["DisplayClaims"]["xui"][0]["uhs"]
+
+    r = _checked(requests.post("https://api.minecraftservices.com/authentication/login_with_xbox", timeout=15,
+                               json={"identityToken": f"XBL3.0 x={userhash};{r.json()['Token']}"}))
+    if r.status_code != 200:
+        raise LoginError(tx(f"Minecraft refused the sign-in (HTTP {r.status_code}).",
+                            f"Minecraft girişi reddetti (HTTP {r.status_code}).", lang))
+    mc_token = r.json()["access_token"]
+
+    r = _checked(requests.get("https://api.minecraftservices.com/minecraft/profile", timeout=15,
+                              headers={"Authorization": f"Bearer {mc_token}"}))
+    if r.status_code != 200:
+        raise LoginError(tx("This account has no Minecraft: Java Edition profile. Buy the game, or with Game Pass open the "
+                            "official launcher once and choose a player name.",
+                            "Bu hesapta Minecraft: Java Edition profili yok. Oyunu satın alın veya Game Pass kullanıyorsanız "
+                            "resmi başlatıcıyı bir kez açıp oyuncu adı seçin.", lang))
+    return {**r.json(), "type": "ms", "access_token": mc_token, "refresh_token": tokens.get("refresh_token")}
 
 
 class AuthenticationVault:
@@ -144,18 +239,6 @@ class AuthenticationVault:
         return ""
 
     @classmethod
-    def protect_account_for_storage(cls, account_data: Optional[dict]) -> Optional[dict]:
-        """Return a copy of account dict with sensitive tokens encrypted via DPAPI."""
-        if not account_data or not isinstance(account_data, dict):
-            return account_data
-
-        copied = dict(account_data)
-        for key in ("access_token", "refresh_token"):
-            if copied.get(key):
-                copied[key] = cls.encrypt_secret(str(copied[key]))
-        return copied
-
-    @classmethod
     def unprotect_account_for_runtime(cls, account_data: Optional[dict]) -> Optional[dict]:
         """Return a copy of account dict with DPAPI tokens decrypted for runtime use."""
         if not account_data or not isinstance(account_data, dict):
@@ -168,44 +251,11 @@ class AuthenticationVault:
         return copied
 
     @classmethod
-    def build_auth_session(cls, account_data: Optional[dict], offline_name: str = "Player") -> AuthSession:
-        """Create an AuthSession instance, decrypting tokens if necessary."""
-        if not account_data:
-            return AuthSession(
-                username=offline_name,
-                uuid="",
-                access_token="",
-                account_type="offline",
-                is_offline=True,
-                raw_data={},
-            )
-
-        decrypted = cls.unprotect_account_for_runtime(account_data)
-        username = decrypted.get("name") or decrypted.get("username") or offline_name
-        uuid_val = decrypted.get("id") or decrypted.get("uuid") or ""
-        token = decrypted.get("access_token") or decrypted.get("token") or ""
-        account_type = decrypted.get("type", "msa")
-
-        return AuthSession(
-            username=username,
-            uuid=uuid_val,
-            access_token=token,
-            account_type=account_type,
-            is_offline=not bool(token),
-            raw_data=decrypted,
-        )
-
-    CLIENT_ID = "00000000402b5328"
-    REDIRECT_URI = "https://login.live.com/oauth20_desktop.srf"
-
-    @classmethod
     def validate_or_refresh_session(
         cls,
         ms_login: Optional[dict],
-        client_id: str = CLIENT_ID,
-        redirect_uri: str = REDIRECT_URI,
         transport: Any = None,
-        refresh_fn: Any = None,
+        refresh_fn: Any = refresh_login,
     ) -> dict[str, Any]:
         """Validate an existing Microsoft session token or silently refresh it.
 
@@ -230,8 +280,7 @@ class AuthenticationVault:
         token = login_dict.get("access_token", "")
         http = transport
         if http is None:
-            import requests as _requests
-            http = _requests
+            http = requests
 
         if token:
             try:
@@ -260,10 +309,7 @@ class AuthenticationVault:
         refresh_token = login_dict.get("refresh_token")
         if refresh_token:
             try:
-                if refresh_fn is None:
-                    import minecraft_launcher_lib
-                    refresh_fn = minecraft_launcher_lib.microsoft_account.complete_refresh
-                new_login_data = refresh_fn(client_id, None, redirect_uri, refresh_token)
+                new_login_data = refresh_fn(refresh_token)
                 if new_login_data and "access_token" in new_login_data:
                     return {
                         "status": "ok",
@@ -275,11 +321,7 @@ class AuthenticationVault:
                 err_str = str(e).lower()
                 is_net_err = isinstance(e, (OSError, IOError))
                 if not is_net_err:
-                    try:
-                        import requests as _requests
-                        is_net_err = isinstance(e, _requests.exceptions.RequestException)
-                    except Exception:
-                        pass
+                    is_net_err = isinstance(e, requests.exceptions.RequestException)
                 if is_net_err or any(
                     kw in err_str
                     for kw in [

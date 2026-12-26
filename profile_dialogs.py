@@ -129,7 +129,7 @@ class EditProfileDialog(QDialog):
         self.name_input.setText(current_name)
 
         self.ram_input = QSpinBox()
-        self.ram_input.setRange(1024, 32768)
+        self.ram_input.setRange(512, 131072)  # what the store and the Prism import accept: a narrower range changes the value on save
         self.ram_input.setSingleStep(1024)
         self.ram_input.setValue(current_ram)
         self.ram_input.setSuffix(" MB")
@@ -1336,103 +1336,6 @@ class VegaInstallModal(QDialog):
             pct = int((current / total) * 100) if total > 0 else 0
             self.counter_lbl.setText(tx(f"{current} / {total} Mods ({pct}%)", f"{current} / {total} Mod (%{pct})"))
 
-
-
-class CustomProgressOverlay(QDialog):
-    def __init__(self, filename, parent=None):
-        super().__init__(parent)
-        self.setWindowFlags(Qt.FramelessWindowHint | Qt.Dialog)
-        self.setAttribute(Qt.WA_TranslucentBackground)
-        self.resize(500, 150)
-
-        self.lang = "tr"
-        if parent and hasattr(parent, "settings") and isinstance(parent.settings, dict):
-            self.lang = parent.settings.get("language", "tr")
-        elif parent and hasattr(parent, "lang"):
-            self.lang = parent.lang
-
-        theme_key = "electric_amethyst"
-        if parent and hasattr(parent, "settings") and isinstance(parent.settings, dict):
-            theme_key = parent.settings.get("theme", "electric_amethyst")
-        t = theme_manager.get_theme(theme_key)
-        r, g, b = t["rgb"]
-        primary = t["primary"]
-        glow = t["glow"]
-        prim_light = t["primary_light"]
-
-        secondary = t.get("secondary", "#06B6D4")
-
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-
-        container = QWidget()
-        container.setStyleSheet(f"""
-
-            QWidget {{
-
-                background-color: rgba(20, 20, 25, 240);
-
-                border: 2px solid {primary};
-
-                border-radius: 15px;
-
-            }}
-
-        """)
-        clayout = QVBoxLayout(container)
-        clayout.setContentsMargins(20, 20, 20, 20)
-
-        self.title_lbl = QLabel(tx("Installing Mod...", "Mod Kuruluyor..."))
-        self.title_lbl.setStyleSheet(f"color: {glow}; font-size: 22px; font-weight: bold; border: none; background: transparent;")
-        self.title_lbl.setAlignment(Qt.AlignCenter)
-        clayout.addWidget(self.title_lbl)
-
-        self.desc_lbl = QLabel(tx(f"Downloading {filename}...", f"{filename} indiriliyor..."))
-        self.desc_lbl.setStyleSheet("color: #DDDDDD; font-size: 14px; border: none; background: transparent;")
-        self.desc_lbl.setAlignment(Qt.AlignCenter)
-        clayout.addWidget(self.desc_lbl)
-
-        self.progress_bar = QProgressBar()
-        self.progress_bar.setStyleSheet(f"""
-
-            QProgressBar {{
-
-                border: 1px solid rgba({r}, {g}, {b}, 0.35);
-
-                border-radius: 5px;
-
-                text-align: center;
-
-                color: white;
-
-                font-weight: bold;
-
-                background: #111;
-
-            }}
-
-            QProgressBar::chunk {{
-
-                background: {prim_light};
-
-                border-radius: 3px;
-
-            }}
-
-        """)
-        self.progress_bar.setValue(0)
-        clayout.addWidget(self.progress_bar)
-
-        layout.addWidget(container)
-
-        if parent:
-            geom = parent.geometry()
-            self.move(geom.center() - self.rect().center())
-
-    def update_progress(self, val, text=None):
-        self.progress_bar.setValue(val)
-        if text:
-            self.desc_lbl.setText(text)
 
 
 _MAIN_FONTS_LOADED = False

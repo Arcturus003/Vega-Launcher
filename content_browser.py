@@ -27,7 +27,6 @@ from mod_manager import (
     ProjectDetailsThread,
     DEFAULT_CATALOG,
     DEFAULT_CURSEFORGE_CATALOG,
-    CompatibilityPolicy,
 )
 from card_widget import (
     CardWidget,
@@ -39,11 +38,8 @@ from card_widget import (
     _extract_loaders,
     _render_rounded_pixmap,
 )
-import sys
 from i18n import tx, is_en
 
-_ORIG_SEARCH_THREAD = ModrinthSearchThread
-_ORIG_DETAILS_THREAD = ProjectDetailsThread
 _ACTIVE_BROWSER_THREADS: list = []
 
 _FEATURED_PACK_CACHE = {"ts": 0.0, "data": None}
@@ -68,12 +64,6 @@ def project_page_url(data):
         return ""
     ptype = data.get("project_type") or "mod"
     return f"https://modrinth.com/{ptype}/{ident}"
-
-
-def select_featured_pack(hits, now=None):
-    """First of this week's featured packs (see select_featured_packs)."""
-    packs = select_featured_packs(hits, now=now, count=1)
-    return packs[0] if packs else None
 
 
 def select_featured_packs(hits, now=None, count=FEATURED_PACK_COUNT):
@@ -123,7 +113,7 @@ def scan_installed_entries(profile_path, project_type: str) -> set[str]:
         return set()
 
     for name in entries:
-        low = name.lower()
+        low = name.lower().removesuffix(".disabled")  # a switched-off mod is installed too
         full = os.path.join(target_dir, name)
         if project_type == "mod":
             if not low.endswith((".jar", ".zip")):
@@ -409,24 +399,6 @@ QComboBox QAbstractItemView::item:selected {
     color: #FFFFFF;
 }
 """
-
-
-def _resolve_details_thread_cls():
-    if ProjectDetailsThread is not _ORIG_DETAILS_THREAD:
-        return ProjectDetailsThread
-    main_mod = sys.modules.get("main")
-    if main_mod is not None and hasattr(main_mod, "ProjectDetailsThread"):
-        return getattr(main_mod, "ProjectDetailsThread")
-    return ProjectDetailsThread
-
-
-def _resolve_search_thread_cls():
-    if ModrinthSearchThread is not _ORIG_SEARCH_THREAD:
-        return ModrinthSearchThread
-    main_mod = sys.modules.get("main")
-    if main_mod is not None and hasattr(main_mod, "ModrinthSearchThread"):
-        return getattr(main_mod, "ModrinthSearchThread")
-    return ModrinthSearchThread
 
 
 def _track_browser_thread(thread):
@@ -951,8 +923,7 @@ class DetailPanel(QWidget):
         v_filter = data.get("filter_version")
         l_filter = data.get("filter_loader")
         cat = DEFAULT_CURSEFORGE_CATALOG if data.get("source") == "curseforge" else DEFAULT_CATALOG
-        details_cls = _resolve_details_thread_cls()
-        thread = details_cls(project_id, version=v_filter, loader=l_filter, catalog=cat)
+        thread = ProjectDetailsThread(project_id, version=v_filter, loader=l_filter, catalog=cat)
         self._api_threads.append(thread)
         _track_browser_thread(thread)
         thread.task_finished.connect(self.on_details_loaded)
@@ -1630,8 +1601,7 @@ class ModrinthBrowser(QWidget):
         if self._featured_thread is not None and getattr(self._featured_thread, "isRunning", lambda: False)():
             return
 
-        search_cls = _resolve_search_thread_cls()
-        thread = search_cls("", "modpack", "follows", 24, None, None, None, catalog=DEFAULT_CATALOG)
+        thread = ModrinthSearchThread("", "modpack", "follows", 24, None, None, None, catalog=DEFAULT_CATALOG)
         self._featured_thread = thread
         self._featured_threads.append(thread)
         _track_browser_thread(thread)
@@ -2253,8 +2223,7 @@ class ModrinthBrowser(QWidget):
 
         self._search_threads = [t for t in self._search_threads if t.isRunning()]
 
-        search_cls = _resolve_search_thread_cls()
-        thread = search_cls("", self.project_type, sort_index, limit, version, loader, self.current_category, catalog=catalog)
+        thread = ModrinthSearchThread("", self.project_type, sort_index, limit, version, loader, self.current_category, catalog=catalog)
         thread._cache_key = cache_key
         self._search_epoch = getattr(self, "_search_epoch", 0) + 1
         thread._search_epoch = self._search_epoch
@@ -2317,8 +2286,7 @@ class ModrinthBrowser(QWidget):
 
         self._search_threads = [t for t in self._search_threads if t.isRunning()]
 
-        search_cls = _resolve_search_thread_cls()
-        thread = search_cls(query, self.project_type, sort_index, limit, version, loader, self.current_category, catalog=catalog)
+        thread = ModrinthSearchThread(query, self.project_type, sort_index, limit, version, loader, self.current_category, catalog=catalog)
         thread._cache_key = cache_key
         self._search_epoch = getattr(self, "_search_epoch", 0) + 1
         thread._search_epoch = self._search_epoch
@@ -2438,7 +2406,6 @@ __all__ = [
     "_MODRINTH_CACHE_TTL",
     "_FEATURED_PACK_CACHE",
     "_FEATURED_PACK_CACHE_TTL",
-    "select_featured_pack",
     "select_featured_packs",
     "scan_installed_entries",
     "is_project_installed",

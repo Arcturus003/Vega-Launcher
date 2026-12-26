@@ -18,6 +18,7 @@ from PySide6.QtCore import QThread, Signal
 import mc_versions
 from java_provisioner import DEFAULT_WINDOWS_JAVA_GLOBS, get_java_major_version
 from i18n import tx
+from net import requests, save_response
 
 
 def get_required_jvm_info(mc_version: Optional[str], mc_dir: Optional[str] = None) -> tuple[str, int]:
@@ -781,22 +782,17 @@ class RuntimeProvisioner:
         os.makedirs(server_dir, exist_ok=True)
         download_path = os.path.join(server_dir, "installer.jar") if is_installer else target_path
 
-        req = urllib.request.Request(url, headers=ModrinthAPI.HEADERS)
-        with urllib.request.urlopen(req, timeout=20) as response:
-            total_size = int(response.getheader("Content-Length", 0))
-            downloaded = 0
-            chunk_size = 8192
-            with open(download_path, "wb") as f:
-                while True:
-                    if _cancelled():
-                        raise Exception(tx("Server download cancelled.", "Sunucu indirme işlemi iptal edildi.", lang))
-                    chunk = response.read(chunk_size)
-                    if not chunk:
-                        break
-                    f.write(chunk)
-                    downloaded += len(chunk)
-                    # -1 = unknown length: the UI shows a busy bar instead of a stuck 0%
-                    _prog(int(downloaded * 100 / total_size) if total_size > 0 else -1)
+        with requests.get(url, headers=ModrinthAPI.HEADERS, stream=True, timeout=20) as response:
+            response.raise_for_status()
+            total_size = int(response.headers.get("Content-Length") or 0)
+
+            def _on_written(downloaded: int):
+                if _cancelled():
+                    raise Exception(tx("Server download cancelled.", "Sunucu indirme işlemi iptal edildi.", lang))
+                # -1 = unknown length: the UI shows a busy bar instead of a stuck 0%
+                _prog(min(100, int(downloaded * 100 / total_size)) if total_size > 0 else -1)
+
+            save_response(response, download_path, _on_written)
 
         if is_installer:
             _log(tx(f"[INFO] Installing {software}, please wait...", f"[BİLGİ] {software} kuruluyor, lütfen bekleyin...", lang))

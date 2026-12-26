@@ -272,6 +272,9 @@ class CurseForgeAPI:
                 "game_versions": g_vers,
                 "loaders": loaders,
                 "download_url": dl_url,
+                "dependencies": [
+                    {"project_id": str(d["modId"]), "dependency_type": "required" if d.get("relationType") == 3 else "optional"}
+                    for d in f.get("dependencies") or [] if d.get("modId")],
                 "is_available": f.get("isAvailable", True),
                 "files": [{
                     "filename": fname,
@@ -298,6 +301,7 @@ class CurseForgeAPI:
             return None
         res = dict(files[0])
         res["version_id"] = v.get("id")
+        res["dependencies"] = v.get("dependencies") or []
         return res
 
     @classmethod

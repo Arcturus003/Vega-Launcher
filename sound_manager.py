@@ -703,12 +703,6 @@ class SoundManager(QObject):
     def play_lever_off(self, force: bool = False):
         self.play("lever_off", force=force)
 
-    def play_lever(self, is_on: bool, force: bool = False):
-        if is_on:
-            self.play_lever_on(force=force)
-        else:
-            self.play_lever_off(force=force)
-
     def play_bookshelf_insert(self, force: bool = False):
         self.play("bookshelf_insert", force=force)
 

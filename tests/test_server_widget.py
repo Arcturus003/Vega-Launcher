@@ -1,5 +1,6 @@
 import os
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -42,6 +43,7 @@ class ServerWidgetTests(unittest.TestCase):
         self.assertIn("önce bir sunucu", log.call_args[0][0])
 
     def tearDown(self):
+        self.w.server_thread = None  # tests leave fakes here; cleanup would wait for them to save
         self.w.cleanup()
         self.w.deleteLater()
         self.app.processEvents()
@@ -51,6 +53,27 @@ class ServerWidgetTests(unittest.TestCase):
 
     def _console(self):
         return self.w.console_output.toPlainText()
+
+    def test_app_close_waits_until_the_world_is_saved(self):
+        import subprocess
+        import sys
+        from server_thread import MinecraftServerThread
+        srv = os.path.join(self.servers, "Alpha")
+        script = os.path.join(srv, "fake.py")
+        with open(script, "w", encoding="utf-8") as f:  # saves for 2.5 s after "stop", like a big modded world
+            f.write("import time\nwhile input() != 'stop': pass\ntime.sleep(2.5)\nopen('saved', 'w').close()\n")
+        real = subprocess.Popen
+        th = MinecraftServerThread(srv, 1)
+        with mock.patch("server_thread.subprocess.Popen", lambda cmd, **kw: real([sys.executable, script], **kw)), \
+             mock.patch.object(th, "_resolve_java_executable", return_value="java"):
+            self.w.server_thread = th
+            th.start()
+            deadline = time.monotonic() + 10
+            while th.process is None and time.monotonic() < deadline:  # a stop before this never starts the server
+                time.sleep(0.02)
+            self.w.cleanup()
+        self.assertTrue(os.path.exists(os.path.join(srv, "saved")))
+        self.assertFalse(th.isRunning())
 
     def test_uses_temp_appdata(self):
         self.assertEqual(os.path.normcase(self.w.servers_dir), os.path.normcase(self.servers))
@@ -106,6 +129,19 @@ class ServerWidgetTests(unittest.TestCase):
         self.assertEqual((props.max_players, props.motd, props.pvp), (12, "Merhaba", False))
         self.assertIn("Ayarlar kaydedildi", self._console())
 
+    def test_ram_is_remembered_per_server(self):
+        self.w.refresh_server_list(preferred_name="Alpha")
+        self.w.ram_spinbox.setValue(9)
+        self.w.refresh_server_list(preferred_name="Beta")
+        self.assertEqual(self.w.ram_spinbox.value(), 4)
+        self.assertFalse(os.path.exists(os.path.join(self.servers, "Beta", "vega_server.json")))
+        from server_widget import ServerWidget
+        again = ServerWidget()  # the launcher was restarted
+        again.refresh_server_list(preferred_name="Alpha")
+        self.assertEqual((again.ram_spinbox.value(), again.lbl_ram_alloc.text()), (9, "9 GB"))
+        again.cleanup()
+        again.deleteLater()
+
     def test_unexpected_stop_reports_crash(self):
         self.w.refresh_server_list(preferred_name="Alpha")
         self.w._user_stopped = False
@@ -128,6 +164,64 @@ class ServerWidgetTests(unittest.TestCase):
         self.assertIn("Kapatılıyor", self.w.lbl_server_status.text())
         self.assertTrue(self.w._user_stopped)
         self.w._stop_watchdog_timer.stop()
+
+    def test_backup_flush_does_not_start_the_kill_timer(self):
+        self.w.refresh_server_list(preferred_name="Alpha")
+        saved = "[Server/INFO]: ThreadedAnvilChunkStorage: All dimensions are saved"
+        self.w.log(saved)  # "save-all flush" of a backup prints this too
+        timer = getattr(self.w, "_stop_watchdog_timer", None)
+        self.assertFalse(timer and timer.isActive())
+        self.w.log("[Server/INFO]: Stopping the server")
+        self.w.log("[Server/INFO]: <Bob> All dimensions are saved")
+        self.assertFalse(self.w._world_saved_since_stop)
+        self.w.log(saved)
+        self.assertTrue(self.w._world_saved_since_stop)
+        self.assertLessEqual(self.w._stop_watchdog_timer.remainingTime(), 3000)
+        self.w._stop_watchdog_timer.stop()
+
+    def test_server_files_are_left_alone_while_a_backup_is_zipped(self):
+        self.w.refresh_server_list(preferred_name="Alpha")
+        with mock.patch("server_content.BackupThread"), mock.patch("PySide6.QtWidgets.QProgressDialog"):
+            self.w.take_backup()
+        with mock.patch("server_content.QMessageBox.information") as info, \
+             mock.patch.object(self.w, "_do_start_server") as start, mock.patch("server_widget.QMessageBox.warning") as ask:
+            self.w.start_server()
+            self.w.delete_server()
+            self.w.restore_backup()
+            self.assertEqual(info.call_count, 3)
+            start.assert_not_called()
+            ask.assert_not_called()
+            self.w._on_archive_done()  # an upload may still be running
+            self.w.start_server()
+            start.assert_called_once()
+
+    def test_stop_during_mod_sync_never_starts_the_server(self):
+        from server_thread import MinecraftServerThread
+        t = MinecraftServerThread(os.path.join(self.servers, "Alpha"), sync_client_path=self.tmp.name)
+        t._resolve_java_executable = lambda: "java"
+        stopped = []
+        t.server_stopped.connect(lambda: stopped.append(1))
+        with mock.patch("server_instance.ServerInstance.sync_mods_from_client", side_effect=lambda p: t.stop_server()), \
+             mock.patch("server_thread.subprocess.Popen") as popen:
+            t.run()
+        popen.assert_not_called()
+        self.assertEqual(stopped, [1])
+        self.assertFalse(t.is_running)
+
+    def test_installed_list_shows_mods_and_plugins_folders(self):
+        self.w.refresh_server_list(preferred_name="Alpha")
+        for sub, name in (("mods", "b.jar"), ("plugins", "a.jar")):
+            os.makedirs(os.path.join(self.servers, "Alpha", sub), exist_ok=True)
+            open(os.path.join(self.servers, "Alpha", sub, name), "wb").close()
+        self.w.refresh_installed_mods_list()
+        lst = self.w.installed_mod_list
+        self.assertEqual([lst.item(i).toolTip() for i in range(lst.count())], ["a.jar", "b.jar"])
+        lst.setCurrentRow(0)
+        from PySide6.QtWidgets import QMessageBox
+        with mock.patch("server_content.QMessageBox.question", return_value=QMessageBox.Yes):
+            self.w.remove_installed_mod()
+        self.assertEqual(os.listdir(os.path.join(self.servers, "Alpha", "plugins")), [])
+        self.assertEqual(os.listdir(os.path.join(self.servers, "Alpha", "mods")), ["b.jar"])
 
     def test_log_filter_hides_and_restores_lines(self):
         self.w.refresh_server_list(preferred_name="Alpha")
@@ -653,14 +747,13 @@ class ServerModDependencyTests(unittest.TestCase):
                 return {hashes[0]: {"project_id": "kotlin"}}  # the kotlin jar on disk is already that project
 
         installed = []
-        class Catalog:
-            transport = Transport()
+        class Catalog(mod_manager.ContentCatalog):
             def install_artifact(self, root, policy, project_id=None, overwrite=False, lang="tr", **_):
                 installed.append(project_id)
                 return mod_manager.InstallResult(True, "ok", filename=f"{project_id}.jar")
 
         th = mod_manager.ModrinthDownloadThread("ledger", tmp.name, "mod", game_version="1.21.1",
-                                                loader="fabric", catalog=Catalog(), lang="en")
+                                                loader="fabric", catalog=Catalog(transport=Transport()), lang="en")
         got = []
         th.download_finished.connect(lambda ok, msg: got.append((ok, msg)))
         th.run()

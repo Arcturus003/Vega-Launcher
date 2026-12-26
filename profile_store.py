@@ -20,6 +20,9 @@ protect_token = AuthenticationVault.encrypt_secret
 unprotect_token = AuthenticationVault.decrypt_secret
 needs_rebind_token = AuthenticationVault.needs_rebind
 
+# In a new profile folder while it is being filled; a folder that still has it is not a profile.
+INSTALLING_MARKER = ".vega_installing"
+
 
 def sort_profiles_by_recent(profiles: dict[str, dict]) -> list[str]:
     """Profile ids, most recently played first; ones never played keep their order at the end."""
@@ -109,6 +112,7 @@ class ProfileAndConfigStore:
         self.mc_dir = str(mc_dir) if mc_dir else os.path.join(os.getenv("APPDATA") or os.path.expanduser("~"), ".minecraft")
         self.protect_fn = protect_fn or protect_token
         self.unprotect_fn = unprotect_fn or unprotect_token
+        self.load_failed = False  # the last load() could not read the config; see save()
 
     def ensure_directories(self, initial_settings: Optional[dict] = None) -> None:
         os.makedirs(self.profiles_dir, exist_ok=True)
@@ -121,17 +125,26 @@ class ProfileAndConfigStore:
                 self.config_file, {"profiles": {}, "ms_login": {}, "settings": settings_to_write}
             )
 
+    def _read_config_file(self, max_retries: int = 5) -> dict[str, Any]:
+        for attempt in range(max_retries):
+            try:
+                with open(self.config_file, "r", encoding="utf-8-sig") as f:
+                    data = json.load(f)
+                if not isinstance(data, dict):
+                    raise ValueError(f"{self.config_file} is not a JSON object")
+                return data
+            except OSError:  # an antivirus or backup tool may hold the file for a moment
+                if attempt == max_retries - 1:
+                    raise
+                time.sleep(0.1 * (2 ** attempt))
+
     def read_raw_config(self, strict: bool = False) -> dict[str, Any]:
         """The config as stored. An unreadable file reads as empty, or raises with `strict`
         (for callers that write it back, so a transient error cannot wipe every profile and login)."""
         if not os.path.exists(self.config_file):
             return {"profiles": {}, "ms_login": {}, "settings": dict(DEFAULT_SETTINGS)}
         try:
-            with open(self.config_file, "r", encoding="utf-8-sig") as f:
-                data = json.load(f)
-            if not isinstance(data, dict):
-                raise ValueError(f"{self.config_file} is not a JSON object")
-            return data
+            return self._read_config_file()
         except Exception:
             if strict:
                 raise
@@ -146,8 +159,7 @@ class ProfileAndConfigStore:
 
         if os.path.exists(self.config_file):
             try:
-                with open(self.config_file, "r", encoding="utf-8-sig") as f:
-                    data = json.load(f)
+                data = self._read_config_file()
                 if isinstance(data, dict):
                     raw_profiles = data.get("profiles", {})
                     raw_ms_login = data.get("ms_login", {})
@@ -211,7 +223,8 @@ class ProfileAndConfigStore:
         if os.path.exists(self.profiles_dir):
             for d in os.listdir(self.profiles_dir):
                 full_d = os.path.join(self.profiles_dir, d)
-                if os.path.isdir(full_d) and d not in existing_names:
+                if (os.path.isdir(full_d) and d not in existing_names
+                        and not os.path.exists(os.path.join(full_d, INSTALLING_MARKER))):
                     profiles[str(uuid.uuid4())] = {
                         "name": d,
                         "version": "1.20.1",
@@ -223,6 +236,7 @@ class ProfileAndConfigStore:
             if dirty and not load_failed:
                 self.save(profiles, ms_login, settings)
 
+        self.load_failed = load_failed
         return profiles, ms_login, settings
 
     def save(
@@ -243,7 +257,12 @@ class ProfileAndConfigStore:
             "ms_login": ms_login_data,
             "settings": settings if isinstance(settings, dict) else {},
         }
+        if self.load_failed and os.path.exists(self.config_file):
+            # Memory never held the real profiles and login: keep the old file (or fail here) before replacing it.
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            shutil.copy2(self.config_file, f"{self.config_file}.{stamp}.bak")
         self._write_config(config_data)
+        self.load_failed = False
 
         if sync_standard:
             try:
@@ -339,6 +358,28 @@ class ProfileAndConfigStore:
         real_base = os.path.normcase(os.path.realpath(self.profiles_dir)) + os.sep
         return real_target.startswith(real_base)
 
+    @staticmethod
+    def begin_install(profile_path: str) -> None:
+        os.makedirs(profile_path, exist_ok=True)
+        Path(profile_path, INSTALLING_MARKER).touch()
+
+    @staticmethod
+    def finish_install(profile_path: str) -> None:
+        try:
+            os.remove(os.path.join(profile_path, INSTALLING_MARKER))
+        except OSError:
+            pass  # the profile is registered by now, so remove_unfinished_installs() only retries this
+
+    def remove_unfinished_installs(self, profiles: dict[str, dict]) -> None:
+        """At launcher start: delete new profile folders whose install or import was cut short by closing the app."""
+        registered = {os.path.normcase(os.path.realpath(p["path"])) for p in profiles.values()
+                      if isinstance(p, dict) and p.get("path")}
+        for marker in Path(self.profiles_dir).glob(f"*/{INSTALLING_MARKER}"):
+            if os.path.normcase(os.path.realpath(marker.parent)) in registered:
+                self.finish_install(str(marker.parent))
+            else:
+                self.delete_profile_directory(marker.parent)
+
     def delete_profile_directory(self, profile_path: str | Path) -> tuple[bool, str]:
         """
         Safely deletes a profile directory inside `profiles_dir`.
@@ -421,18 +462,23 @@ class ProfileAndConfigStore:
         Reconciles on-disk profile directories under `profiles_dir` with
         registered profiles in `launcher_config.json`.
         """
+        data = self.read_raw_config()
+        profiles_dict = data.get("profiles", {})
+        if not isinstance(profiles_dict, dict):
+            profiles_dict = {}
+        # A renamed profile keeps its old folder name; it is listed below by its own name, not a second time by folder.
+        owners = {os.path.normcase(os.path.abspath(p["path"])): p.get("name")
+                  for p in profiles_dict.values() if isinstance(p, dict) and p.get("path")}
+
         profile_names: list[str] = []
         if os.path.exists(self.profiles_dir):
             profile_names = [
                 d
                 for d in sorted(os.listdir(self.profiles_dir))
                 if os.path.isdir(os.path.join(self.profiles_dir, d)) and not d.startswith(".")
+                and not os.path.exists(os.path.join(self.profiles_dir, d, INSTALLING_MARKER))
+                and owners.get(os.path.normcase(os.path.abspath(os.path.join(self.profiles_dir, d)))) in (None, d)
             ]
-
-        data = self.read_raw_config()
-        profiles_dict = data.get("profiles", {})
-        if not isinstance(profiles_dict, dict):
-            profiles_dict = {}
 
         for p in profiles_dict.values():
             if not isinstance(p, dict):
@@ -474,11 +520,10 @@ class ProfileAndConfigStore:
                 matched_pdata = p
                 break
 
-        client_dir = os.path.join(self.profiles_dir, selected_profile)
-        if not os.path.exists(client_dir) and matched_pdata:
-            p_path = matched_pdata.get("path")
-            if p_path and os.path.exists(p_path):
-                client_dir = p_path
+        # The profile's own path first: after renames another profile's folder may carry this name.
+        client_dir = (matched_pdata or {}).get("path") or ""
+        if not os.path.exists(client_dir):
+            client_dir = os.path.join(self.profiles_dir, selected_profile)
 
         if not os.path.exists(client_dir) and fallback_base_dir:
             alt_dir = os.path.join(str(fallback_base_dir), selected_profile)

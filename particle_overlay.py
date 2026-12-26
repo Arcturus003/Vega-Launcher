@@ -18,7 +18,7 @@ import os
 import sys
 import math
 import random
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any
 from PySide6.QtCore import Qt, QTimer, QRectF, QEvent
 from PySide6.QtGui import QPainter, QColor, QBrush, QPixmap, QPaintEvent
 from PySide6.QtWidgets import QWidget
@@ -330,9 +330,6 @@ class ParticleOverlay(QWidget):
         """Sets the particle opacity level (0 to 100)."""
         self._opacity_percent = max(0, min(100, int(percent)))
         self.update()
-
-    def get_opacity_percent(self) -> int:
-        return self._opacity_percent
 
     def _init_particles(self):
         w = float(self.width()) if self.width() > 10 else 1280.0

@@ -11,7 +11,6 @@ import tarfile
 import urllib.parse
 import urllib.request
 import zipfile
-from pathlib import Path
 from typing import Callable, Optional
 
 from PySide6.QtCore import QThread, Signal

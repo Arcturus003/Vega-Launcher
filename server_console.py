@@ -220,7 +220,8 @@ class ServerConsoleMixin:
         self._update_tps_card()
         if getattr(self, "_supports_tps_cmd", False):
             self._send_server_command("tps")
-            self._silent_tps_started_at = time.monotonic()  # after the send, so the poll itself is not a "user" command
+            self._last_user_cmd_at = 0.0  # the send above set it; the poll itself is not a "user" command
+            self._silent_tps_started_at = time.monotonic()
             self._pending_silent_tps_until = self._silent_tps_started_at + 5.0
 
     def log(self, text):
@@ -231,11 +232,11 @@ class ServerConsoleMixin:
 
         text = _RE_ANSI_AND_MC.sub("", text or "")  # Paper/Purpur color their console; raw codes showed up as [38;5;9m
         plain = text.strip()
-        if any(m in plain for m in ("All dimensions are saved", "Closing Server")):  # "All chunks are saved" is per dimension
+        if any(m in plain for m in ("All dimensions are saved", "Closing Server")) and not self.console_parser.is_player_text(plain):  # "All chunks are saved" is per dimension
             self._world_saved_since_stop = True  # lets the stop watchdog kill a server that hangs after saving
         now = time.monotonic()
         in_silent_tps = now <= getattr(self, "_pending_silent_tps_until", 0.0)
-        if in_silent_tps and getattr(self, "_last_user_cmd_at", 0.0) > getattr(self, "_silent_tps_started_at", 0.0):
+        if in_silent_tps and getattr(self, "_last_user_cmd_at", 0.0) >= getattr(self, "_silent_tps_started_at", 0.0):  # equal: same clock tick
             in_silent_tps = False  # the user typed a command meanwhile: its reply (even "Unknown command") is theirs
 
         if _RE_BUKKIT_BANNER.search(plain):
@@ -309,7 +310,8 @@ class ServerConsoleMixin:
                 self._world_saved_since_stop = False
                 self._stop_requested_at = time.monotonic()
                 self._start_stop_watchdog(timeout_ms=10000)
-            elif ev.event_type == "world_saved":
+            elif ev.event_type == "world_saved" and getattr(self, "_user_stopped", False):
+                # a backup's "save-all flush" prints the same line; only a stopping server may be killed after it
                 self._start_stop_watchdog(timeout_ms=3000)
 
         if not hasattr(self, 'chk_info'):

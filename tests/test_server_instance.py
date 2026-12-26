@@ -115,6 +115,33 @@ class ServerInstanceTests(unittest.TestCase):
         with zipfile.ZipFile(os.path.join(s_mods, "create-6.0.6.jar")) as z:
             self.assertEqual(z.read("a/A.class"), b"new-bytes-longer")
 
+    def test_sync_follows_client_updates_and_removals(self):
+        client = os.path.join(self.tmp.name, "client", "mods")
+        s_mods = os.path.join(self.server_dir, "mods")
+        for name in ("create-1.0.jar", "jei.jar", "same.jar"):
+            _mod(os.path.join(client, name), "a")
+        _mod(os.path.join(s_mods, "server-only.jar"))
+        self.inst.sync_mods_from_client(os.path.dirname(client))
+        os.remove(os.path.join(client, "create-1.0.jar"))
+        os.remove(os.path.join(client, "jei.jar"))
+        _mod(os.path.join(client, "create-1.1.jar"))
+        _mod(os.path.join(client, "same.jar"), "b")  # same size, other content
+        os.utime(os.path.join(client, "same.jar"), (1, 1))
+
+        diff = self.inst.sync_mods_from_client(os.path.dirname(client))
+        self.assertEqual((diff.added, diff.removed), (2, 2))
+        self.assertEqual(sorted(os.listdir(s_mods)), ["create-1.1.jar", "same.jar", "server-only.jar"])
+        with zipfile.ZipFile(os.path.join(s_mods, "same.jar")) as z:
+            self.assertEqual(z.read("a/A.class"), b"b")
+
+        # half-way through a modpack update, or an emptied folder: the server keeps its mods
+        os.rename(client, client + ".old_bak")
+        os.makedirs(client)
+        self.inst.sync_mods_from_client(os.path.dirname(client))
+        os.rename(client + ".old_bak", client + "_gone")
+        self.inst.sync_mods_from_client(os.path.dirname(client))
+        self.assertEqual(sorted(os.listdir(s_mods)), ["create-1.1.jar", "same.jar", "server-only.jar"])
+
     # --- what really is a client mod ------------------------------------------
     def _client_mods_dir(self):
         mods = os.path.join(self.tmp.name, "client", "mods")

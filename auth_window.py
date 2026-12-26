@@ -1,116 +1,22 @@
-import sys
 import os
 import re
+import threading
+import time
 import uuid
-import urllib.parse
-from typing import Optional
 
 from net import requests
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
-    QLineEdit, QTabWidget, QWidget, QMessageBox, QApplication,
-    QFrame
+    QLineEdit, QStackedWidget, QWidget, QApplication
 )
 from PySide6.QtCore import QUrl, Qt, QThread, Signal, QTimer
-from PySide6.QtGui import QDesktopServices, QPixmap, QImage
-from net import _LazyModule
-minecraft_launcher_lib = _LazyModule("minecraft_launcher_lib")  # loaded on first login call
+from PySide6.QtGui import QColor, QDesktopServices, QImage, QLinearGradient, QPainter, QPixmap
 
-from auth_vault import AuthenticationVault
-from i18n import tx, is_en
-from ui_components import park_thread
-
-CLIENT_ID = "00000000402b5328"
-REDIRECT_URI = "https://login.live.com/oauth20_desktop.srf"
-OFFICIAL_AUTH_URL = (
-    f"https://login.live.com/oauth20_authorize.srf"
-    f"?client_id={CLIENT_ID}"
-    f"&response_type=code"
-    f"&redirect_uri={urllib.parse.quote(REDIRECT_URI, safe='')}"
-    f"&scope=service::user.auth.xboxlive.com::MBI_SSL"
-)
-
-
-def needs_rebind_token(data: str) -> bool:
-    """Returns True if token is plaintext, contains a legacy portable suffix, or its DPAPI layer cannot be decrypted."""
-    return AuthenticationVault.needs_rebind(data)
-
-
-def protect_token(token: str) -> str:
-    """Encrypts token strictly using Windows DPAPI."""
-    return AuthenticationVault.encrypt_secret(token)
-
-
-def unprotect_token(data: str) -> str:
-    """Decrypts token strictly via Windows DPAPI; returns empty string if bound to another machine/user."""
-    return AuthenticationVault.decrypt_secret(data)
-
-
-def extract_auth_code(text: str) -> Optional[str]:
-    """Extract authorization code from a redirect URL or raw code string."""
-    if not text or not isinstance(text, str):
-        return None
-    s = text.strip()
-    if not s:
-        return None
-    if "code=" in s:
-        m = re.search(r"[?&#]code=([a-zA-Z0-9_\-\.]+)", s)
-        if m:
-            return m.group(1)
-    if s.startswith("M.") or s.startswith("M_") or (len(s) >= 16 and " " not in s and "/" not in s and ":" not in s):
-        return s
-    return None
-
-
-def complete_official_login(auth_code: str) -> dict:
-    """Exchange auth_code from login.live.com (client_id 00000000402b5328) for full Minecraft profile."""
-    token_url = "https://login.live.com/oauth20_token.srf"
-    token_data = {
-        "client_id": CLIENT_ID,
-        "grant_type": "authorization_code",
-        "code": auth_code,
-        "redirect_uri": REDIRECT_URI,
-        "scope": "service::user.auth.xboxlive.com::MBI_SSL",
-    }
-    r = requests.post(token_url, data=token_data, timeout=15)
-    if r.status_code != 200:
-        err = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
-        desc = err.get("error_description") or err.get("error") or f"HTTP {r.status_code}"
-        raise RuntimeError(f"Microsoft token error: {desc}")
-    ms_tokens = r.json()
-    ms_access_token = ms_tokens["access_token"]
-    ms_refresh_token = ms_tokens.get("refresh_token")
-
-    # Xbox Live authenticate
-    xbl_res = minecraft_launcher_lib.microsoft_account.authenticate_with_xbl(ms_access_token)
-    if not xbl_res or "Token" not in xbl_res:
-        raise RuntimeError("Xbox Live authentication failed")
-    xbl_token = xbl_res["Token"]
-    userhash = xbl_res["DisplayClaims"]["xui"][0]["uhs"]
-
-    # XSTS authorize
-    xsts_res = minecraft_launcher_lib.microsoft_account.authenticate_with_xsts(xbl_token)
-    if not xsts_res or "Token" not in xsts_res:
-        xsts_err = xsts_res.get("XErr", "Unknown XSTS error") if isinstance(xsts_res, dict) else "Failed"
-        raise RuntimeError(f"XSTS authentication error ({xsts_err})")
-    xsts_token = xsts_res["Token"]
-
-    # Minecraft services login
-    mc_auth = minecraft_launcher_lib.microsoft_account.authenticate_with_minecraft(userhash, xsts_token)
-    if not mc_auth or "access_token" not in mc_auth:
-        raise RuntimeError("Minecraft services authentication failed (Account might not own Minecraft Java Edition)")
-    mc_token = mc_auth["access_token"]
-
-    # Fetch player profile
-    profile = minecraft_launcher_lib.microsoft_account.get_profile(mc_token)
-    if not profile or (isinstance(profile, dict) and profile.get("error") == "NOT_FOUND"):
-        raise RuntimeError("Account does not own Minecraft Java Edition")
-
-    account_data = dict(profile)
-    account_data["type"] = "ms"
-    account_data["access_token"] = mc_token
-    account_data["refresh_token"] = ms_refresh_token
-    return account_data
+import auth_vault
+import theme_manager
+from i18n import tx
+from particle_overlay import get_particles_dir
+from ui_components import SkinPreviewThread, park_thread
 
 
 def create_offline_account(username: str) -> dict:
@@ -137,401 +43,319 @@ def create_offline_account(username: str) -> dict:
 
 
 class LoginWorkerThread(QThread):
+    """Device-code sign-in: get a code, wait until the user has entered it on microsoft.com, then log in to Minecraft."""
+    code_ready = Signal(str, str)  # code, page address
+    code_accepted = Signal()
     finished_login = Signal(bool, object, str)
 
-    def __init__(self, *args, parent=None, **kwargs):
+    def __init__(self, lang: str = "tr", parent=None):
         super().__init__(parent)
-        if len(args) >= 3:
-            self.client_id = args[0]
-            self.redirect_uri = args[1]
-            self.auth_code = args[2]
-            self.code_verifier = args[3] if len(args) > 3 else None
-        elif len(args) == 1:
-            self.auth_code = args[0]
-            self.client_id = CLIENT_ID
-            self.redirect_uri = REDIRECT_URI
-            self.code_verifier = None
-        else:
-            self.auth_code = kwargs.get("auth_code", "")
-            self.client_id = kwargs.get("client_id", CLIENT_ID)
-            self.redirect_uri = kwargs.get("redirect_uri", REDIRECT_URI)
-            self.code_verifier = kwargs.get("code_verifier")
+        self.lang = lang
+        self._cancel = threading.Event()
+
+    def cancel(self):
+        self._cancel.set()
 
     def run(self):
         try:
-            if self.client_id != CLIENT_ID:
-                data = minecraft_launcher_lib.microsoft_account.complete_login(
-                    self.client_id, None, self.redirect_uri, self.auth_code, self.code_verifier
-                )
-            else:
-                data = complete_official_login(self.auth_code)
-            self.finished_login.emit(True, data, "")
+            tokens = self._wait_for_user()
+            if tokens:
+                self.code_accepted.emit()
+                self.finished_login.emit(True, auth_vault.complete_login(tokens, self.lang), "")
         except Exception as e:
             self.finished_login.emit(False, None, str(e))
 
-
-class SkinPreviewThread(QThread):
-    preview_loaded = Signal(str, bytes)
-
-    def __init__(self, username: str, parent=None):
-        super().__init__(parent)
-        self.username = username
-
-    def run(self):
-        if not self.username or len(self.username) < 3:
-            return
-        url = f"https://minotar.net/helm/{self.username}/64.png"
-        try:
-            from version_info import __version__
-            resp = requests.get(url, timeout=3, headers={"User-Agent": f"VegaLauncher/{__version__}"})
-            if resp.status_code == 200 and resp.content:
-                self.preview_loaded.emit(self.username, resp.content)
-        except Exception:
-            pass
+    def _wait_for_user(self):
+        """Microsoft's tokens, or None when cancelled."""
+        info = auth_vault.request_device_code()
+        self.code_ready.emit(info["user_code"], info["verification_uri"])
+        interval = int(info.get("interval") or 5)
+        deadline = time.monotonic() + int(info.get("expires_in") or 900)
+        while time.monotonic() < deadline:
+            if self._cancel.wait(interval):
+                return None
+            try:
+                tokens, error = auth_vault.poll_device_code(info["device_code"])
+            except requests.exceptions.RequestException:
+                continue  # a short connection drop must not cost the user the code
+            if tokens:
+                return tokens
+            if error == "slow_down":
+                interval += 5
+            elif error in ("authorization_declined", "access_denied"):
+                raise auth_vault.LoginError(tx("The sign-in was declined on the Microsoft page.",
+                                               "Giriş, Microsoft sayfasında reddedildi.", self.lang))
+            elif error in ("expired_token", "code_expired"):
+                break
+            elif error != "authorization_pending":
+                raise auth_vault.LoginError(f"Microsoft: {error}")
+        raise auth_vault.LoginError(tx("The code expired. Start the sign-in again.",
+                                       "Kodun süresi doldu. Girişi yeniden başlatın.", self.lang))
 
 
 class AccountLoginDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.login_data = None
-        self._is_logging_in = False
         self._login_worker = None
         self._preview_worker = None
-        self._browser_opened = False
-        self._last_processed_code = ""
+        self._user_code = ""
+        self._page_url = ""
 
-        lang = "tr"
+        lang, theme_key = "tr", "electric_amethyst"
         p = parent
         while p:
             if hasattr(p, "settings") and isinstance(p.settings, dict):
                 lang = p.settings.get("language", "tr")
+                theme_key = p.settings.get("theme", theme_key)
                 break
             if hasattr(p, "lang") and isinstance(p.lang, str):
                 lang = p.lang
                 break
             p = getattr(p, "parent", lambda: None)()
         self.lang = lang
-        en = is_en()
+        self._theme = theme_manager.get_theme(theme_key)
 
-        self.setWindowTitle(tx("Sign in with Microsoft", "Microsoft ile Giriş Yap"))
-        self.setFixedSize(520, 480)
-        self.setStyleSheet("""
-            QDialog {
-                background-color: #12131C;
-                color: #F8FAFC;
-            }
-            QTabWidget::pane {
-                border: 1px solid #2D3149;
-                background-color: #181926;
-                border-radius: 8px;
-                padding: 12px;
-            }
-            QTabBar::tab {
-                background-color: #1A1C29;
-                color: #94A3B8;
-                border: 1px solid #2D3149;
-                padding: 8px 18px;
-                font-weight: 600;
-                font-size: 13px;
-                border-top-left-radius: 6px;
-                border-top-right-radius: 6px;
-                margin-right: 4px;
-            }
-            QTabBar::tab:selected {
-                background-color: #24273A;
-                color: #C084FC;
-                border-bottom: 2px solid #A855F7;
-            }
-            QLineEdit {
-                background-color: #12131C;
-                border: 1.5px solid #2D3149;
-                border-radius: 6px;
-                color: #FFFFFF;
-                padding: 8px 12px;
-                font-size: 13px;
-            }
-            QLineEdit:focus {
-                border: 1.5px solid #A855F7;
-            }
-            QPushButton {
-                font-weight: 700;
-                font-size: 13px;
-                border-radius: 6px;
-                padding: 10px 16px;
-            }
-        """)
-
-        main_layout = QVBoxLayout(self)
-        main_layout.setContentsMargins(16, 16, 16, 16)
-        main_layout.setSpacing(12)
-
-        # Tabs
-        self.tabs = QTabWidget(self)
-        main_layout.addWidget(self.tabs)
-
-        # 1. Tab: Microsoft
-        self.tab_ms = QWidget()
-        self._setup_microsoft_tab(en)
-        self.tabs.addTab(self.tab_ms, "🌐 " + (tx("Microsoft Account", "Microsoft Hesabı")))
-
-        # 2. Tab: Offline
-        self.tab_offline = QWidget()
-        self._setup_offline_tab(en)
-        self.tabs.addTab(self.tab_offline, "🎮 " + (tx("Offline Player", "Çevrimdışı Oyuncu")))
-
-        # Overlay loading label
-        self.lbl_loading = QLabel(
-            tx("Completing login, please wait...", "Giriş tamamlanıyor, lütfen bekleyin..."),
-            self
-        )
-        self.loading_label = self.lbl_loading
-        self.lbl_loading.setAlignment(Qt.AlignCenter)
-        self.lbl_loading.setStyleSheet("""
-            QLabel {
-                font-size: 14px;
-                font-weight: bold;
-                color: #FFFFFF;
-                background-color: rgba(18, 19, 28, 0.95);
-                border: 1px solid #7C3AED;
-                border-radius: 8px;
-                padding: 24px;
-            }
-        """)
-        self.lbl_loading.hide()
-        main_layout.addWidget(self.lbl_loading)
-
-        # Clipboard poll timer
-        self._clipboard_timer = QTimer(self)
-        self._clipboard_timer.setInterval(400)
-        self._clipboard_timer.timeout.connect(self._check_clipboard)
-
-    def _setup_microsoft_tab(self, en: bool):
-        lay = QVBoxLayout(self.tab_ms)
-        lay.setSpacing(12)
-        lay.setContentsMargins(8, 8, 8, 8)
-
-        lbl_desc = QLabel(
-            tx("<b>Official Minecraft & Microsoft Sign-In:</b><br>"
-            "Click the button below to sign in via your web browser. No third-party apps (Prism etc.) will be shown.<br><br>"
-            "<i>Once you log in, simply copy (Ctrl+C) the blank page's address bar. Vega Launcher will automatically detect it!</i>", "<b>Resmi Minecraft & Microsoft Girişi:</b><br>"
-            "Aşağıdaki butona tıklayarak tarayıcınızda resmi Microsoft sayfasından giriş yapın.<br><br>"
-            "<i>Giriş yaptıktan sonra açılan sayfanın adresini kopyalamanız (Ctrl+C) yeterlidir. Başlatıcı linki otomatik algılayacaktır!</i>")
-        )
-        lbl_desc.setWordWrap(True)
-        lbl_desc.setStyleSheet("color: #CBD5E1; font-size: 12px; line-height: 1.4;")
-        lay.addWidget(lbl_desc)
-
-        # Step 1: Open browser button
-        self.btn_open_browser = QPushButton("🚀 " + (tx("1. Open Sign-In in Browser", "1. Tarayıcıda Giriş Sayfasını Aç")))
-        self.btn_open_browser.setCursor(Qt.PointingHandCursor)
-        self.btn_open_browser.setStyleSheet("""
-            QPushButton {
-                background-color: #7C3AED;
+        # the server screen's parts, imported late: that screen is heavy and not needed to open this module
+        from server_pages import _btn_neutral_qss, _input_qss
+        from server_widget import ServerTabBar
+        accent = self._theme["primary_light"]
+        self._neutral_qss = _btn_neutral_qss(accent=accent, height=44)
+        self._primary_qss = f"""
+            QPushButton {{
+                background-color: {self._theme["primary"]};
                 color: #FFFFFF;
                 border: none;
-            }
-            QPushButton:hover {
-                background-color: #8B5CF6;
-            }
+                border-top: 1px solid {self._theme["bevel_top"]};
+                border-radius: 12px;
+                padding: 0 14px;
+                min-height: 43px;
+                font-size: 14px;
+                font-weight: 700;
+            }}
+            QPushButton:hover {{ background-color: {accent}; }}
+            QPushButton:pressed {{ background-color: {self._theme["pressed"]}; }}
+            QPushButton:disabled {{ background-color: #171A2B; color: #64748B; border: 1px solid rgba(255, 255, 255, 0.07); }}
+        """
+
+        self.setWindowTitle(tx("Sign In", "Giriş Yap"))
+        self.setFixedSize(700, 380)
+        self.setStyleSheet("""
+            QDialog { background-color: #111322; border: none; border-radius: 0; }
+            QLabel { background: transparent; border: none; font-family: 'Segoe UI', sans-serif; font-size: 13px; color: #94A3B8; }
+            QLabel#LoginTitle { font-size: 22px; font-weight: 700; color: #F1F5F9; }
+            QLabel#LoginField { font-size: 12px; font-weight: 600; color: #94A3B8; }
         """)
+
+        root = QHBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        self.lbl_art = QLabel()
+        self.lbl_art.setFixedSize(250, 380)
+        root.addWidget(self.lbl_art)
+        art = [self._load_art("microsoft"), self._load_art("offline")]  # in tab order
+
+        body = QVBoxLayout()
+        body.setContentsMargins(20, 24, 28, 28)
+        body.setSpacing(24)
+        root.addLayout(body, 1)
+
+        self.tabs = ServerTabBar([tx("Microsoft", "Microsoft"), tx("Offline", "Çevrimdışı")], self)
+        self.tabs.set_accent(accent)
+        body.addWidget(self.tabs)
+        pages = QStackedWidget()
+        pages.addWidget(self._make_microsoft_page(_btn_neutral_qss(accent=accent, height=46)))
+        pages.addWidget(self._make_offline_page(_input_qss(accent=accent, height=46)))
+        body.addWidget(pages, 1)
+        self.tabs.currentRowChanged.connect(pages.setCurrentIndex)
+        self.tabs.currentRowChanged.connect(lambda row: self.lbl_art.setPixmap(art[row]))
+        self.tabs.setCurrentRow(0)
+
+    def _load_art(self, name: str) -> QPixmap:
+        """A tab's picture from assets/login, faded into the window on its right side."""
+        pix = QPixmap(os.path.join(get_particles_dir(), "..", "login", f"{name}.jpg"))
+        if pix.isNull():
+            return pix
+        ratio = self.devicePixelRatioF()
+        pix = pix.scaled(self.lbl_art.size() * ratio, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        fade = QLinearGradient(0, 0, pix.width(), 0)
+        fade.setColorAt(0.8, QColor(17, 19, 34, 0))
+        fade.setColorAt(1.0, QColor(17, 19, 34, 255))
+        painter = QPainter(pix)
+        painter.fillRect(pix.rect(), fade)
+        painter.end()
+        pix.setDevicePixelRatio(ratio)
+        return pix
+
+    @staticmethod
+    def _make_page(title: str, text: str) -> tuple[QWidget, QVBoxLayout]:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+        lbl_title = QLabel(title)
+        lbl_title.setObjectName("LoginTitle")
+        lay.addWidget(lbl_title)
+        lbl_text = QLabel(text)
+        lbl_text.setWordWrap(True)
+        lay.addWidget(lbl_text)
+        lay.addStretch()
+        return page, lay
+
+    def _make_microsoft_page(self, copy_qss: str) -> QWidget:
+        page, lay = self._make_page(
+            tx("Sign in with Microsoft", "Microsoft ile giriş yap"),
+            tx("You sign in on Microsoft's own page, in your browser. Vega never sees your password.",
+               "Girişi tarayıcında, Microsoft'un kendi sayfasında yaparsın. Vega parolanı görmez."))
+
+        self.code_row = QWidget()
+        code_lay = QVBoxLayout(self.code_row)
+        code_lay.setContentsMargins(0, 0, 0, 0)
+        code_lay.setSpacing(6)
+        lbl_field = QLabel(tx("If the page asks for a code", "Sayfa kod isterse"))
+        lbl_field.setObjectName("LoginField")
+        code_lay.addWidget(lbl_field)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.lbl_code = QLabel("")
+        self.lbl_code.setFixedHeight(48)
+        self.lbl_code.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.lbl_code.setStyleSheet(
+            "font-family: Consolas, monospace; font-size: 22px; font-weight: 700; letter-spacing: 3px; color: #F1F5F9; "
+            "background-color: #0D0E18; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 8px; padding: 0 14px;")
+        row.addWidget(self.lbl_code, 1)
+        self.btn_copy_code = QPushButton(tx("Copy", "Kopyala"))
+        self.btn_copy_code.setCursor(Qt.PointingHandCursor)
+        self.btn_copy_code.setStyleSheet(copy_qss)
+        self.btn_copy_code.clicked.connect(self._copy_code)
+        row.addWidget(self.btn_copy_code)
+        code_lay.addLayout(row)
+        self.code_row.hide()
+        lay.addWidget(self.code_row)
+
+        status = QHBoxLayout()
+        status.setSpacing(8)
+        self.status_dot = QLabel()
+        self.status_dot.setFixedSize(8, 8)
+        status.addWidget(self.status_dot)
+        self.lbl_ms_status = QLabel("")
+        self.lbl_ms_status.setWordWrap(True)
+        status.addWidget(self.lbl_ms_status, 1)
+        lay.addSpacing(4)
+        lay.addLayout(status)
+        self.status_dot.hide()
+        lay.addSpacing(8)
+
+        self.btn_open_browser = QPushButton(tx("Sign in", "Giriş yap"))
+        self.btn_open_browser.setCursor(Qt.PointingHandCursor)
+        self.btn_open_browser.setStyleSheet(self._primary_qss)
         self.btn_open_browser.clicked.connect(self._on_open_browser_clicked)
         lay.addWidget(self.btn_open_browser)
+        return page
 
-        # Status badge
-        self.lbl_ms_status = QLabel(tx("Ready. Click button above to open browser.", "Hazır. Tarayıcıyı açmak için butona tıklayın."))
-        self.lbl_ms_status.setAlignment(Qt.AlignCenter)
-        self.lbl_ms_status.setStyleSheet("""
-            QLabel {
-                background-color: #12131C;
-                border: 1px dashed #3B4261;
-                border-radius: 6px;
-                padding: 10px;
-                color: #94A3B8;
-                font-size: 12px;
-                font-weight: 600;
-            }
-        """)
-        lay.addWidget(self.lbl_ms_status)
+    def _make_offline_page(self, input_qss: str) -> QWidget:
+        page, lay = self._make_page(
+            tx("Play offline", "Çevrimdışı oyna"),
+            tx("No account needed, just a name. Works in single-player worlds and on servers that do not check accounts.",
+               "Hesap gerekmez, bir ad yeter. Tek oyunculu dünyalarda ve hesap doğrulamayan sunucularda çalışır."))
 
-        # Manual entry section
-        lbl_manual = QLabel(tx("Manual fallback:", "Manuel yapıştırma:"))
-        lbl_manual.setStyleSheet("color: #64748B; font-size: 11px; font-weight: 600; margin-top: 6px;")
-        lay.addWidget(lbl_manual)
-
-        self.txt_code = QLineEdit()
-        self.txt_code.setPlaceholderText(tx("https://login.live.com/oauth20_desktop.srf?code=...", "https://login.live.com/... linkini veya kodunu buraya yapıştırın..."))
-        lay.addWidget(self.txt_code)
-
-        btn_row = QHBoxLayout()
-        self.btn_paste = QPushButton("📋 " + (tx("Paste from Clipboard", "Panodan Yapıştır")))
-        self.btn_paste.setCursor(Qt.PointingHandCursor)
-        self.btn_paste.setStyleSheet("background-color: #2D3149; color: #E2E8F0;")
-        self.btn_paste.clicked.connect(self._on_paste_clicked)
-        btn_row.addWidget(self.btn_paste)
-
-        self.btn_submit_code = QPushButton("✓ " + (tx("Complete Login", "Girişi Tamamla")))
-        self.btn_submit_code.setCursor(Qt.PointingHandCursor)
-        self.btn_submit_code.setStyleSheet("background-color: #059669; color: #FFFFFF;")
-        self.btn_submit_code.clicked.connect(self._on_manual_submit_clicked)
-        btn_row.addWidget(self.btn_submit_code)
-
-        lay.addLayout(btn_row)
-        lay.addStretch()
-
-    def _setup_offline_tab(self, en: bool):
-        lay = QVBoxLayout(self.tab_offline)
-        lay.setSpacing(14)
-        lay.setContentsMargins(8, 8, 8, 8)
-
-        lbl_desc = QLabel(
-            tx("<b>Offline Player Profile:</b><br>"
-            "Play offline without a Microsoft account. You only need a nickname.<br>"
-            "<i>Note: Offline accounts work on singleplayer worlds and servers with online-mode=false.</i>", "<b>Çevrimdışı Oyuncu Profili:</b><br>"
-            "Microsoft hesabı olmadan, yalnızca bir takma ad belirleyerek hemen oynayın.<br>"
-            "<i>Not: Çevrimdışı hesaplar tek oyunculu dünyalarda ve çevrimdışı (online-mode=false) sunucularda çalışır.</i>")
-        )
-        lbl_desc.setWordWrap(True)
-        lbl_desc.setStyleSheet("color: #CBD5E1; font-size: 12px; line-height: 1.4;")
-        lay.addWidget(lbl_desc)
-
-        # Avatar & Nickname card
-        card_frame = QFrame()
-        card_frame.setStyleSheet("background-color: #12131C; border: 1px solid #2D3149; border-radius: 8px; padding: 12px;")
-        card_lay = QHBoxLayout(card_frame)
-        card_lay.setSpacing(16)
-
-        # Avatar Preview Image
-        self.lbl_avatar = QLabel()
-        self.lbl_avatar.setFixedSize(64, 64)
-        self.lbl_avatar.setStyleSheet("background-color: #1E2030; border: 1px solid #434969; border-radius: 6px;")
+        lbl_nick = QLabel(tx("Player name", "Oyuncu adı"))
+        lbl_nick.setObjectName("LoginField")
+        lay.addWidget(lbl_nick)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.lbl_avatar = QLabel("?")
+        self.lbl_avatar.setFixedSize(48, 48)
         self.lbl_avatar.setAlignment(Qt.AlignCenter)
-        self.lbl_avatar.setText("👤")
-        card_lay.addWidget(self.lbl_avatar)
-
-        # Nickname inputs
-        input_lay = QVBoxLayout()
-        input_lay.setSpacing(6)
-        lbl_nick = QLabel(tx("Player Nickname:", "Oyuncu Adı (Nickname):"))
-        lbl_nick.setStyleSheet("color: #E2E8F0; font-weight: 700; font-size: 12px;")
-        input_lay.addWidget(lbl_nick)
-
+        self.lbl_avatar.setStyleSheet(
+            "background-color: #0D0E18; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 8px; "
+            "font-size: 18px; font-weight: 700; color: #94A3B8;")
+        row.addWidget(self.lbl_avatar)
         self.txt_offline_name = QLineEdit()
         self.txt_offline_name.setMaxLength(16)
-        self.txt_offline_name.setPlaceholderText(tx("Steve, Alex, ProGamer...", "örn: Steve, Alex, Oyuncu123..."))
+        self.txt_offline_name.setPlaceholderText("Steve")
+        self.txt_offline_name.setStyleSheet(input_qss)
         self.txt_offline_name.textChanged.connect(self._on_offline_name_changed)
-        input_lay.addWidget(self.txt_offline_name)
+        self.txt_offline_name.returnPressed.connect(self._on_offline_submit_clicked)
+        row.addWidget(self.txt_offline_name, 1)
+        lay.addLayout(row)
+        self.lbl_name_error = QLabel("")
+        self.lbl_name_error.setFixedHeight(18)  # the field must not move when the message comes and goes
+        self.lbl_name_error.setStyleSheet("font-size: 12px; color: #FCA5A5;")
+        lay.addWidget(self.lbl_name_error)
+        lay.addSpacing(4)
 
-        card_lay.addLayout(input_lay)
-        lay.addWidget(card_frame)
-
-        # Offline Submit Button
-        self.btn_offline_submit = QPushButton("✓ " + (tx("Play Offline with this Name", "Bu İsimle Çevrimdışı Başlat")))
+        self.btn_offline_submit = QPushButton(tx("Play with this name", "Bu adla oyna"))
+        self.btn_offline_submit.setAutoDefault(False)  # Enter in the name field already submits
         self.btn_offline_submit.setCursor(Qt.PointingHandCursor)
-        self.btn_offline_submit.setStyleSheet("""
-            QPushButton {
-                background-color: #2563EB;
-                color: #FFFFFF;
-                font-size: 14px;
-            }
-            QPushButton:hover {
-                background-color: #3B82F6;
-            }
-        """)
+        self.btn_offline_submit.setStyleSheet(self._primary_qss)
         self.btn_offline_submit.clicked.connect(self._on_offline_submit_clicked)
         lay.addWidget(self.btn_offline_submit)
-
-        lay.addStretch()
 
         # Avatar debounce timer
         self._skin_timer = QTimer(self)
         self._skin_timer.setSingleShot(True)
         self._skin_timer.setInterval(500)
         self._skin_timer.timeout.connect(self._fetch_avatar_preview)
+        return page
+
+    def _set_status(self, text: str, error: bool = False):
+        self.lbl_ms_status.setText(text)
+        self.lbl_ms_status.setStyleSheet("color: #FCA5A5;" if error else "color: #CBD5E1;")
+        self.status_dot.setStyleSheet(f"background-color: {'#EF4444' if error else '#F59E0B'}; border-radius: 4px;")
+        self.status_dot.show()
 
     def _on_open_browser_clicked(self):
-        self._browser_opened = True
-        QDesktopServices.openUrl(QUrl(OFFICIAL_AUTH_URL))
-        self.lbl_ms_status.setText(
-            tx("⏳ Listening to clipboard: Copy (Ctrl+C) the blank page URL after login...", "⏳ Pano dinleniyor: Giriş sonrası tarayıcıdaki linki kopyalayın (Ctrl+C)...")
-        )
-        self.lbl_ms_status.setStyleSheet("""
-            QLabel {
-                background-color: #1E1B4B;
-                border: 1px solid #8B5CF6;
-                border-radius: 6px;
-                padding: 10px;
-                color: #C084FC;
-                font-size: 12px;
-                font-weight: 700;
-            }
-        """)
-        self._clipboard_timer.start()
-
-    def _check_clipboard(self):
-        if self._is_logging_in or not self._browser_opened:
+        if self._user_code:
+            self._open_microsoft_page()
             return
-        try:
-            cb = QApplication.clipboard()
-            text = cb.text().strip()
-            if text and ("login.live.com" in text or "code=" in text):
-                code = extract_auth_code(text)
-                if code and code != self._last_processed_code:
-                    self._last_processed_code = code
-                    self.txt_code.setText(code)
-                    self._start_login(code)
-        except Exception:
-            pass
-
-    def _on_paste_clicked(self):
-        cb = QApplication.clipboard()
-        text = cb.text().strip()
-        if text:
-            self.txt_code.setText(text)
-            code = extract_auth_code(text)
-            if code:
-                self._start_login(code)
-
-    def _on_manual_submit_clicked(self):
-        code = extract_auth_code(self.txt_code.text().strip())
-        if not code:
-            QMessageBox.warning(
-                self,
-                tx("Invalid Code", "Geçersiz Link/Kod"),
-                tx("Please enter a valid Microsoft authorization URL or code.", "Lütfen geçerli bir Microsoft giriş linki veya kodu yapıştırın.")
-            )
-            return
-        self._start_login(code)
-
-    def _start_login(self, auth_code: str):
-        if self._is_logging_in:
-            return
-        self._is_logging_in = True
-        self._clipboard_timer.stop()
-
-        self.tabs.hide()
-        self.lbl_loading.show()
-
-        self._login_worker = LoginWorkerThread(auth_code, parent=self)
+        self.btn_open_browser.setEnabled(False)
+        self._set_status(tx("Getting a code from Microsoft...", "Microsoft'tan kod alınıyor..."))
+        self._login_worker = LoginWorkerThread(self.lang, parent=self)
+        self._login_worker.code_ready.connect(self._on_code_ready)
+        self._login_worker.code_accepted.connect(self._on_code_accepted)
         self._login_worker.finished_login.connect(self._on_login_finished)
         self._login_worker.start()
 
-    def _on_login_finished(self, success: bool, data: object, error_msg: str):
-        self.lbl_loading.hide()
-        self.tabs.show()
-        self._is_logging_in = False
+    def _open_microsoft_page(self):
+        QDesktopServices.openUrl(QUrl(f"{self._page_url}?otc={self._user_code}"))  # otc fills the code in
 
+    def _copy_code(self):
+        QApplication.clipboard().setText(self._user_code)
+        self.btn_copy_code.setText(tx("Copied", "Kopyalandı"))
+
+    def _on_code_ready(self, code: str, page_url: str):
+        self._user_code, self._page_url = code, page_url
+        self.lbl_code.setText(code)
+        self.btn_copy_code.setText(tx("Copy", "Kopyala"))
+        self.code_row.show()
+        # the next step is in the browser, so the button here steps back
+        self.btn_open_browser.setText(tx("Open the page again", "Sayfayı yeniden aç"))
+        self.btn_open_browser.setStyleSheet(self._neutral_qss)
+        self.btn_open_browser.setEnabled(True)
+        self._set_status(tx("Waiting for your sign-in in the browser", "Tarayıcıda giriş yapman bekleniyor"))
+        self._open_microsoft_page()
+
+    def _on_code_accepted(self):
+        self.code_row.hide()
+        self.btn_open_browser.setEnabled(False)
+        self._set_status(tx("Signed in, connecting to Minecraft...", "Giriş yapıldı, Minecraft'a bağlanılıyor..."))
+
+    def _on_login_finished(self, success: bool, data: object, error_msg: str):
         if success and data:
             self.login_data = data
             self.accept()
-        else:
-            QMessageBox.critical(
-                self,
-                tx("Sign-In Error", "Giriş Hatası"),
-                f"{tx('Login could not be completed:', 'Giriş tamamlanamadı:')}\n{error_msg}"
-            )
-            self.lbl_ms_status.setText(tx("Failed. Please try opening browser again.", "Başarısız. Lütfen tarayıcıyı tekrar açmayı deneyin."))
+            return
+        self._user_code = ""
+        self.code_row.hide()
+        self.btn_open_browser.setText(tx("Try again", "Tekrar dene"))
+        self.btn_open_browser.setStyleSheet(self._primary_qss)
+        self.btn_open_browser.setEnabled(True)
+        self._set_status(error_msg, error=True)
 
     def _on_offline_name_changed(self, text: str):
+        self.lbl_name_error.clear()
+        self.lbl_avatar.setText(text[:1].upper() or "?")  # until the skin's face arrives
         self._skin_timer.start()
 
     def _fetch_avatar_preview(self):
@@ -548,31 +372,27 @@ class AccountLoginDialog(QDialog):
         if self.txt_offline_name.text().strip().lower() == username.lower():
             img = QImage()
             if img.loadFromData(image_bytes):
-                pix = QPixmap.fromImage(img).scaled(64, 64, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                pix = QPixmap.fromImage(img).scaled(40, 40, Qt.KeepAspectRatio, Qt.SmoothTransformation)
                 self.lbl_avatar.setPixmap(pix)
 
     def _on_offline_submit_clicked(self):
         name = self.txt_offline_name.text().strip()
         if not re.match(r"^[a-zA-Z0-9_]{3,16}$", name):
-            QMessageBox.warning(
-                self,
-                tx("Invalid Username", "Geçersiz Kullanıcı Adı"),
-                tx("Username must be 3-16 characters long and contain only letters, numbers, and underscores.", "Kullanıcı adı 3-16 karakter uzunluğunda olmalı, yalnızca harf, rakam ve alt çizgi (_) içermelidir.")
-            )
+            self.lbl_name_error.setText(tx("3-16 characters: letters, digits and underscores only.",
+                                           "3-16 karakter: harf, rakam ve alt çizgi. Boşluk ve Türkçe harf olmaz."))
             return
 
         self.login_data = create_offline_account(name)
         self.accept()
 
     def _cleanup_worker(self):
-        if hasattr(self, "_clipboard_timer") and self._clipboard_timer.isActive():
-            self._clipboard_timer.stop()
         if hasattr(self, "_skin_timer") and self._skin_timer.isActive():
             self._skin_timer.stop()
         if self._preview_worker:
             park_thread(self._preview_worker, self._preview_worker.preview_loaded)
             self._preview_worker = None
         if self._login_worker:
+            self._login_worker.cancel()
             park_thread(self._login_worker, self._login_worker.finished_login)
             self._login_worker = None
 

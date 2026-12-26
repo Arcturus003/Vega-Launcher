@@ -13,7 +13,7 @@ from PySide6.QtCore import QEvent, QThread, Signal  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 import i18n  # noqa: E402
-from profile_store import ProfileAndConfigStore, ProfileSessionManager, safe_folder_name  # noqa: E402
+from profile_store import INSTALLING_MARKER, ProfileAndConfigStore, ProfileSessionManager, safe_folder_name  # noqa: E402
 from prism_instance_importer import PrismInstanceImporter, PrismInstanceInfo  # noqa: E402
 from prism_meta_provider import PrismMetaProvider  # noqa: E402
 import playtime_tracker  # noqa: E402
@@ -66,6 +66,17 @@ class FolderNameTests(unittest.TestCase):
 
 
 class ProfileStoreTests(_TempStore):
+    def test_renamed_profile_is_listed_once_and_found_by_its_own_path(self):
+        a, b = (os.path.join(self.store.profiles_dir, n) for n in ("Alpha", "Beta"))
+        os.makedirs(a)
+        os.makedirs(b)
+        os.makedirs(os.path.join(self.store.profiles_dir, "Loose"))
+        self.store.save({"1": {"name": "Beta", "path": a}, "2": {"name": "Gamma", "path": b}}, {}, {}, sync_standard=False)
+        names, data = self.store.list_available_client_profiles()
+        self.assertEqual(sorted(names), ["Beta", "Gamma", "Loose"])
+        self.assertEqual(self.store.resolve_client_profile_dir("Beta", data)[0], a)
+        self.assertEqual(self.store.resolve_client_profile_dir("Loose", data)[0], os.path.join(self.store.profiles_dir, "Loose"))
+
     def test_new_config_has_defaults_and_no_temp_files(self):
         self.assertEqual(self._config()["settings"]["language"], "tr")
         self.store.update_setting("theme", "x")
@@ -81,6 +92,34 @@ class ProfileStoreTests(_TempStore):
         with open(self.store.config_file, encoding="utf-8") as f:
             self.assertEqual(f.read(), broken)
         self.assertEqual(self.store.get_setting("language"), "tr")  # readers still get defaults
+
+    def test_unreadable_config_is_kept_when_the_window_saves(self):
+        broken = '{"profiles": {"p": {"name": "Keep"}}, "ms_login": {"name": "Steve"'
+        _write(self.store.config_file, broken)
+        profiles, login, settings = self.store.load()
+        self.assertTrue(self.store.load_failed)
+        self.store.save(profiles, login, settings)
+        folder = os.path.dirname(self.store.config_file)
+        kept = [f for f in os.listdir(folder) if f.endswith(".bak")]
+        self.assertEqual(len(kept), 1)
+        with open(os.path.join(folder, kept[0]), encoding="utf-8") as f:
+            self.assertEqual(f.read(), broken)
+        self.store.save(profiles, login, settings)  # only the first save needs a copy
+        self.assertEqual(len([f for f in os.listdir(folder) if f.endswith(".bak")]), 1)
+
+    def test_briefly_locked_config_still_loads(self):
+        self.store.save({"p": {"name": "Keep", "version": "1.21.1"}}, {}, {})
+        real, calls = open, []
+
+        def flaky(path, *a, **k):
+            if path == self.store.config_file and not calls:
+                calls.append(1)
+                raise PermissionError("locked")
+            return real(path, *a, **k)
+
+        with mock.patch("builtins.open", flaky), mock.patch("profile_store.time.sleep"):
+            profiles, _, _ = self.store.load()
+        self.assertEqual((calls, self.store.load_failed, profiles["p"]["version"]), ([1], False, "1.21.1"))
 
     def test_profile_path_with_trailing_separator(self):
         folder = os.path.join(self.store.profiles_dir, "Pack")
@@ -216,10 +255,50 @@ class PrismImportTests(unittest.TestCase):
         target = os.path.join(self.root, "profiles")
         prof = PrismInstanceImporter.import_instance(info, target)
         self.assertEqual(os.path.basename(prof["path"]), "CON_")
-        self.assertEqual(sorted(os.listdir(prof["path"])), ["mods", "options.txt"])
+        self.assertEqual(sorted(os.listdir(prof["path"])), [INSTALLING_MARKER, "mods", "options.txt"])
         self.assertEqual((prof["loader"], prof["version"], prof["ram"]), ("fabric", "1.20.1", 6144))
         again = PrismInstanceImporter.import_instance(info, target)
         self.assertEqual(os.path.basename(again["path"]), "CON__1")
+
+    def test_import_keeps_pack_scripts_and_map(self):
+        inst = self._instance()
+        info = PrismInstanceImporter.discover_instances([os.path.dirname(inst)])[0]
+        for d in ("kubejs", "local", "journeymap", "logs"):
+            os.makedirs(os.path.join(info.game_dir, d), exist_ok=True)
+        prof = PrismInstanceImporter.import_instance(info, os.path.join(self.root, "profiles"))
+        self.assertLessEqual({"kubejs", "local", "journeymap"}, set(os.listdir(prof["path"])))
+        self.assertNotIn("logs", os.listdir(prof["path"]))
+
+    @unittest.skipUnless(os.name == "nt", "Windows file locks")
+    def test_import_of_an_open_world_says_so(self):
+        import msvcrt
+        inst = self._instance()
+        info = PrismInstanceImporter.discover_instances([os.path.dirname(inst)])[0]
+        world = os.path.join(info.game_dir, "saves", "Home")
+        os.makedirs(world)
+        target = os.path.join(self.root, "profiles")
+        with open(os.path.join(world, "session.lock"), "w+b") as f:
+            f.write(b"x")
+            f.flush()
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            with self.assertRaisesRegex(RuntimeError, "Home"):
+                PrismInstanceImporter.import_instance(info, target)
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+        self.assertFalse(os.path.exists(target))
+
+    def test_unfinished_install_is_not_a_profile_and_is_removed(self):
+        store = ProfileAndConfigStore(data_dir=self.root, mc_dir=os.path.join(self.root, "mc"))
+        half, done, plain = (os.path.join(store.profiles_dir, n) for n in ("half", "done", "plain"))
+        store.begin_install(half)
+        store.begin_install(done)
+        os.makedirs(plain)
+        profiles, _, _ = store.load()
+        self.assertEqual([p["name"] for p in profiles.values()], ["plain"])
+        store.remove_unfinished_installs({**profiles, "d": {"name": "done", "path": done}})
+        self.assertEqual(sorted(os.listdir(store.profiles_dir)), ["done", "plain"])
+        self.assertEqual(os.listdir(done), [])
 
     def test_cancelled_import_leaves_nothing(self):
         inst = self._instance()

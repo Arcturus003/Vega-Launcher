@@ -1,5 +1,6 @@
 import os
 import subprocess
+import time
 import traceback
 
 from PySide6.QtWidgets import QDialog, QMessageBox, QProgressDialog
@@ -508,12 +509,13 @@ class LaunchFlowMixin:
 
         exit_code = getattr(getattr(self, "tracker_thread", None), "exit_code", 0) or 0
         if exit_code != 0:
+            started_at = time.time() - elapsed_seconds - 10  # a little slack; older reports belong to other runs
             pdata = self.profiles.get(pid, {})
             profile_path = pdata.get("path")
             if profile_path and os.path.exists(profile_path):
                 try:
                     from crash_analyzer import CrashAnalyzer, VegaCrashDetectiveModal
-                    report = CrashAnalyzer.analyze_profile(profile_path, exit_code=exit_code, lang=lang)
+                    report = CrashAnalyzer.analyze_profile(profile_path, exit_code=exit_code, lang=lang, since=started_at)
                     self.crash_modal = VegaCrashDetectiveModal(report, parent=self, lang=lang)
                     self.crash_modal.show()
                 except Exception as diag_err:
@@ -523,7 +525,7 @@ class LaunchFlowMixin:
                     self.installed_mods_panel.current_dir = os.path.join(profile_path, "mods")
                     self.installed_mods_panel.pdata = pdata
                     self.installed_mods_panel.pid = pid
-                self.installed_mods_panel.show_crash_analysis(exit_code=exit_code)
+                self.installed_mods_panel.show_crash_analysis(exit_code=exit_code, since=started_at)
             self.statusBar().showMessage(
                 tx(f"Game crashed (Code: {exit_code}) — Crash Detective opened.", f"Oyun hata ile kapandı (Kod: {exit_code}) — Kaza Dedektifi açıldı.")
             )

@@ -3,7 +3,7 @@ from __future__ import annotations
 import html
 import re
 from dataclasses import dataclass
-from typing import List, Optional
+from typing import Optional
 
 
 @dataclass(frozen=True)
@@ -26,6 +26,10 @@ class ServerConsoleParser:
     RE_PLAYIT_CLAIM = re.compile(r'(https://playit\.gg/(?:claim|mc)/[a-zA-Z0-9\-]+)')
     RE_PLAYIT_IP = re.compile(r'\b([a-zA-Z0-9\-\.]+\.(?:playit\.gg|ply\.gg)(?::\d+)?)\b')
     RE_CHAT = re.compile(r'<\w+>|\*\s+\w+')
+    # "[time] [thread/INFO] (logger):" in front of the message itself
+    RE_LOG_PREFIX = re.compile(r'^(?:\[[^\]]*\]\s*)*(?:\([^)]*\)\s*)?:?\s*')
+    # The server's own line, or "[Bob: Stopping the server]" after an in-game /stop
+    RE_STOPPING = re.compile(r'(?:\[[^\]:]+: )?Stopping (?:the )?server')
     # NeoForge/Forge loggers print the mod id with an underscore: [playit_companion/]
     RE_PLAYIT_TAG = re.compile(r'\[playit(?:[-_]companion|\.gg)?(?::|\/|\])', re.IGNORECASE)
     # Fabric logs the agent under a thread name ("[Timer-1/INFO]: https://playit.gg/claim/x"); the message starts with
@@ -37,6 +41,7 @@ class ServerConsoleParser:
         self._history: list[str] = []
         self._opened_claim_links: set[str] = set()
         self._last_detected_ip: Optional[str] = None
+        self._players: set[str] = set()
 
     @property
     def history(self) -> list[str]:
@@ -63,6 +68,15 @@ class ServerConsoleParser:
         self.clear_history()
         self._opened_claim_links.clear()
         self._last_detected_ip = None
+        self._players.clear()
+
+    def is_player_text(self, line: str) -> bool:
+        """Chat, /me, or any message naming an online player (chat plugins, commands, death messages): a player can
+        write anything there, so it must never drive the launcher."""
+        if self.RE_CHAT.search(line):
+            return True
+        message = self.RE_LOG_PREFIX.sub("", line.strip(), count=1)
+        return any(re.search(rf"\b{re.escape(p)}\b", message) for p in self._players)
 
     @staticmethod
     def classify_log_level(text: str) -> str:
@@ -104,9 +118,10 @@ class ServerConsoleParser:
             self._history = self._history[-self.max_history:]
 
         events: list[ConsoleEvent] = []
+        is_player_text = self.is_player_text(clean)
 
         # 1. Server Online detection
-        if "Done (" in clean or 'For help, type "help"' in clean:
+        if not is_player_text and ("Done (" in clean or 'For help, type "help"' in clean):
             events.append(ConsoleEvent(event_type="online", raw=clean))
 
         # Vanilla's fatal start message; modded servers often hang after it instead of exiting
@@ -114,32 +129,33 @@ class ServerConsoleParser:
             events.append(ConsoleEvent(event_type="start_failed", raw=clean))
 
         # 2. Server Shutdown detection
-        if "Stopping the server" in clean or "Stopping server" in clean:
+        if self.RE_STOPPING.match(self.RE_LOG_PREFIX.sub("", clean, count=1)):
             events.append(ConsoleEvent(event_type="stopping", raw=clean))
 
         # 3. World / Chunk save completion (safe to kill hung background mod threads)
-        if "All chunks are saved" in clean or "All dimensions are saved" in clean:
+        if not is_player_text and ("All chunks are saved" in clean or "All dimensions are saved" in clean):
             events.append(ConsoleEvent(event_type="world_saved", raw=clean))
 
         # 4. Player Join / Leave detection
         join_m = self.RE_PLAYER_JOIN.search(clean)
         if join_m:
+            self._players.add(join_m.group(1))
             events.append(ConsoleEvent(event_type="player_joined", data=join_m.group(1), raw=clean))
         else:
             leave_m = self.RE_PLAYER_LEAVE.search(clean)
             if leave_m:
+                self._players.discard(leave_m.group(1))
                 events.append(ConsoleEvent(event_type="player_left", data=leave_m.group(1), raw=clean))
 
         # 5. Tunnel address detection (joinmc.link, ply.gg, etc.)
-        m_tunnel = self.RE_TUNNEL.search(clean)
+        m_tunnel = None if is_player_text else self.RE_TUNNEL.search(clean)
         if m_tunnel:
             events.append(ConsoleEvent(event_type="tunnel_detected", data=m_tunnel.group(1), raw=clean))
 
         # 6. Playit.gg companion link & IP detection
-        is_chat = bool(self.RE_CHAT.search(clean))
         has_playit_tag = bool(self.RE_PLAYIT_TAG.search(clean) or self.RE_PLAYIT_AGENT_MSG.search(clean))
 
-        if not is_chat and has_playit_tag:
+        if not is_player_text and has_playit_tag:
             if "https://playit.gg/" in clean and ("/claim/" in clean or "/mc/" in clean):
                 claim_m = self.RE_PLAYIT_CLAIM.search(clean)
                 if claim_m:

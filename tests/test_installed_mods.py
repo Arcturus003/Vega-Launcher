@@ -7,6 +7,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 
+import i18n  # noqa: E402
 import installed_mods as im  # noqa: E402
 import theme_manager  # noqa: E402
 
@@ -483,6 +484,32 @@ class InstalledModsPanelTests(unittest.TestCase):
 
         self.panel.show_crash_analysis(exit_code=1)
         self.assertEqual(self.panel.sub_stack.currentIndex(), 5)
+
+    def test_logs_tab_reads_the_top_of_a_crash_report_and_hides_the_user_name(self):
+        i18n.set_language("en")
+        self.addCleanup(i18n.set_language, "tr")
+        self.panel.set_language("en")
+        with mock.patch.object(self.panel, "_start_mod_workers"):
+            self.panel.load_mods(self.mods_dir)
+        crash = os.path.join(self.tmp.name, "crash-reports", "crash-1.txt")
+        os.makedirs(os.path.dirname(crash))
+        with open(crash, "w", encoding="utf-8") as f:
+            f.write("java.lang.OutOfMemoryError at C:\\Users\\SomeName\\x\n" + "\tmod\n" * 900)
+        self.panel.show_crash_analysis(exit_code=1)
+        self.assertIn("Out of Memory", self.panel.lbl_crash_diagnosis.text())
+        with mock.patch.object(im.QMessageBox, "information"):
+            self.panel.copy_log_report()
+        copied = QApplication.clipboard().text()
+        self.assertIn("OutOfMemoryError", copied)
+        self.assertNotIn("SomeName", copied)
+
+        os.remove(crash)
+        log = os.path.join(self.tmp.name, "logs", "latest.log")
+        os.makedirs(os.path.dirname(log))
+        with open(log, "w", encoding="utf-8") as f:
+            f.write("[INFO] This shader requires OpenGL 3.2\n")
+        self.panel.refresh_logs()
+        self.assertIn("healthy", self.panel.lbl_crash_diagnosis.text())
 
 
 if __name__ == "__main__":

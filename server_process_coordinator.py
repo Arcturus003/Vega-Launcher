@@ -1,12 +1,9 @@
 from __future__ import annotations
 
-import os
-import subprocess
 import time
 from contextlib import contextmanager
 from enum import Enum
-from pathlib import Path
-from typing import Any, Callable, Generator, List, Optional
+from typing import Any, Callable, Generator, Optional
 
 from server_console_parser import ServerConsoleParser, ConsoleEvent
 
@@ -40,7 +37,7 @@ class ServerProcessCoordinator:
         self.detected_tunnel: Optional[str] = None
         self.playit_ip: Optional[str] = None
         self.claimed_urls: list[str] = []
-        self.world_saved_count: int = 0
+        self.saves_finished: int = 0
 
     @property
     def state(self) -> ServerState:
@@ -71,7 +68,7 @@ class ServerProcessCoordinator:
         self.detected_tunnel = None
         self.playit_ip = None
         self.claimed_urls.clear()
-        self.world_saved_count = 0
+        self.saves_finished = 0
         self.parser.reset()
         if server_thread:
             self._set_state(ServerState.STARTING)
@@ -95,13 +92,15 @@ class ServerProcessCoordinator:
     def handle_stdout_line(self, line: str) -> list[ConsoleEvent]:
         """Feed a stdout line through the parser and update lifecycle state machine for all 8 ConsoleEvent types."""
         events = self.parser.feed_line(line)
+        if (any(m in line for m in ("Saved the game", "Saved the world", "All dimensions are saved"))
+                and not self.parser.is_player_text(line)):
+            self.saves_finished += 1  # "All chunks are saved" is per dimension, so it does not count
         for ev in events:
             if ev.event_type == "online":
                 self._set_state(ServerState.RUNNING)
             elif ev.event_type == "stopping":
                 self._set_state(ServerState.STOPPING)
             elif ev.event_type == "world_saved":
-                self.world_saved_count += 1
                 if self._state == ServerState.STOPPING:
                     # World flush complete: accelerate shutdown grace
                     self._shutdown_grace_period = 3.0
@@ -170,43 +169,27 @@ class ServerProcessCoordinator:
         self._thread = None
 
     @contextmanager
-    def quiesce_for_backup(self, flush_timeout_sec: float = 3.0) -> Generator[None, None, None]:
+    def quiesce_for_backup(self, flush_timeout_sec: float = 180.0) -> Generator[None, None, None]:
         """
         Context manager ensuring the world save is flushed and locked during a backup:
         - Issues 'save-off' and 'save-all flush'
-        - Verifies world flush completed or waits up to flush_timeout_sec
+        - Verifies world flush completed or raises TimeoutError after flush_timeout_sec
         - Yields to the caller to perform filesystem ZIP archiving
         - Automatically restores 'save-on' in the finally block
         """
         was_running = self.is_running()
-        baseline_saved = self.world_saved_count
+        baseline_saved = self.saves_finished  # an older "Saved the game" line is not this save
         if was_running:
             self.send_command("save-off")
             self.send_command("save-all flush")
-            start_t = time.time()
-            while time.time() - start_t < flush_timeout_sec:
-                time.sleep(0.1)
-                if self.world_saved_count > baseline_saved:
-                    break
-                recent = list(self.parser.history[-10:])
-                if self._thread is not None:
-                    th_hist = getattr(self._thread, "_log_history", None) or getattr(self._thread, "log_history", None)
-                    if isinstance(th_hist, list):
-                        recent.extend(th_hist[-10:])
-                if any(
-                    "saved the game" in str(l).lower()
-                    or "all dimensions are saved" in str(l).lower()
-                    or "all chunks are saved" in str(l).lower()
-                    for l in recent
-                ):
-                    break
-
         try:
+            start_t = time.time()
+            while was_running and self.is_running() and self.saves_finished <= baseline_saved:
+                if time.time() - start_t >= flush_timeout_sec:
+                    raise TimeoutError("world save did not finish")  # a zip taken now could hold a half-written world
+                time.sleep(0.1)
             yield
         finally:
             if was_running and self.is_running():
                 self.send_command("save-on")
-
-
-DEFAULT_PROCESS_COORDINATOR = ServerProcessCoordinator()
 

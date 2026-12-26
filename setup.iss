@@ -784,7 +784,7 @@ begin
     RunStatus.Caption := '';
     ClickNext;
   end
-  else if CloseTicks >= 60 then
+  else if CloseTicks >= 320 then  // 160 sn: calisan sunucunun dunyasi kaydediliyor olabilir
   begin
     StopCloseTimer;
     RunStatus.Font.Color := C_RED_T;

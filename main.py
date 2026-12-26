@@ -1,4 +1,4 @@
-from version_info import __app_name__, __author__, __version__, __copyright__
+from version_info import __author__, __version__
 import i18n
 from i18n import tx, is_en
 
@@ -7,14 +7,9 @@ import os
 import json
 import uuid
 import ctypes
-import shutil
 import subprocess
 import traceback
 import re
-import zipfile
-import urllib.parse
-import concurrent.futures
-import threading
 import time
 
 # Görev çubuğunda (Taskbar) ve Görev Yöneticisi'nde doğru ikon/isimle çıkması için
@@ -29,23 +24,19 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
                                QStackedWidget, QSplitter, QMessageBox, QDialog, QListWidget, QListWidgetItem, QProgressDialog,
                                QFrame, QFileDialog, QMenu)
 from PySide6.QtCore import Qt, QTimer, QSize, QUrl, QPoint
-from PySide6.QtGui import QIcon, QPixmap, QPainter, QPainterPath, QPen, QShortcut, QKeySequence
+from PySide6.QtGui import QIcon, QShortcut, QKeySequence
 
 from mod_manager import (
-    ModrinthAPI,
-    ContentCatalog,
     CompatibilityPolicy,
     DownloadModThread,
     DownloadModpackThread,
-    ProjectDetailsThread,
-    ModrinthSearchThread,
+    TransactionalRollback,
     DEFAULT_CATALOG,
     DEFAULT_CURSEFORGE_CATALOG,
 )
-from curseforge_api import CurseForgeAPI
 from ui_components import NavBar, ActionBar, safe_open_path, park_thread, _PARKED_THREADS
 from installed_mods import InstalledModsPanel, mod_list_theme_qss
-from card_widget import CardWidget, ImageLoaderThread, format_number, _ICON_CACHE
+from card_widget import CardWidget
 from settings_page import SettingsPageMixin
 from launch_flow import LaunchFlowMixin
 from runtime_provisioner import RuntimeProvisioner, RuntimeSpec, RuntimeInstallThread
@@ -53,17 +44,15 @@ from profile_store import ProfileAndConfigStore, DEFAULT_SETTINGS, ProfileSessio
 from server_widget import ServerWidget
 from sound_manager import SoundManager
 from particle_overlay import ParticleOverlay
-from launch_pipeline import GameLaunchPipeline, DEFAULT_LAUNCH_PIPELINE
+from launch_pipeline import GameLaunchPipeline
 from auth_vault import DEFAULT_AUTH_VAULT
 import theme_manager
 
 from profile_dialogs import (
-    TokenValidationThread,
     EditProfileDialog,
     AddProfileDialog,
     ProfileWidget,
     VegaInstallModal,
-    CustomProgressOverlay,
     load_custom_fonts,
 )
 
@@ -71,8 +60,6 @@ from profile_dialogs import (
 from content_browser import (
     DetailPanel,
     ModrinthBrowser,
-    _MODRINTH_CACHE,
-    _MODRINTH_CACHE_TTL,
 )
 
 
@@ -129,6 +116,18 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         self.ensure_directories()
         self.load_config()
         i18n.set_language(self.settings.get("language", "tr"))
+        if self.profile_store.load_failed:
+            QMessageBox.warning(
+                self, tx("Settings could not be read", "Ayarlar okunamadı"),
+                tx("Your profiles, sign-in and settings could not be read, so the launcher starts with defaults.\n\n"
+                   "The old file is kept as a .bak copy next to it:\n",
+                   "Profillerin, girişin ve ayarların okunamadı; başlatıcı varsayılanlarla açılıyor.\n\n"
+                   "Eski dosya aynı klasörde .bak kopyası olarak saklanır:\n") + self.config_file)
+        for pdata in self.profiles.values():  # a modpack update cut short by a crash or a forced close
+            if isinstance(pdata, dict) and pdata.get("path"):
+                TransactionalRollback(pdata["path"]).rollback()
+        if not self.profile_store.load_failed:
+            self.profile_store.remove_unfinished_installs(self.profiles)
 
         if hasattr(self, "sound_mgr"):
             self.sound_mgr.set_enabled(self.settings.get("sound_enabled", True))
@@ -410,6 +409,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         main_layout.setSpacing(0)
 
         self.nav_bar = NavBar()
+        self.nav_bar.user_card.faces_dir = os.path.join(self.data_dir, "faces")
         self.nav_bar.nav_clicked.connect(self.switch_tab)
         self.nav_bar.login_clicked.connect(self._settings_login_microsoft)
         self.nav_bar.logout_clicked.connect(self._settings_logout_microsoft)
@@ -608,12 +608,6 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         self.stack.addWidget(self.mod_browser)
         self.stack.addWidget(self.shader_browser)
 
-
-        # Dungeons placeholders (compatibility & localization)
-        self.dun_desc = QLabel("Zindanları keşfet, efsanevi silahlar kuşan ve Arch-Illager'ı yen!")
-        self.dun_btn = QPushButton("ZİNDANA GİR")
-        self.dun_mods_btn = QPushButton("Kurulu Modlar")
-
         self.server_page = ServerWidget(self)
         self.server_widget = self.server_page
         self.stack.addWidget(self.server_page)
@@ -732,12 +726,6 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
             self.add_profile_btn.setText(tx("+ New Profile", "+ Yeni Profil"))
             self.install_file_btn.setText(tx("Install Zip", "Zip'ten Kur"))
             self.profile_search.setPlaceholderText(tx("Search profiles...", "Profillerde ara..."))
-        if hasattr(self, "dun_desc"):
-            self.dun_desc.setText(
-                tx("Explore dungeons, equip legendary weapons, and defeat the Arch-Illager!", "Zindanları keşfet, efsanevi silahlar kuşan ve Arch-Illager'ı yen!")
-            )
-            self.dun_btn.setText(tx("ENTER DUNGEON", "ZİNDANA GİR"))
-            self.dun_mods_btn.setText(tx("Installed Mods", "Kurulu Modlar"))
         if hasattr(self, "lbl_settings_title"):
             self.lbl_settings_title.setText(tx("Application Settings", "Uygulama Ayarları"))
             self.lbl_card_gen_hdr.setText(tx("General, Language & Window", "Genel, Dil & Pencere"))
@@ -1355,48 +1343,6 @@ oLink.Save
             self.statusBar().showMessage(tx("No profile selected", "Profil seçilmedi"))
             self.right_stack.hide()
 
-    @staticmethod
-    def resolve_dungeons_mods_dir(custom_path=None) -> str:
-        """Dynamically resolve Minecraft Dungeons ~mods directory across drive letters and standard install trees."""
-        if custom_path and os.path.exists(custom_path):
-            return custom_path
-
-        import string
-        drives = [f"{d}:\\" for d in string.ascii_uppercase if os.path.exists(f"{d}:\\")]
-        candidates = []
-        for d in drives:
-            candidates.append(os.path.join(d, "XboxGames", "Minecraft Dungeons", "Content", "Dungeons", "Content", "Paks", "~mods"))
-            candidates.append(os.path.join(d, "SteamLibrary", "steamapps", "common", "Minecraft Dungeons", "dungeons", "dungeons", "Content", "Paks", "~mods"))
-            candidates.append(os.path.join(d, "Program Files (x86)", "Steam", "steamapps", "common", "Minecraft Dungeons", "dungeons", "dungeons", "Content", "Paks", "~mods"))
-            candidates.append(os.path.join(d, "Program Files", "Steam", "steamapps", "common", "Minecraft Dungeons", "dungeons", "dungeons", "Content", "Paks", "~mods"))
-
-        for c in candidates:
-            if os.path.exists(os.path.dirname(c)):
-                return c
-
-        fallback_drive = drives[0] if drives else "C:\\"
-        return os.path.join(fallback_drive, "XboxGames", "Minecraft Dungeons", "Content", "Dungeons", "Content", "Paks", "~mods")
-
-    def show_dungeons_mods(self):
-        dun_mods_dir = self.resolve_dungeons_mods_dir(getattr(self, "settings", {}).get("dungeons_mods_dir"))
-        paks_dir = os.path.dirname(dun_mods_dir) if dun_mods_dir else ""
-        if not os.path.exists(paks_dir) and not os.path.exists(dun_mods_dir):
-            try:
-                SoundManager.get_instance().play_error()
-            except Exception:
-                pass
-            QMessageBox.warning(
-                self,
-                tx("Error", "Hata"),
-                tx("Minecraft Dungeons installation was not found on your system.", "Minecraft Dungeons kurulumu sisteminizde bulunamadı.")
-            )
-            return
-
-        os.makedirs(dun_mods_dir, exist_ok=True)
-        self.installed_mods_panel.load_mods(dun_mods_dir, main_window=self)
-        self.right_stack.setCurrentWidget(self.installed_mods_panel)
-        self.right_stack.show()
-
     def show_profile_context_menu(self, pos):
         item = self.profile_list.itemAt(pos)
         if not item: return
@@ -1622,6 +1568,7 @@ oLink.Save
                 "last_played": int(time.time()),
             }
             self.profile_session.create_profile(profile_id, new_pdata, self.ms_login, self.settings)
+            self.profile_store.finish_install(profile_path)  # an import leaves the marker until the profile is saved
             self.refresh_profile_list()
             item = self._get_profile_item(profile_id)
             if item:
@@ -1748,7 +1695,7 @@ oLink.Save
 
             base_name = os.path.splitext(os.path.basename(file_path))[0]
             pack_name, profile_path = self._generate_unique_profile_name(base_name)
-            os.makedirs(profile_path, exist_ok=True)
+            self.profile_store.begin_install(profile_path)
 
             self.pending_modpack = (pack_name, profile_path, None, None, None, int(self.settings.get("default_ram", 4096) or 4096))
 
@@ -1803,7 +1750,7 @@ oLink.Save
                 safe_name = "Modpack"
 
             pack_name, new_path = self._generate_unique_profile_name(safe_name)
-            os.makedirs(new_path, exist_ok=True)
+            self.profile_store.begin_install(new_path)
             ver_id = selected_ver.get("id") if isinstance(selected_ver, dict) else None
             self.pending_modpack = (pack_name, new_path, proj_id, ver_id, None, selected_ram)
 
@@ -1899,12 +1846,12 @@ oLink.Save
         if last_res and getattr(last_res, "already_exists", False):
             QMessageBox.information(self, tx("Already Installed", "Zaten Mevcut"), msg)
             return
+        locked = bool(last_res and last_res.conflicting_file)  # not a download problem: no "open CurseForge" offer
         old_file, self._replaced_mod_file = getattr(self, "_replaced_mod_file", None), None
         if success and old_file and last_res and os.path.normcase(os.path.basename(old_file)) != os.path.normcase(last_res.filename):
-            try:
-                os.remove(old_file)
-            except OSError:
-                pass
+            from mod_manager import remove_replaced_mod, replaced_mod_locked_msg
+            if not remove_replaced_mod(old_file, os.path.join(os.path.dirname(old_file), last_res.filename)):
+                success, msg, locked = False, replaced_mod_locked_msg(old_file), True
         if success:
             self._active_selected_profile_id = None
             pid, pdata = self.get_selected_profile()
@@ -1922,12 +1869,12 @@ oLink.Save
             QMessageBox.information(
                 self,
                 tx("Success", "Başarılı"),
-                tx("Download complete!", "İndirme işlemi tamamlandı!")
+                msg  # names the required mods that came along, or could not
             )
         else:
             cur_proj = getattr(self.detail_panel, "current_project", {}) or {}
             web_url = cur_proj.get("website_url")
-            if web_url and cur_proj.get("source") == "curseforge":
+            if web_url and cur_proj.get("source") == "curseforge" and not locked:
                 reply = QMessageBox.question(
                     self,
                     tx("Manual Download Required", "Manuel İndirme Gerekli"),
@@ -2020,6 +1967,8 @@ oLink.Save
                     self.profile_session.set_profiles(self.profiles)  # session saves its own dict reference
 
                 self.save_config()
+                if not existing_pid:
+                    self.profile_store.finish_install(pack_path)
                 self.refresh_profile_list()
 
                 # Select newly created profile
@@ -2038,8 +1987,8 @@ oLink.Save
             else:
                 if hasattr(self, 'sound_mgr') and self.sound_mgr:
                     self.sound_mgr.play_error()
-                if not existing_pid and pack_path and os.path.isdir(pack_path) and not os.listdir(pack_path):
-                    shutil.rmtree(pack_path, ignore_errors=True)
+                if not existing_pid:  # this install made the folder; left behind it would come back as a "1.20.1" profile
+                    self._get_profile_store().delete_profile_directory(pack_path)
                 if "iptal" in msg.lower() or "cancel" in msg.lower():
                     self.statusBar().showMessage(msg, 5000)
                 else:
@@ -2158,158 +2107,6 @@ oLink.Save
         self._active_threads.append(self.update_checker)
         self.update_checker.start()
 
-    def handle_dungeons_download(self, download):
-        try:
-            from PySide6.QtWebEngineCore import QWebEngineDownloadRequest
-        except ImportError:
-            class QWebEngineDownloadRequest:  # type: ignore
-                DownloadCompleted = 2
-                DownloadCancelled = 3
-                DownloadInterrupted = 4
-
-
-        raw_name = (download.suggestedFileName() or "").strip()
-        filename = os.path.basename(raw_name)
-
-        if not filename or not filename.lower().endswith((".pak", ".zip")):
-            try:
-                SoundManager.get_instance().play_error()
-            except Exception:
-                pass
-            QMessageBox.warning(
-                self,
-                tx("Invalid File", "Geçersiz Dosya"),
-                tx("This file is not a Dungeons mod (.pak or .zip)!", "Bu dosya bir Dungeons modu (.pak veya .zip) değil!")
-            )
-            download.cancel()
-            return
-
-        resolver = getattr(type(self), "resolve_dungeons_mods_dir", VegaLauncher.resolve_dungeons_mods_dir)
-        custom_dir = getattr(self, "settings", {}).get("dungeons_mods_dir")
-        target_dir = resolver(custom_dir)
-        if not target_dir or not isinstance(target_dir, str):
-            target_dir = os.path.join(os.environ.get("LOCALAPPDATA", ""), "DungeonsMods")
-
-        paks_dir = os.path.dirname(target_dir)
-        if not os.path.exists(paks_dir) and not os.path.exists(target_dir):
-            try:
-                SoundManager.get_instance().play_error()
-            except Exception:
-                pass
-            QMessageBox.warning(
-                self,
-                tx("Error", "Hata"),
-                tx("Minecraft Dungeons installation was not found on your system.", "Minecraft Dungeons kurulumu sisteminizde bulunamadı.")
-            )
-            download.cancel()
-            return
-
-        os.makedirs(target_dir, exist_ok=True)
-
-        dest_path = os.path.join(target_dir, filename)
-        download.setDownloadDirectory(target_dir)
-        download.setDownloadFileName(filename)
-
-        try:
-            SoundManager.get_instance().play_click()
-        except Exception:
-            pass
-
-        # Setup sleek progress overlay
-        self.dun_overlay = CustomProgressOverlay(filename, self)
-        self.dun_overlay.show()
-
-        def update_dl(received, total):
-            if total > 0:
-                pct = int((received/total)*100)
-                msg = tx(f"Downloading {filename}... %{pct}", f"{filename} indiriliyor... %{pct}")
-                self.dun_overlay.update_progress(pct, msg)
-
-        download.downloadProgress.connect(update_dl)
-
-        def on_finished():
-            if download.isFinished():
-                self.dun_overlay.title_lbl.setText(tx("Processing...", "İşleniyor..."))
-                self.dun_overlay.update_progress(100, tx("Extracting and installing...", "Ayıklanıyor ve kuruluyor..."))
-                QApplication.processEvents()
-
-                if filename.lower().endswith(".zip"):
-                    try:
-                        extracted_paks = ContentCatalog.extract_zip_safely(
-                            dest_path,
-                            target_dir,
-                            pattern=lambda fn: fn.lower().endswith('.pak'),
-                            flatten=True,
-                        )
-                        os.remove(dest_path)
-
-                        self.dun_overlay.close()
-                        if extracted_paks:
-                            try:
-                                SoundManager.get_instance().play_levelup()
-                            except Exception:
-                                pass
-                            pak_names = "\n".join(extracted_paks)
-                            QMessageBox.information(
-                                self,
-                                tx("Installation Successful!", "Kurulum Başarılı!"),
-                                tx(f"PAK files extracted from ZIP and installed to game!\n\nInstalled Mods:\n{pak_names}", f"ZIP içinden PAK dosyaları başarıyla çıkarıldı ve oyuna kuruldu!\n\nKurulan Modlar:\n{pak_names}")
-                            )
-                        else:
-                            try:
-                                SoundManager.get_instance().play_error()
-                            except Exception:
-                                pass
-                            QMessageBox.warning(
-                                self,
-                                tx("Warning", "Uyarı"),
-                                tx(f"No '.pak' mods found inside downloaded ZIP {filename}!", f"İndirilen {filename} ZIP dosyasının içinden hiçbir '.pak' uzantılı mod çıkmadı! Bu dosya Dungeons modu olmayabilir.")
-                            )
-                    except Exception as e:
-                        self.dun_overlay.close()
-                        try:
-                            SoundManager.get_instance().play_error()
-                        except Exception:
-                            pass
-                        QMessageBox.critical(
-                            self,
-                            tx("Extraction Error", "Çıkarma Hatası"),
-                            tx(f"Error extracting ZIP archive:\n{e}", f"ZIP dosyası çıkartılırken hata oluştu:\n{e}")
-                        )
-                else:
-                    self.dun_overlay.close()
-                    try:
-                        SoundManager.get_instance().play_levelup()
-                    except Exception:
-                        pass
-                    QMessageBox.information(
-                        self,
-                        tx("Installation Successful!", "Kurulum Başarılı!"),
-                        tx(f"Mod successfully installed!\n\nFile: {filename}", f"Mod başarıyla kuruldu ve aktif edildi!\n\nDosya: {filename}")
-                    )
-            else:
-                self.dun_overlay.close()
-
-        def _on_download_state(state):
-            if state == QWebEngineDownloadRequest.DownloadCompleted:
-                on_finished()
-            elif state in (QWebEngineDownloadRequest.DownloadCancelled, QWebEngineDownloadRequest.DownloadInterrupted):
-                if hasattr(self, 'dun_overlay') and self.dun_overlay:
-                    self.dun_overlay.close()
-                if state == QWebEngineDownloadRequest.DownloadInterrupted:
-                    try:
-                        SoundManager.get_instance().play_error()
-                    except Exception:
-                        pass
-                    QMessageBox.warning(
-                        self,
-                        tx("Download Interrupted", "İndirme Kesintiye Uğradı"),
-                        tx(f"Download of {filename} failed or was interrupted.", f"{filename} indirmesi kesintiye uğradı veya başarısız oldu.")
-                    )
-
-        download.stateChanged.connect(_on_download_state)
-        download.accept()
-
     def closeEvent(self, event):
         proc = getattr(getattr(self, 'tracker_thread', None), 'process', None)
         if getattr(self, "_is_game_running", False) and proc and hasattr(proc, 'poll') and proc.poll() is None:
@@ -2425,11 +2222,6 @@ oLink.Save
                     elif hasattr(th, 'stop'):
                         try:
                             th.stop()
-                        except Exception:
-                            pass
-                    elif hasattr(th, 'terminate_process'):
-                        try:
-                            th.terminate_process(timeout=4)
                         except Exception:
                             pass
                     elif hasattr(th, 'stop_server'):
@@ -2583,6 +2375,10 @@ def setup_single_instance(window, server_name="vega_launcher_single_instance_ipc
             return
 
         def on_ready():
+            if getattr(window, "_is_closing", False):  # may take a while: the server's world is being saved
+                conn.disconnectFromServer()
+                conn.deleteLater()
+                return
             try:
                 raw_data = conn.readAll().data()
                 if raw_data:

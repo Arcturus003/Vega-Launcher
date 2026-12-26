@@ -56,6 +56,40 @@ class ShellTests(unittest.TestCase):
         self.assertTrue(th.wait(5000))
 
 
+class UserCardTests(unittest.TestCase):
+    def test_face_is_shown_and_saved(self):
+        with open("assets/check.png", "rb") as f:
+            png = f.read()
+        image = lambda c: c.avatar_lbl.pixmap().toImage()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("ui_components.SkinPreviewThread.start") as start:
+            card = ui_components.UserCard()
+            card.faces_dir = os.path.join(tmp, "faces")
+            unknown = image(card)
+            self.assertFalse(unknown.isNull())  # the black face with the question mark
+            card.update_user("Steve", True, "offline")
+            card._on_face_loaded("Alex", png)  # late answer for another account
+            card._on_face_loaded("Steve", b"not an image")
+            self.assertEqual(image(card), unknown)
+            self.assertFalse(os.path.exists(card.faces_dir))
+            card._on_face_loaded("Steve", png)
+            card.set_language("en")
+            card.update_user("Steve", True, "offline")
+            face = image(card)
+            self.assertNotEqual(face, unknown)
+            self.assertEqual(start.call_count, 1)
+            card.update_user(None, False)
+            self.assertEqual(image(card), unknown)
+
+            again = ui_components.UserCard()  # next start, no internet
+            again.faces_dir = card.faces_dir
+            again.update_user("Steve", True, "offline")
+            self.assertEqual(image(again), face)
+            again.update_user("../Steve", True, "offline")
+            self.assertEqual((image(again), again._face_file()), (unknown, ""))
+            card.deleteLater()
+            again.deleteLater()
+
+
 class WindowTests(unittest.TestCase):
     """The real window on a temp data dir; the user's launcher_config.json is never touched."""
 
@@ -113,6 +147,46 @@ class WindowTests(unittest.TestCase):
         w.switch_tab("home")
         self.assertFalse(w.right_stack.isHidden())
         w.switch_tab("server")
+
+    def test_cancelled_modpack_install_leaves_no_profile_folder(self):
+        w = self.w
+        folder = os.path.join(self.tmp.name, "profiles", "Cancelled")
+        os.makedirs(os.path.join(folder, "mods"))
+        w.pending_modpack = ("Cancelled", folder, None, None, None, 4096)
+        w.on_modpack_finished(False, "Modpack kurulumu iptal edildi.", "")
+        self.assertFalse(os.path.exists(folder))
+
+        kept = os.path.join(self.tmp.name, "profiles", "Existing")
+        os.makedirs(kept)
+        w.pending_modpack = ("Existing", kept, "p", "v", "pid")  # an update never deletes the profile
+        w.on_modpack_finished(False, "iptal", "")
+        self.assertTrue(os.path.exists(kept))
+
+    def test_finished_modpack_install_drops_the_marker(self):
+        w = self.w
+        folder = os.path.join(self.tmp.name, "profiles", "Fresh")
+        w.profile_store.begin_install(folder)
+        w.pending_modpack = ("Fresh", folder, None, None, None, 4096)
+        with mock.patch.object(self.main.QMessageBox, "information"):
+            w.on_modpack_finished(True, "ok", "fabric-loader-0.16.10-1.21.1")
+        self.assertIn("Fresh", [p["name"] for p in self._config()["profiles"].values()])
+        self.assertEqual(os.listdir(folder), [])
+
+    @unittest.skipUnless(os.name == "nt", "Windows file locks")
+    def test_replacing_a_mod_the_game_holds_keeps_one_version_and_says_so(self):
+        w = self.w
+        mods = os.path.join(self.tmp.name, "lockmods")
+        os.makedirs(mods)
+        old, new = os.path.join(mods, "a-1.jar"), os.path.join(mods, "a-2.jar")
+        for path in (old, new):
+            open(path, "wb").close()
+        w._replaced_mod_file = old
+        w.dl_thread = mock.Mock(last_result=mock.Mock(already_exists=False, conflicting_file="", filename="a-2.jar"))
+        self.addCleanup(delattr, w, "dl_thread")
+        with open(old, "rb"), mock.patch.object(self.main.QMessageBox, "critical") as err:
+            w.on_download_finished(True, "ok")
+        self.assertIn("a-1.jar", err.call_args[0][2])
+        self.assertEqual(os.listdir(mods), ["a-1.jar"])
 
     def test_engine_install_dialog_stays_until_install_ends(self):
         shown = []

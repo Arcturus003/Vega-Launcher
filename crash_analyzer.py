@@ -8,7 +8,7 @@ from typing import Optional
 from net import requests
 
 from PySide6.QtCore import Qt, Signal, QThread
-from PySide6.QtGui import QColor, QFont, QTextCharFormat, QTextCursor
+from PySide6.QtGui import QColor, QFont, QTextCharFormat
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -40,6 +40,7 @@ class CrashReport:
     can_auto_fix: bool = False
     raw_log: str = ""
     log_file_path: Optional[str] = None
+    recognized: bool = True  # False: no known crash signature in the text
     mclogs_url: Optional[str] = None
 
 
@@ -62,50 +63,50 @@ class CrashAnalyzer:
     def find_latest_crash_file(
         cls,
         profile_root: str | Path,
-        prefer_crash: bool = False,
+        since: Optional[float] = None,
     ) -> Optional[tuple[str, bool]]:
+        """(path, is_crash_report) of the file that explains the last run. With `since` (that run's start time)
+        older files are ignored: last month's crash report must not blame a mod for today's crash."""
         if not profile_root:
             return None
         root = Path(profile_root)
         if not root.exists():
             return None
 
+        def _fresh(p) -> bool:
+            return since is None or os.path.getmtime(p) >= since
+
         # 1. Check crash-reports/ directory
         crash_dir = root / "crash-reports"
         latest_crash = None
         if crash_dir.is_dir():
-            files = [f for f in crash_dir.iterdir() if f.is_file() and f.suffix in (".txt", ".log")]
+            files = [f for f in crash_dir.iterdir() if f.is_file() and f.suffix in (".txt", ".log") and _fresh(f)]
             if files:
                 files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
                 latest_crash = str(files[0])
 
         # 2. Check logs/latest.log
         latest_log = root / "logs" / "latest.log"
+        has_log = latest_log.is_file() and _fresh(latest_log)
 
         # 3. Check hs_err_pid*.log: only when it is from this run, or an old JVM crash
         #    would hide every later crash report and log
-        hs_errs = list(root.glob("hs_err_pid*.log"))
+        hs_errs = [p for p in root.glob("hs_err_pid*.log") if _fresh(p)]
         if hs_errs:
             newest_hs = max(hs_errs, key=lambda p: p.stat().st_mtime)
-            others = [os.path.getmtime(p) for p in (latest_crash, str(latest_log)) if p and os.path.isfile(p)]
+            others = [os.path.getmtime(p) for p in (latest_crash, latest_log if has_log else None) if p]
             if not others or newest_hs.stat().st_mtime >= max(others) - 10:
                 return str(newest_hs), True
 
         if latest_crash:
             if (
-                prefer_crash
-                or not latest_log.is_file()
+                since is not None
+                or not has_log
                 or os.path.getmtime(latest_crash) >= os.path.getmtime(str(latest_log)) - 10
             ):
                 return latest_crash, True
 
-        if latest_log.is_file():
-            return str(latest_log), False
-
-        if latest_crash:
-            return latest_crash, True
-
-        return None
+        return (str(latest_log), False) if has_log else None
 
     @classmethod
     def analyze_profile(
@@ -113,8 +114,9 @@ class CrashAnalyzer:
         profile_root: str | Path,
         exit_code: int = 1,
         lang: str = "tr",
+        since: Optional[float] = None,
     ) -> CrashReport:
-        found = cls.find_latest_crash_file(profile_root, prefer_crash=(exit_code != 0))
+        found = cls.find_latest_crash_file(profile_root, since=since)
 
         if not found:
             return CrashReport(
@@ -171,9 +173,14 @@ class CrashAnalyzer:
         def _resolve_culprit_jar(hint: str) -> Optional[tuple[str, str]]:
             if not mods_dir or not hint:
                 return None
-            hint_clean = re.sub(r'[\-_.]mixins?.*|\.jar$', '', hint.lower()).strip()
+            from mod_metadata import read_mod_requirements
+            wanted = re.sub(r'[\-_.]mixins?.*|\.jar$', '', hint.lower()).strip().replace("_", "-")
             for jar_name in installed_jars:
-                if hint_clean and hint_clean in jar_name.lower():
+                # exact id, not a substring: "create" must not hit createaddition.jar
+                ids = read_mod_requirements(str(mods_dir / jar_name))[0]
+                if not ids:  # no readable metadata: the file name up to its loader/version part
+                    ids = {re.split(r"[-_ +.](?=v?\d|mc\d|fabric|forge|neoforge|quilt|jar$)", jar_name.lower())[0]}
+                if wanted in {i.lower().replace("_", "-") for i in ids}:
                     return jar_name, str(mods_dir / jar_name)
             return None
 
@@ -243,7 +250,11 @@ class CrashAnalyzer:
             )
 
         # 4. Missing Mandatory Dependencies
-        dep_match = re.search(r"requires\s+([a-zA-Z0-9_\-]+)[^\n]{0,80}", content, re.IGNORECASE)
+        # Only the loaders' own wording: Fabric/Quilt "requires version X of Y", "requires {y @ [*]}",
+        # Forge "Mod x requires y 1.0 or above". Plain "requires" is in many harmless log lines.
+        dep_match = re.search(
+            r"\brequires (?:(?:any |at least |exactly )?version\b|any \S+ version of\b|\{\S+ @)[^\n]{0,120}"
+            r"|\bMod \S+ requires \S+ \S+ or above", content, re.IGNORECASE)
         missing_match = re.search(r"Missing or unsupported mandatory dependencies[^\n]*\n([^\n]+)", content, re.IGNORECASE)
         if dep_match or missing_match or "ModResolutionException" in content:
             detail = (missing_match.group(1) if missing_match else (dep_match.group(0) if dep_match else "")).strip()
@@ -351,6 +362,7 @@ class CrashAnalyzer:
             ),
             raw_log=content,
             log_file_path=log_file_path,
+            recognized=False,
         )
 
     @classmethod
@@ -381,6 +393,8 @@ class CrashAnalyzer:
         # 2. Auth tokens, access tokens, bearer headers
         s = re.sub(r'(?i)(bearer\s+)[a-zA-Z0-9_\-\.]{20,}', r'\g<1><redacted_token>', s)
         s = re.sub(r'(?i)([\?&]?(?:access_token|sessionToken|token|auth)=)[a-zA-Z0-9_\-\.]{16,}', r'\g<1><redacted>', s)
+        # Minecraft up to 1.12 logs "(Session ID is token:<access token>:<uuid>)"
+        s = re.sub(r'(?i)(session id is\s+)[^\s)]+', r'\g<1><redacted>', s)
         # 3. Minecraft launcher argument session IDs
         s = re.sub(r'(?i)(--uuid\s+)[a-f0-9\-]{32,36}', r'\g<1><redacted_uuid>', s)
         s = re.sub(r'(?i)(--accessToken[\s=]+)[^\s]+', r'\g<1><redacted_token>', s)

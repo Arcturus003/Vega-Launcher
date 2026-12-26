@@ -15,9 +15,10 @@ class _LazyModule:
 requests = _LazyModule("requests")
 
 
-def save_response(response, dest_path):
+def save_response(response, dest_path, on_written=None):
     """Stream an HTTP response into dest_path through a .part file. A body shorter than its
-    Content-Length (dropped connection) raises instead of leaving a truncated jar."""
+    Content-Length (dropped connection) raises instead of leaving a truncated jar.
+    `on_written(bytes_so_far)` reports progress and may raise to cancel."""
     part = dest_path + ".part"
     try:
         written = 0
@@ -26,6 +27,8 @@ def save_response(response, dest_path):
                 if chunk:
                     f.write(chunk)
                     written += len(chunk)
+                    if on_written:
+                        on_written(written)
         expected = response.headers.get("Content-Length")
         if expected and not response.headers.get("Content-Encoding") and written != int(expected):
             raise IOError(f"incomplete download: {written} of {expected} bytes")

@@ -42,6 +42,8 @@ class ServerLifecycleMixin:
         return False
 
     def start_server(self):
+        if self._backup_in_progress():
+            return
         self._user_stopped = False
         if not os.path.exists(self.server_dir):
             self.log(tx(f"[ERROR] Server folder not found: {self.server_dir}", f"[HATA] Sunucu klasörü bulunamadı: {self.server_dir}"))
@@ -152,6 +154,8 @@ class ServerLifecycleMixin:
             return
         if hasattr(self, "btn_stop") and self.btn_stop.text() in ("Kapatmaya Zorla", "Force Stop"):
             self._pending_restart = False
+            return
+        if self._backup_in_progress():
             return
         self._pending_restart = True
         self.log(tx("[INFO] Restarting server...", "[BİLGİ] Sunucu yeniden başlatılıyor..."))

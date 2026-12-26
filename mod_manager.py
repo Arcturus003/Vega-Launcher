@@ -5,7 +5,6 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import tempfile
 import threading
 import urllib.parse
@@ -129,46 +128,57 @@ class TransactionalRollback:
         self.subdirs = tuple(subdirs)
         self.rolled_back = False
 
+    def _paths(self, name: str) -> tuple[Path, Path, Path]:
+        # `.done` marks a backup whose update was committed: leftovers of it are deleted, never restored
+        bak = self.profile_dir / f"{name}.old_bak"
+        return self.profile_dir / name, bak, self.profile_dir / f"{name}.old_bak.done"
+
     def __enter__(self) -> "TransactionalRollback":
         if not self.enabled or not self.profile_dir.exists():
             return self
-        for name in self.subdirs:
-            cur = self.profile_dir / name
-            bak = self.profile_dir / f"{name}.old_bak"
-            shutil.rmtree(bak, ignore_errors=True)
-            if cur.exists():
-                try:
+        self.rollback()  # an earlier update died half-way: its backup holds the good mods
+        self.rolled_back = False
+        try:
+            for name in self.subdirs:
+                cur, bak, _done = self._paths(name)
+                if bak.exists():
+                    raise OSError(f"{bak} is in use")
+                if cur.exists():
                     os.replace(cur, bak)
-                except Exception:
-                    try:
-                        shutil.move(str(cur), str(bak))
-                    except Exception as err:
-                        print(f"[TransactionalRollback] Warning: Could not backup {name}: {err}")
+        except OSError:
+            self.rollback()
+            raise
         return self
 
     def rollback(self) -> None:
         if not self.enabled or not self.profile_dir.exists():
             return
         for name in self.subdirs:
-            cur = self.profile_dir / name
-            bak = self.profile_dir / f"{name}.old_bak"
-            if bak.exists():
+            cur, bak, done = self._paths(name)
+            if done.exists():
+                self._discard(bak, done)
+            elif bak.exists():
                 shutil.rmtree(cur, ignore_errors=True)
                 try:
                     os.replace(bak, cur)
-                except Exception:
-                    try:
-                        shutil.move(str(bak), str(cur))
-                    except Exception as err:
-                        print(f"[TransactionalRollback] Warning: Could not restore {name}: {err}")
+                except OSError as err:  # the backup stays and is restored next time
+                    print(f"[TransactionalRollback] Warning: Could not restore {name}: {err}")
         self.rolled_back = True
+
+    @staticmethod
+    def _discard(bak: Path, done: Path) -> None:
+        shutil.rmtree(bak, ignore_errors=True)
+        if not bak.exists():
+            done.unlink(missing_ok=True)
 
     def commit(self) -> None:
         if not self.enabled or not self.profile_dir.exists():
             return
-        for name in self.subdirs:
-            bak = self.profile_dir / f"{name}.old_bak"
-            shutil.rmtree(bak, ignore_errors=True)
+        pending = [(bak, done) for _cur, bak, done in map(self._paths, self.subdirs) if bak.exists()]
+        for _bak, done in pending:
+            done.touch()
+        for bak, done in pending:
+            self._discard(bak, done)
 
     def __exit__(self, exc_type, exc_val, exc_tb) -> bool:
         if exc_type is not None:
@@ -176,6 +186,50 @@ class TransactionalRollback:
         else:
             self.commit()
         return False
+
+
+USER_FILES = ("options.txt", "servers.dat")  # the player's own settings and server list
+
+
+def _copy_overrides(pack_dir: str, base_prof: str, is_update: bool, undo_dir: str, cancelled: Callable[[], bool]) -> bool:
+    """Copy the pack's override folders into the profile. On an error or cancel an update puts back every file it
+    replaced (TransactionalRollback covers only mods/ and config/). Returns False when cancelled."""
+    undo: list[tuple[str, Optional[str]]] = []
+
+    def _undo():
+        for dst, saved in reversed(undo):
+            if saved:
+                shutil.copy2(saved, dst)
+            elif os.path.exists(dst):
+                os.remove(dst)
+
+    try:
+        for folder in ("overrides", "client-overrides"):
+            src_root = os.path.join(pack_dir, folder)
+            for root, _dirs, names in os.walk(src_root):
+                for name in names:
+                    if cancelled():
+                        _undo()
+                        return False
+                    src = os.path.join(root, name)
+                    rel = os.path.relpath(src, src_root)
+                    dst = os.path.realpath(os.path.join(base_prof, rel))
+                    if not dst.startswith(base_prof + os.sep):
+                        continue
+                    exists = os.path.exists(dst)
+                    if is_update:
+                        if exists and rel.lower() in USER_FILES:
+                            continue
+                        saved = os.path.join(undo_dir, str(len(undo))) if exists else None
+                        if saved:
+                            shutil.copy2(dst, saved)
+                        undo.append((dst, saved))
+                    os.makedirs(os.path.dirname(dst), exist_ok=True)
+                    shutil.copy2(src, dst)
+    except Exception:
+        _undo()
+        raise
+    return True
 
 
 class DefaultLoaderInstallerAdapter:
@@ -464,6 +518,28 @@ class ModrinthAPI:
             return False
 
 
+def remove_replaced_mod(old_path: str, new_path: str) -> bool:
+    """Delete the old jar. If it is locked (the game is open) the new one is taken back:
+    two versions of one mod stop the game from starting."""
+    try:
+        os.remove(old_path)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        try:
+            os.remove(new_path)
+        except OSError:
+            pass
+        return False
+    return True
+
+
+def replaced_mod_locked_msg(old_path: str, lang: Optional[str] = None) -> str:
+    name = os.path.basename(old_path)
+    return tx(f"'{name}' is in use, so it was not replaced. Close the game and try again.",
+              f"'{name}' kullanımda olduğu için değiştirilmedi. Oyunu kapatıp tekrar deneyin.", lang)
+
+
 def find_existing_mod_files(dest_dir: str | Path, filename: str) -> list[str]:
     if not os.path.isdir(str(dest_dir)):
         return []
@@ -472,10 +548,11 @@ def find_existing_mod_files(dest_dir: str | Path, filename: str) -> list[str]:
     found = []
     try:
         for f in os.listdir(dest_dir):
-            if f.lower().endswith((".jar", ".zip")):
-                f_match = re.match(r"^([a-zA-Z0-9_\-]+?)(?:[-_]v?\d|\.jar|\.zip)", f, re.IGNORECASE)
-                f_stem = f_match.group(1).lower() if f_match else f.lower().replace(".jar", "")
-                if f_stem == mod_stem or f.lower() == filename.lower():
+            low = f.lower().removesuffix(".disabled")  # a switched-off mod is installed too
+            if low.endswith((".jar", ".zip")):
+                f_match = re.match(r"^([a-z0-9_\-]+?)(?:[-_]v?\d|\.jar|\.zip)", low)
+                f_stem = f_match.group(1) if f_match else low.replace(".jar", "")
+                if f_stem == mod_stem or low == filename.lower():
                     found.append(f)
     except Exception:
         pass
@@ -677,10 +754,10 @@ class ContentCatalog:
             for old_name in existing_files:
                 old_path = os.path.join(dest_dir, old_name)
                 if os.path.normcase(old_path) != os.path.normcase(dest_path) and os.path.exists(old_path):
-                    try:
-                        os.remove(old_path)
-                    except OSError:
-                        pass
+                    if not remove_replaced_mod(old_path, dest_path):
+                        return InstallResult(
+                            ok=False, message=replaced_mod_locked_msg(old_path, lang),
+                            version_id=art.version_id, filename=art.filename, conflicting_file=old_name)
         if ok:
             return InstallResult(
                 ok=True,
@@ -694,6 +771,78 @@ class ContentCatalog:
             version_id=art.version_id,
             filename=art.filename,
         )
+
+    def _installed_project_ids(self, mods_dir: str) -> set:
+        import hashlib
+        hashes = []
+        try:
+            for name in os.listdir(mods_dir):
+                if name.lower().endswith(".jar"):
+                    with open(os.path.join(mods_dir, name), "rb") as f:
+                        hashes.append(hashlib.sha1(f.read()).hexdigest())
+            by_hash = getattr(self.transport, "get_versions_by_hashes", None)
+            found = by_hash(hashes, algorithm="sha1") if (hashes and by_hash) else {}
+            return {v.get("project_id") for v in (found or {}).values() if v.get("project_id")}
+        except Exception:
+            return set()
+
+    def install_required_dependencies(self, target_root: str | Path, policy: CompatibilityPolicy, project_id: str,
+                                      lang: str = "tr") -> str:
+        """Install what the mod needs (Fabric API, Architectury...), and what those need in turn.
+        Returns a sentence for the user, empty when nothing was needed."""
+        from mod_metadata import read_mod_requirements
+        mods_dir = os.path.join(str(target_root), policy.target_subdir)
+        loaders = list(policy.effective_loaders) or None
+        get_latest = getattr(self.transport, "get_latest_version_file", None)
+        added, missing, disabled, queue = [], [], [], [project_id]
+        seen = {project_id} | self._installed_project_ids(mods_dir)  # present under another file name: not added twice
+
+        def _title(pid):
+            details = getattr(self.transport, "get_project_details", lambda _p: None)(pid)
+            return (details or {}).get("title") or pid
+
+        budget = 25  # dependency installs per request, guards against a cyclic or runaway tree
+        while queue and get_latest and budget > 0:
+            info = get_latest(queue.pop(0), game_version=policy.game_version, loader=loaders) or {}
+            for dep in info.get("dependencies") or []:
+                if dep.get("dependency_type") != "required":
+                    continue
+                dep_id = dep.get("project_id")
+                if not dep_id:
+                    missing.append(dep.get("version_id") or "?")  # pinned to a version only; tell the user
+                    continue
+                if dep_id in seen:
+                    continue
+                seen.add(dep_id)
+                budget -= 1
+                r = self.install_artifact(target_root, policy, project_id=dep_id, overwrite=False, lang=lang)
+                if r.already_exists:
+                    if (r.conflicting_file or "").lower().endswith(".disabled"):
+                        disabled.append(r.conflicting_file[:-len(".disabled")])
+                elif not r.ok:
+                    missing.append(_title(dep_id))
+                    continue
+                else:
+                    # the same mod from another site has another file name; two copies stop the game from starting
+                    new_jar = os.path.join(mods_dir, r.filename)
+                    new_ids = read_mod_requirements(new_jar)[0]
+                    if new_ids and any(new_ids & read_mod_requirements(os.path.join(mods_dir, n))[0]
+                                       for n in os.listdir(mods_dir) if n.lower().endswith(".jar") and n != r.filename):
+                        os.remove(new_jar)
+                    else:
+                        added.append(r.filename)
+                queue.append(dep_id)
+        parts = []
+        if added:
+            parts.append(tx(f"Also installed required: {', '.join(added)}.",
+                            f"Gerekli modlar da kuruldu: {', '.join(added)}.", lang))
+        if disabled:
+            parts.append(tx(f"Required but switched off: {', '.join(disabled)}. Switch it on in Installed Mods.",
+                            f"Gerekli ama kapalı: {', '.join(disabled)}. Yüklü Modlar'dan açın.", lang))
+        if missing:
+            parts.append(tx(f"Could not install required: {', '.join(missing)}. The mod may not work without it.",
+                            f"Gerekli mod kurulamadı: {', '.join(missing)}. Mod onsuz çalışmayabilir.", lang))
+        return "\n".join(parts)
 
     @staticmethod
     def _download_archive_entries(
@@ -848,9 +997,9 @@ class ContentCatalog:
             return bool(is_cancelled and is_cancelled())
 
         rollback_mgr = TransactionalRollback(profile_dir, enabled=is_update)
-        rollback_mgr.__enter__()
         try:
-            with tempfile.TemporaryDirectory() as tmpdirname:
+            rollback_mgr.__enter__()
+            with tempfile.TemporaryDirectory() as tmpdirname, tempfile.TemporaryDirectory() as undo_dir:
                 if is_local:
                     mrpack_path = pack_source
                 else:
@@ -1021,31 +1170,28 @@ class ContentCatalog:
                                    "Hiçbir mod indirilemedi; profil olduğu gibi bırakıldı.", lang),
                         rolled_back=rollback_mgr.rolled_back,
                     )
+                if is_update and failed_mods:
+                    # a world opened without some of its mods loses their blocks: keep the working old pack
+                    rollback_mgr.rollback()
+                    names = ", ".join(failed_mods[:5]) + (" ..." if len(failed_mods) > 5 else "")
+                    return InstallResult(
+                        ok=False,
+                        message=tx(f"{len(failed_mods)} mod(s) could not be downloaded, so the update was undone and the old version kept:\n{names}",
+                                   f"{len(failed_mods)} mod indirilemedi; güncelleme geri alındı, eski sürüm duruyor:\n{names}", lang),
+                        rolled_back=rollback_mgr.rolled_back,
+                    )
 
                 _emit_status(
                     tx("Copying settings, worlds, and config files...", "Ayarlar, Haritalar ve Config dosyaları kopyalanıyor...", lang)
                 )
                 _emit_val(0, 0)
-                for override_folder in ["overrides", "client-overrides"]:
-                    overrides_dir = os.path.join(tmpdirname, override_folder)
-                    if not os.path.exists(overrides_dir):
-                        continue
-                    for root, _dirs, files_in_dir in os.walk(overrides_dir):
-                        for file in files_in_dir:
-                            src_file = os.path.join(root, file)
-                            rel_path = os.path.relpath(src_file, overrides_dir)
-                            dst_file = os.path.realpath(os.path.join(base_prof, rel_path))
-                            if dst_file.startswith(base_prof + os.sep):
-                                os.makedirs(os.path.dirname(dst_file), exist_ok=True)
-                                shutil.copy2(src_file, dst_file)
-
-            if _cancelled():
-                rollback_mgr.rollback()
-                return InstallResult(
-                    ok=False,
-                    message=cancel_res_msg,
-                    rolled_back=rollback_mgr.rolled_back,
-                )
+                if not _copy_overrides(tmpdirname, base_prof, is_update, undo_dir, _cancelled):
+                    rollback_mgr.rollback()
+                    return InstallResult(
+                        ok=False,
+                        message=cancel_res_msg,
+                        rolled_back=rollback_mgr.rolled_back,
+                    )
 
             rollback_mgr.commit()
             if failed_mods:
@@ -1264,7 +1410,14 @@ class DownloadModThread(QThread):
                 lang=self.lang,
             )
             self.last_result = res
-            self.task_finished.emit(res.ok, res.message)
+            message = res.message
+            if res.ok and self.policy.content_type == "mod":
+                try:
+                    extra = self.catalog.install_required_dependencies(self.target_root, self.policy, self.project_id, self.lang)
+                except Exception as e:  # the mod itself is in place; say what is not
+                    extra = tx(f"Required mods could not be checked: {e}", f"Gerekli modlar denetlenemedi: {e}", self.lang)
+                message = f"{message}\n{extra}".strip()
+            self.task_finished.emit(res.ok, message)
             return
 
         success = self.catalog.transport.download_file(self.url, self.path)
@@ -1312,16 +1465,8 @@ class ModrinthDownloadThread(QThread):
                     overwrite=True,
                     lang=self.lang,
                 )
-                message = res.message
-                if res.ok:
-                    added, missing = self._install_required_dependencies(policy)
-                    if added:
-                        message += tx(f" Also installed required: {', '.join(added)}.",
-                                      f" Gerekli bağımlılıklar da kuruldu: {', '.join(added)}.", self.lang)
-                    if missing:
-                        message += tx(f" Could not install required: {', '.join(missing)} — the server may not start.",
-                                      f" Gerekli bağımlılık kurulamadı: {', '.join(missing)} — sunucu açılmayabilir.", self.lang)
-                self.download_finished.emit(res.ok, message)
+                extra = self.catalog.install_required_dependencies(self.server_dir, policy, self.project_id, self.lang) if res.ok else ""
+                self.download_finished.emit(res.ok, f"{res.message}\n{extra}".strip())
             else:
                 # Plugin download for Paper/Purpur/Spigot servers
                 # Without a loader filter Modrinth returns proxy builds (e.g. LuckPerms-Velocity) that Paper/Purpur can't load.
@@ -1351,51 +1496,6 @@ class ModrinthDownloadThread(QThread):
                 self.download_finished.emit(res.ok, res.message)
         except Exception as e:
             self.download_finished.emit(False, tx(f"Error: {str(e)}", f"Hata: {str(e)}", self.lang))
-
-    def _installed_project_ids(self):
-        import hashlib
-        mods = os.path.join(self.server_dir, "mods")
-        hashes = []
-        try:
-            for name in os.listdir(mods):
-                if name.lower().endswith(".jar"):
-                    with open(os.path.join(mods, name), "rb") as f:
-                        hashes.append(hashlib.sha1(f.read()).hexdigest())
-            by_hash = getattr(self.catalog.transport, "get_versions_by_hashes", None)
-            found = by_hash(hashes, algorithm="sha1") if (hashes and by_hash) else {}
-            return {v.get("project_id") for v in (found or {}).values() if v.get("project_id")}
-        except Exception:
-            return set()
-
-    def _install_required_dependencies(self, policy):
-        """A server mod without its required dependencies (Fabric API, Architectury...) crashes the server on start."""
-        get_latest = getattr(self.catalog.transport, "get_latest_version_file", None)
-        added, missing, seen, queue = [], [], {self.project_id}, [self.project_id]
-        seen |= self._installed_project_ids()  # a dependency already present under another file name is not added twice
-        budget = 25  # dependency installs per request, guards against a cyclic or runaway tree
-        while queue and get_latest and budget > 0:
-            pid = queue.pop(0)
-            info = get_latest(pid, game_version=self.game_version, loader=self.loader) or {}
-            for dep in info.get("dependencies") or []:
-                dep_id = dep.get("project_id")
-                if dep.get("dependency_type") != "required":
-                    continue
-                if not dep_id:
-                    missing.append(dep.get("version_id") or "?")  # pinned to a version only; tell the user
-                    continue
-                if dep_id in seen:
-                    continue
-                seen.add(dep_id)
-                budget -= 1
-                r = self.catalog.install_artifact(self.server_dir, policy, project_id=dep_id, overwrite=False, lang=self.lang)
-                if r.ok or r.already_exists:
-                    if r.ok and not r.already_exists:
-                        added.append(r.filename or dep_id)
-                    queue.append(dep_id)
-                else:
-                    missing.append(dep_id)
-        return added, missing
-
 
 class DownloadModpackThread(QThread):
     progress_update = Signal(str)
@@ -1585,8 +1685,8 @@ def apply_mod_updates(mods_dir: str, updates: dict[str, dict[str, str]], downloa
                 raise ValueError("download or hash mismatch")
             os.replace(tmp, dest)
             tmp = None
-            if os.path.normcase(old) != os.path.normcase(dest):
-                os.remove(old)
+            if os.path.normcase(old) != os.path.normcase(dest) and not remove_replaced_mod(old, dest):
+                raise OSError(f"{old} is in use")
             done.append(real)
         except Exception:
             failed.append(real)

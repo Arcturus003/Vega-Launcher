@@ -19,6 +19,7 @@ class MinecraftServerThread(QThread):
         self.sync_client_path = sync_client_path
         self.process = None
         self.is_running = False
+        self._stop_requested = False
         self.opened_claim_links = set()
         self.playit_ip = None
         from server_process_coordinator import ServerProcessCoordinator
@@ -125,6 +126,8 @@ class MinecraftServerThread(QThread):
 
         exit_code = 0
         try:
+            if self._stop_requested:  # Stop was pressed while mods were being copied
+                return
             self.process = subprocess.Popen(
                 cmd,
                 cwd=self.server_dir,
@@ -138,7 +141,9 @@ class MinecraftServerThread(QThread):
                 env=self._launch_env(cmd, java_exe),
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
             )
-            
+            if self._stop_requested:
+                self.stop_server()  # pressed while the process was being created
+
             import webbrowser
             
             for line in iter(self.process.stdout.readline, ''):
@@ -215,13 +220,8 @@ class MinecraftServerThread(QThread):
             except Exception as e:
                 self.log_ready.emit(tx(f"[ERROR] Could not send command: {e}", f"[HATA] Komut gönderilemedi: {e}", self.lang))
 
-    def get_pid(self):
-        """Return the PID of the server process, or None if not running."""
-        if self.process and self.is_running:
-            return self.process.pid
-        return None
-
     def stop_server(self):
+        self._stop_requested = True
         if self.process and self.is_running:
             self.send_command("stop")
             try:
@@ -232,6 +232,7 @@ class MinecraftServerThread(QThread):
 
     def kill_process_tree(self):
         """Forcefully and cleanly kill the process tree on Windows/POSIX."""
+        self._stop_requested = True
         if self.process:
             try:
                 import os
@@ -246,16 +247,3 @@ class MinecraftServerThread(QThread):
                 self.process.wait(timeout=2)
             except Exception:
                 pass
-
-    def terminate_process(self, timeout=7):
-        """Gracefully request server stop and ensure process exits, killing if hung."""
-        if self.process and self.is_running:
-            try:
-                self.stop_server()
-                self.process.wait(timeout=timeout)
-            except Exception:
-                try:
-                    self.kill_process_tree()
-                except Exception:
-                    pass
-            self.is_running = False

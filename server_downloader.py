@@ -2,7 +2,6 @@ import os
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QLabel, QComboBox, 
                                QPushButton, QProgressBar, QMessageBox)
-from mod_manager import ModrinthAPI
 from sound_manager import SoundManager
 from runtime_provisioner import RuntimeProvisioner, DEFAULT_PROVISIONER
 from i18n import tx, is_en
