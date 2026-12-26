@@ -308,7 +308,7 @@ class BackupManager:
         os.makedirs(os.path.dirname(os.path.abspath(zip_path)), exist_ok=True)
         part = zip_path + ".part"
         try:
-            with zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED) as zipf:
+            with zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED, strict_timestamps=False) as zipf:
                 for i, (file_path, arcname) in enumerate(files):
                     zipf.write(file_path, arcname)
                     if on_file:
@@ -327,13 +327,14 @@ class BackupManager:
         files_to_zip: List[Tuple[str, str]] = []
         if not server_dir or not os.path.exists(server_dir):
             return files_to_zip
-        from server_instance import ServerInstance
+        from server_instance import PACK_DIRS, ServerInstance
         level = ServerInstance(server_dir).read_properties().level_name or "world"
         for item in os.listdir(server_dir):
             item_path = os.path.join(server_dir, item)
             if os.path.isdir(item_path):
-                is_world = item.startswith("world") or item == level or item.startswith(level + "_")
-                if is_world or item in ("plugins", "mods", "config"):
+                is_world = item.startswith("world") or item == level or item.startswith(level + "_") \
+                    or os.path.isfile(os.path.join(item_path, "level.dat"))  # worlds a plugin made have any name
+                if is_world or item in ("plugins", "mods", *PACK_DIRS):
                     for root, _, files in os.walk(item_path):
                         for file in files:
                             if file == SESSION_LOCK:
@@ -342,7 +343,7 @@ class BackupManager:
                             arcname = os.path.relpath(file_path, server_dir)
                             files_to_zip.append((file_path, arcname))
             else:
-                if item.lower().endswith((".json", ".properties")):
+                if item.lower().endswith((".json", ".properties", ".yml")) or item == "server-icon.png":
                     files_to_zip.append((item_path, item))
         return files_to_zip
 

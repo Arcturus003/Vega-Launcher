@@ -275,6 +275,14 @@ class InstalledModsPanelTests(unittest.TestCase):
         self.assertEqual(sodium.toggle_btn.property("state"), "off")
         self.assertEqual(self.panel.filter_chips["disabled"].text(), "Kapalı 2")
 
+    def test_update_result_names_the_mods_kept_back(self):
+        self.panel._names = {"create-1.jar": ("Create", "v1", False)}
+        with mock.patch.object(im.QMessageBox, "information") as info:
+            self.panel._on_updates_applied(self.mods_dir, ["a.jar"], [], {})
+            info.assert_not_called()
+            self.panel._on_updates_applied(self.mods_dir, ["a.jar"], [], {"create-1.jar": "addon-1.jar"})
+        self.assertIn("• Create ↔ addon-1.jar", info.call_args.args[2])
+
     def test_conflict_badge_priority_and_toggle_clearance(self):
         self._touch("sodium-fabric-0.6.5.jar")
         self._touch("embeddium-0.3.31.jar")

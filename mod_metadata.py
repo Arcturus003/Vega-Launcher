@@ -84,6 +84,25 @@ def read_mod_requirements(path: str) -> tuple[set, set, int]:
     return set(), set(), 0
 
 
+def read_mod_id(path: str) -> str:
+    """The jar's own mod id, without the aliases it "provides"; empty for anything unreadable."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            names = set(z.namelist())
+            for toml_name in ("META-INF/neoforge.mods.toml", "META-INF/mods.toml"):
+                if toml_name in names:
+                    data = tomllib.loads(z.read(toml_name).decode("utf-8", "replace"))
+                    return str((data.get("mods") or [{}])[0].get("modId") or "")
+            if "fabric.mod.json" in names:
+                return str(json.loads(z.read("fabric.mod.json").decode("utf-8", "replace"), strict=False).get("id") or "")
+            if "quilt.mod.json" in names:
+                data = json.loads(z.read("quilt.mod.json").decode("utf-8", "replace"), strict=False)
+                return str((data.get("quilt_loader") or {}).get("id") or "")
+    except _ERRORS:
+        pass
+    return ""
+
+
 def mods_min_java(mods_dir: str) -> int:
     """Highest Java major any mod in mods_dir asks for (Fabric "depends": {"java": ">=21"}); 0 if none."""
     try:

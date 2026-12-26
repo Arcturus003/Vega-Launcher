@@ -176,6 +176,20 @@ class RuntimeProvisionerTests(unittest.TestCase):
         self.assertEqual(resolve_forge_version_id(self.mc, "1.12.2", "14.23.5.2860"), "1.12.2-forge1.12.2-14.23.5.2860")
         self.assertEqual(resolve_forge_version_id(self.mc, "1.19.2", "43.0.0"), "1.19.2-forge-43.0.0")
 
+    def test_neoforge_versions_for_year_based_minecraft(self):
+        import minecraft_launcher_lib.mod_loader as ml
+        from minecraft_launcher_lib.mod_loader import _neoforge
+        listed = ["0.25w14craftmine.3-beta", "21.1.1", "21.1.2-beta", "26.1.0.5", "26.1.2.7", "26.4.1.0-beta", "26.4.1.1-beta"]
+        saved = {n: getattr(_neoforge.Neoforge, n) for n in ("get_minecraft_versions", "get_loader_versions")}
+        self.addCleanup(lambda: [setattr(_neoforge.Neoforge, n, f) for n, f in saved.items()])
+        runtime_provisioner._patch_neoforge_versions()
+        with mock.patch.object(_neoforge, "get_requests_response_cache") as get:
+            get.return_value.json.return_value = {"versions": listed}
+            neo = ml.get_mod_loader("neoforge")
+            for mc, want in {"1.21.1": "21.1.1", "26.1": "26.1.0.5", "26.1.2": "26.1.2.7", "26.4.1": "26.4.1.1-beta"}.items():
+                self.assertTrue(neo.is_minecraft_version_supported(mc))
+                self.assertEqual(neo.get_latest_loader_version(mc), want)
+
     def test_install_dispatch_passes_java_and_loader_version(self):
         with mock.patch.object(RuntimeProvisioner, "ensure_java_runtime", return_value="C:/java.exe"):
             for loader in ("fabric", "quilt", "forge", "neoforge"):
@@ -244,6 +258,18 @@ class RuntimeProvisionerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NeoForgeServerVersionTests(unittest.TestCase):
+    def test_installer_matches_the_minecraft_version(self):
+        listing = b'{"versions": ["21.1.9", "21.1.200", "21.10.1", "26.1.2.7", "26.4.0.33-beta", "26.4.0.34-beta", "26.4.1.5-beta"]}'
+        for mc, neo in (("1.21.1", "21.1.200"), ("26.1.2", "26.1.2.7"), ("26.4", "26.4.0.34-beta"), ("26.4.1", "26.4.1.5-beta")):
+            with tempfile.TemporaryDirectory() as d, \
+                    mock.patch("urllib.request.urlopen", side_effect=lambda *a, **k: io.BytesIO(listing)), \
+                    mock.patch.object(runtime_provisioner.requests, "get", side_effect=OSError("stop"), create=True) as get:
+                with self.assertRaises(OSError):
+                    RuntimeProvisioner().provision_server_runtime("NeoForge (Mod)", mc, os.path.join(d, "server.jar"))
+                self.assertIn(f"/neoforge-{neo}-installer.jar", get.call_args[0][0])
 
 
 class ServerRuntimeDetectionTests(unittest.TestCase):

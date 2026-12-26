@@ -903,7 +903,10 @@ class AddProfileDialog(QDialog):
         self._meta_worker.start()
 
     def _on_meta_versions_ready(self, _versions):
+        on_newest = self.version_input.currentIndex() == 0
         self.load_versions()
+        if on_newest:  # the fresh list may start with a newer version than the cached one did
+            self.version_input.setCurrentIndex(0)
 
     def _cleanup_workers(self):
         """Detach both workers from this dialog. Neither runs an event loop, so quit() did nothing and
@@ -967,15 +970,10 @@ class AddProfileDialog(QDialog):
 
         self.version_input.addItems(versions)
 
-        # Restore previous selection or default to 1.20.1
+        # Restore the previous selection; otherwise the newest version at the top stays selected
         if curr and self.version_input.findText(curr) >= 0:
             self.version_input.setCurrentIndex(self.version_input.findText(curr))
-        else:
-            idx = self.version_input.findText("1.20.1")
-            if idx >= 0:
-                self.version_input.setCurrentIndex(idx)
 
-        self.version_input.setEditable(True)
         self.version_input.blockSignals(False)
         self._update_compatible_loaders()
 
@@ -1305,6 +1303,13 @@ class VegaInstallModal(QDialog):
             self.on_cancel()  # Esc closed the modal and left the download running
             return
         super().keyPressEvent(event)
+
+    def closeEvent(self, event):
+        if event.spontaneous():  # Alt+F4: a hidden install would mix with the next one; close() from code still closes
+            self.on_cancel()
+            event.ignore()
+            return
+        super().closeEvent(event)
 
     def on_cancel(self):
         if not self._is_cancelled:

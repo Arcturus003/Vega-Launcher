@@ -44,6 +44,25 @@ class BackupTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_world_name_as_java_rewrites_it_is_backed_up(self):
+        for raw, name in ((r"D\u00FCnya", "Dünya"), (r"Benim\!", "Benim!")):
+            _write(os.path.join(self.srv, name, "level.dat"))
+            _write(os.path.join(self.srv, "server.properties"), f"level-name={raw}\n".encode())
+            self.assertIn(os.path.join(name, "level.dat"),
+                          [a for _, a in BackupManager.collect_server_backup_files(self.srv)])
+            inst = ServerInstance(self.srv)
+            inst.write_properties(inst.read_properties())
+            self.assertEqual(inst.read_properties().level_name, name)
+
+    def test_kubejs_and_files_older_than_1980_are_backed_up(self):
+        script = os.path.join(self.srv, "kubejs", "server_scripts", "a.js")
+        _write(script)
+        os.utime(script, (0, 0))
+        out = os.path.join(self.tmp.name, "b.zip")
+        BackupManager.write_zip(BackupManager.collect_server_backup_files(self.srv), out)
+        with zipfile.ZipFile(out) as z:
+            self.assertIn("kubejs/server_scripts/a.js", z.namelist())
+
     def test_collect_includes_worlds_content_and_settings_only(self):
         arcnames = sorted(a.replace("\\", "/") for _, a in BackupManager.collect_server_backup_files(self.srv))
         self.assertEqual(arcnames, [
@@ -97,6 +116,13 @@ class BackupTests(unittest.TestCase):
             after_archive=lambda: calls.append("after"))
         self.assertFalse(ok)
         self.assertEqual(calls, ["after"])
+
+    def test_backup_takes_plugin_worlds_and_yml_settings(self):
+        for rel in ("lobi/level.dat", "lobi/region/r.mca", "logs/latest.log", "bukkit.yml", "purpur.yml"):
+            _write(os.path.join(self.srv, *rel.split("/")))
+        names = {arc.replace(os.sep, "/") for _, arc in BackupManager.collect_server_backup_files(self.srv)}
+        self.assertLessEqual({"lobi/level.dat", "lobi/region/r.mca", "bukkit.yml", "purpur.yml"}, names)
+        self.assertNotIn("logs/latest.log", names)
 
     def test_backup_fails_when_the_server_stops_while_zipping(self):
         from server_content import BackupThread
@@ -222,6 +248,17 @@ class JoinPackTests(unittest.TestCase):
         self._forge_server()
         self.assertEqual(detect_pack_runtime(self.srv), ("1.20.1", "forge", "47.4.28"))
 
+    def test_detect_runtime_follows_the_engine_that_starts(self):
+        self._forge_server()
+        with zipfile.ZipFile(os.path.join(self.srv, "server.jar"), "w") as z:
+            z.writestr("install.properties", "fabric-loader-version=0.16.10\ngame-version=1.21.1\n")
+        self.assertEqual(detect_pack_runtime(self.srv), ("1.21.1", "fabric-loader", "0.16.10"))
+        os.makedirs(os.path.join(self.srv, "libraries", "net", "neoforged", "neoforge", "21.1.9"))
+        for folder, want in (("minecraftforge/forge/1.20.1-47.2.0", ("1.20.1", "forge", "47.2.0")),
+                             ("neoforged/neoforge/21.1.9", ("1.21.1", "neoforge", "21.1.9"))):
+            _write(os.path.join(self.srv, "run.bat"), f"java @user_jvm_args.txt @libraries/net/{folder}/win_args.txt %*".encode())
+            self.assertEqual(detect_pack_runtime(self.srv), want)
+
     def test_detect_runtime_mixed_version_names_do_not_crash(self):
         base = os.path.join(self.srv, "libraries", "net", "fabricmc", "fabric-loader")
         for v in ("0.16.10", "0.16.beta", "0.15.11"):
@@ -243,6 +280,16 @@ class JoinPackTests(unittest.TestCase):
         self.assertIn(b"\x09\x00\x07servers\x0a" + struct.pack(">i", 1), data)
         self.assertIn(b"\x00\x02ip\x00\x0aa.ply.gg:1", data)
         self.assertTrue(data.endswith(b"\x00\x00"))
+
+    def test_join_pack_takes_only_the_client_side_of_kubejs(self):
+        self._forge_server()
+        for rel in ("startup_scripts/a.js", "server_scripts/b.js", "config/web_server.json"):
+            _write(os.path.join(self.srv, "kubejs", *rel.split("/")))
+        out = os.path.join(self.tmp.name, "p.mrpack")
+        build_join_pack(self.srv, "S", "1.2.3.4", out, transport=mock.Mock(
+            get_versions_by_hashes=lambda *a, **k: {}, get_projects=lambda *a: []))
+        with zipfile.ZipFile(out) as z:
+            self.assertEqual([n for n in z.namelist() if "kubejs" in n], ["overrides/kubejs/startup_scripts/a.js"])
 
     def test_build_join_pack_links_known_and_bundles_unknown(self):
         import hashlib

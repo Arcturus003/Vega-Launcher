@@ -1,0 +1,184 @@
+"""Which mod updates can be installed together, judged by the requirements the jars themselves declare (no Qt, no network)."""
+from __future__ import annotations
+
+import io
+import json
+import re
+import tomllib
+import zipfile
+from dataclasses import dataclass, field
+from functools import lru_cache
+from itertools import zip_longest
+
+from mod_metadata import _manifest_version
+
+_PRERELEASE = {"alpha": 0, "a": 0, "beta": 1, "b": 1, "milestone": 2, "m": 2, "rc": 3, "cr": 3, "pre": 3, "snapshot": 4}
+_END = (1,)
+
+
+@dataclass
+class ModInfo:
+    provides: dict = field(default_factory=dict)  # mod id -> [versions], jars bundled inside included
+    deps: list = field(default_factory=list)  # (mod id, "required" | "optional" | "incompatible", version spec)
+
+
+@lru_cache(maxsize=None)
+def _tokens(version: str) -> tuple:
+    # shortcut: one ordering for Maven and SemVer; they differ only on odd suffixes like "1.0-mc1.21"
+    out = []
+    for sep, tok in re.findall(r"([.\-_]?)(\d+|[a-z]+)", version.lower().split("+")[0]):
+        if tok.isdigit():
+            out.append((3 if sep == "-" else 4, int(tok)) if int(tok) else _END)
+        elif tok in _PRERELEASE:
+            out.append((0, _PRERELEASE[tok]))
+        else:
+            out.append(_END if tok in ("final", "ga", "release") else (2, tok))
+    if version.endswith("-"):  # Fabric's "<0.6.10-": before every pre-release of 0.6.10
+        out.append((-1,))
+    return tuple(out)
+
+
+def compare_versions(a: str, b: str) -> int:
+    for x, y in zip_longest(_tokens(a), _tokens(b), fillvalue=_END):
+        if x != y:
+            return -1 if x < y else 1
+    return 0
+
+
+def _in_maven_range(version: str, spec: str) -> bool:
+    ranges = re.findall(r"([\[(])([^\[\]()]*)([\])])", spec)
+    for opening, body, closing in ranges:
+        low, comma, high = (p.strip() for p in body.partition(","))
+        if not comma:
+            high = low
+        above = not low or compare_versions(version, low) >= (0 if opening == "[" else 1)
+        below = not high or compare_versions(version, high) <= (0 if closing == "]" else -1)
+        if above and below:
+            return True
+    return not ranges  # "*" or a bare version only recommends
+
+
+def _matches_fabric_term(version: str, term: str) -> bool:
+    op, wanted = re.match(r"(>=|<=|>|<|=|\^|~)?(.*)", term).groups()
+    nums = re.match(r"\d+(?:\.\d+)*", wanted)
+    if not nums:
+        return True  # "*"
+    wildcard = re.search(r"\.[xX*]", wanted)
+    if op in ("^", "~") or wildcard:
+        parts = [int(n) for n in nums.group().split(".")]
+        keep = len(parts) if wildcard else 1 if op == "^" else min(2, len(parts))
+        upper = ".".join(map(str, parts[:keep - 1] + [parts[keep - 1] + 1])) + "-"
+        return compare_versions(version, nums.group() if wildcard else wanted) >= 0 > compare_versions(version, upper)
+    c = compare_versions(version, wanted)
+    return {">=": c >= 0, "<=": c <= 0, ">": c > 0, "<": c < 0}.get(op, c == 0)
+
+
+def version_matches(version: str, spec) -> bool:
+    """spec: a Maven range (Forge/NeoForge) or a list of Fabric predicates, any of which may match."""
+    version = version.strip().removeprefix("v")
+    if not version[:1].isdigit():
+        return True  # unknown version: nothing to compare
+    if isinstance(spec, str):
+        return _in_maven_range(version, spec)
+    return any(all(_matches_fabric_term(version, t) for t in str(s).split()) for s in spec)
+
+
+def _read_toml(z: zipfile.ZipFile, name: str, info: ModInfo) -> None:
+    data = tomllib.loads(z.read(name).decode("utf-8-sig", "replace"))
+    for mod in data.get("mods") or []:
+        version = str(mod.get("version") or "")
+        if "${" in version:
+            version = _manifest_version(z)
+        info.provides.setdefault(str(mod.get("modId") or ""), []).append(version)
+    deps = data.get("dependencies")
+    for dep_list in deps.values() if isinstance(deps, dict) else []:
+        for d in dep_list if isinstance(dep_list, list) else []:
+            kind = str(d.get("type") or ("required" if d.get("mandatory", True) else "optional")).lower()
+            if kind in ("required", "optional", "incompatible") and str(d.get("side", "BOTH")).upper() != "SERVER":
+                info.deps.append((str(d.get("modId") or ""), kind, str(d.get("versionRange") or "")))
+
+
+def _read_fabric(z: zipfile.ZipFile, name: str, info: ModInfo) -> None:
+    data = json.loads(z.read(name).decode("utf-8-sig", "replace"), strict=False)
+    for mod_id in [data.get("id"), *(data.get("provides") or [])]:
+        info.provides.setdefault(str(mod_id), []).append(str(data.get("version") or ""))
+    for key, kind in (("depends", "required"), ("breaks", "incompatible")):
+        for mod_id, spec in (data.get(key) or {}).items():
+            if mod_id != "java":
+                info.deps.append((mod_id, kind, spec if isinstance(spec, list) else [spec]))
+
+
+def read_mod_info(jar, loader: str) -> ModInfo | None:
+    """What the jar (path or file object) provides and needs under this loader; None if it cannot be read."""
+    info = ModInfo()
+    try:
+        with zipfile.ZipFile(jar) as z:
+            names = z.namelist()
+            order = ["fabric.mod.json"] if loader in ("fabric", "quilt") else ["META-INF/mods.toml", "fabric.mod.json"]
+            if loader == "neoforge":
+                order.insert(0, "META-INF/neoforge.mods.toml")
+            found = next((n for n in order if n in names), None)
+            if found:
+                (_read_fabric if found.endswith(".json") else _read_toml)(z, found, info)
+            for name in names:
+                if name.startswith("META-INF/") and name.endswith(".jar"):
+                    inner = read_mod_info(io.BytesIO(z.read(name)), loader)
+                    for mod_id, versions in (inner.provides if inner else {}).items():
+                        info.provides.setdefault(mod_id, []).extend(versions)
+    except Exception:  # third-party files: bad zip, bad toml, encrypted entry, wrong types…
+        return None
+    return info
+
+
+def platform_versions(loader: str, engine_id: str | None) -> dict:
+    """The loader as a pseudo mod; engine_id is the installed one ("neoforge-21.1.228"), empty if unknown."""
+    m = re.search(re.escape(loader) + r"(?:-loader)?-(\d[\w.]*)", engine_id or "")
+    version = m.group(1) if m else ""
+    if loader == "quilt":
+        return {"quilt_loader": version, "fabricloader": ""}
+    return {"fabricloader" if loader == "fabric" else loader: version}
+
+
+def _violations(mods: dict, platform: dict) -> dict:
+    """{(file, needed mod id, kind)} that the loader would refuse to start with, in a stable order."""
+    present = {mod_id: [(version, None)] for mod_id, version in platform.items()}
+    for name, info in mods.items():
+        for mod_id, versions in info.provides.items():
+            present.setdefault(mod_id, []).extend((v, name) for v in versions)
+    bad = {}
+    for name, info in mods.items():
+        for mod_id, kind, spec in info.deps:
+            if mod_id == "minecraft":
+                continue  # Modrinth's version tag decides; JEI, Iris and others declare "[1.21,1.21.1)" yet run on 1.21.1
+            found = present.get(mod_id, [])
+            if kind == "incompatible":
+                broken = any(owner != name and version_matches(v, spec) for v, owner in found)
+            else:
+                broken = not any(version_matches(v, spec) for v, _ in found) and (kind == "required" or bool(found))
+            if broken:
+                bad[(name, mod_id, kind)] = None
+    return bad
+
+
+def find_held_updates(installed: dict, updated: dict, platform: dict) -> dict:
+    """{file: what it clashes with} of the updates to leave out so that the rest adds no new conflict.
+
+    installed / updated: {file name: ModInfo}. Problems the folder already has are not blamed on the updates."""
+    baseline = _violations(installed, platform)
+    active, held = dict(updated), {}
+
+    def new_problems(without=()):
+        mods = {**installed, **{k: v for k, v in active.items() if k not in without}}
+        return [p for p in _violations(mods, platform) if p not in baseline]
+
+    while problems := new_problems():
+        # A mod that is not being updated cannot give way, so settle those first.
+        name, mod_id, _kind = min(problems, key=lambda p: p[0] in active)
+        others = [k for k in active if k != name
+                  and (mod_id in active[k].provides or (k in installed and mod_id in installed[k].provides))]
+        options = [o for o in ([name] if name in active else [], others) if o] or [list(active)]
+        drop = min(options, key=lambda o: len(new_problems(o)) + len(o))
+        for k in drop:
+            held[k] = mod_id if k == name else name
+            del active[k]
+    return held

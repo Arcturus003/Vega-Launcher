@@ -89,7 +89,7 @@ class CurseForgeAPI:
         version: Optional[str] = None,
         loader: Optional[str | Sequence[str]] = None,
         category: Optional[str] = None,
-    ) -> list[dict]:
+    ) -> Optional[list[dict]]:
         url = f"{BASE_URL}/mods/search"
         class_id = CLASS_IDS.get(project_type, 6)
         sort_field = SORT_FIELDS.get(index, 1)
@@ -97,7 +97,6 @@ class CurseForgeAPI:
         params: dict = {
             "gameId": GAME_ID,
             "classId": class_id,
-            "pageSize": min(limit, 50),
             "sortField": sort_field,
             "sortOrder": "desc",
         }
@@ -119,12 +118,18 @@ class CurseForgeAPI:
             params["categoryId"] = cat_map[category]
 
         try:
-            r = cls._get(url, params=params, timeout=12)
-            r.raise_for_status()
-            data = r.json().get("data", [])
+            data = []
+            for start in range(0, limit, 50):  # one request returns at most 50
+                size = min(50, limit - start)
+                r = cls._get(url, params={**params, "index": start, "pageSize": size}, timeout=12)
+                r.raise_for_status()
+                page = r.json().get("data", [])
+                data += page
+                if len(page) < size:
+                    break
         except Exception as e:
             print(f"[CurseForgeAPI] search_projects error: {e}")
-            return []
+            return None  # "could not ask", which is not "nothing found"
 
         results = []
         for m in data:
@@ -231,7 +236,7 @@ class CurseForgeAPI:
         project_id: str,
         game_version: Optional[str] = None,
         loader: Optional[str | Sequence[str]] = None,
-    ) -> list[dict]:
+    ) -> Optional[list[dict]]:
         url = f"{BASE_URL}/mods/{project_id}/files"
         params: dict = {"pageSize": 35}
 
@@ -250,7 +255,7 @@ class CurseForgeAPI:
             raw_files = r.json().get("data", [])
         except Exception as e:
             print(f"[CurseForgeAPI] get_project_versions error: {e}")
-            return []
+            return None  # "could not ask", which is not "no versions"
 
         versions = []
         for f in raw_files:
@@ -269,6 +274,7 @@ class CurseForgeAPI:
                 "project_id": str(project_id),
                 "name": f.get("displayName") or fname,
                 "version_number": f.get("displayName") or fname,
+                "version_type": {2: "beta", 3: "alpha"}.get(f.get("releaseType"), "release"),
                 "game_versions": g_vers,
                 "loaders": loaders,
                 "download_url": dl_url,
@@ -303,6 +309,17 @@ class CurseForgeAPI:
         res["version_id"] = v.get("id")
         res["dependencies"] = v.get("dependencies") or []
         return res
+
+    @classmethod
+    def get_project_label(cls, project_id: str | int) -> str:
+        """'Name (web page)' for messages; empty when CurseForge cannot be asked."""
+        try:
+            r = cls._get(f"{BASE_URL}/mods/{project_id}", timeout=5)
+            r.raise_for_status()
+            m = r.json()["data"]
+            return f"{m['name']} ({(m.get('links') or {}).get('websiteUrl') or project_id})"
+        except Exception:
+            return ""
 
     @classmethod
     def get_file_download_url(cls, project_id: str | int, file_id: str | int) -> Optional[str]:

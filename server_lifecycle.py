@@ -142,7 +142,6 @@ class ServerLifecycleMixin:
         self._resource_timer.start()
         
         try:
-            from sound_manager import SoundManager
             SoundManager.get_instance().play_beacon_activate()
         except Exception:
             pass
@@ -173,7 +172,6 @@ class ServerLifecycleMixin:
             if self.process_coordinator._thread is not self.server_thread:
                 self.process_coordinator.attach_thread(self.server_thread)
             try:
-                from sound_manager import SoundManager
                 SoundManager.get_instance().play_beacon_deactivate()
             except Exception:
                 pass
@@ -196,7 +194,7 @@ class ServerLifecycleMixin:
             self.btn_stop.setText(tx("Stopping...", "Kapatılıyor..."))
             self._world_saved_since_stop = False
             self._stop_requested_at = time.monotonic()
-            self.process_coordinator.stop(timeout_sec=10.0)
+            self.process_coordinator.stop()
             self._start_stop_watchdog(timeout_ms=10000)
             from PySide6.QtCore import QTimer
             QTimer.singleShot(3000, lambda t=self.server_thread: self._arm_force_stop(t))
@@ -248,7 +246,6 @@ class ServerLifecycleMixin:
                 tx("\n[WARNING] Server crashed unexpectedly! Please check the logs.\n", "\n[UYARI] Sunucu beklenmedik şekilde çöktü! Lütfen logları kontrol edin.\n")
             )
             try:
-                from sound_manager import SoundManager
                 SoundManager.get_instance().play_error()
             except Exception:
                 pass

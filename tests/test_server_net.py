@@ -1,4 +1,5 @@
 import unittest
+from unittest import mock
 import xml.etree.ElementTree as ET
 
 import server_net
@@ -127,6 +128,18 @@ class ServerNetTests(unittest.TestCase):
         )
         self.assertEqual(server_net.parse_external_ip_response(resp_xml), "203.0.113.42")
         self.assertIsNone(server_net.parse_external_ip_response(b"<NewExternalIPAddress>not-an-ip</NewExternalIPAddress>"))
+
+    def test_failed_open_leaves_no_port_behind(self):
+        calls = []
+
+        def soap(_url, action, _body, **_kw):
+            calls.append(action.strip('"').split("#")[1])
+            return b"<a/>"
+        with mock.patch.object(server_net, "discover_igd", return_value=("http://r/", server_net.WAN_SERVICE_TYPES[0])), \
+                mock.patch.object(server_net, "soap_call", soap):
+            with self.assertRaises(server_net.UpnpError):
+                server_net.open_port_upnp(25565, "192.168.1.5")
+        self.assertEqual(calls, ["AddPortMapping", "GetExternalIPAddress", "DeletePortMapping"])
 
     def test_parse_soap_fault(self):
         fault_xml = b"""<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">

@@ -16,6 +16,8 @@ MINECRAFT_INDEX_URL = "https://meta.prismlauncher.org/v1/net.minecraft/index.jso
 FALLBACK_VERSIONS: List[Dict[str, str]] = [
     {"version": "1.21.4", "type": "release"},
     {"version": "1.21.3", "type": "release"},
+    {"version": "1.21.2-pre1", "type": "snapshot"},
+    {"version": "24w40a", "type": "snapshot"},
     {"version": "1.21.1", "type": "release"},
     {"version": "1.21", "type": "release"},
     {"version": "1.20.6", "type": "release"},
@@ -30,8 +32,6 @@ FALLBACK_VERSIONS: List[Dict[str, str]] = [
     {"version": "1.12.2", "type": "release"},
     {"version": "1.8.9", "type": "release"},
     {"version": "1.7.10", "type": "release"},
-    {"version": "24w40a", "type": "snapshot"},
-    {"version": "1.21.2-pre1", "type": "snapshot"},
     {"version": "b1.7.3", "type": "old_beta"},
     {"version": "a1.2.6", "type": "old_alpha"},
 ]
@@ -110,16 +110,18 @@ class PrismMetaProvider:
         """
         Filters Minecraft versions based on user checkboxes:
         - Releases are always included.
-        - show_snapshots includes 'snapshot' and 'old_snapshot'.
+        - show_snapshots includes 'snapshot'. 'old_snapshot' and 'experiment' are left out: Mojang does not
+          offer them for download, so they cannot be installed.
         - show_old includes 'old_beta' and 'old_alpha'.
         - Merges any local installed versions from disk.
+        Newest first, the order Prism Meta returns.
         """
         all_meta = self.load_cached_versions()
         filtered: List[str] = []
 
         allowed_types = {"release"}
         if show_snapshots:
-            allowed_types.update({"snapshot", "old_snapshot", "experiment"})
+            allowed_types.add("snapshot")
         if show_old:
             allowed_types.update({"old_beta", "old_alpha"})
 
@@ -131,9 +133,12 @@ class PrismMetaProvider:
                     filtered.append(v_name)
 
         if local_versions:
+            listed = {item.get("version") for item in all_meta}
             for lv in local_versions:
-                if lv not in filtered:
-                    filtered.insert(0, lv)
+                if lv not in filtered and lv not in listed:  # a listed one is hidden by its checkbox
+                    ver = mc_versions.parse_mc_semver(lv)
+                    older = (i for i, v in enumerate(filtered) if mc_versions.parse_mc_semver(v) < ver)
+                    filtered.insert(next(older, len(filtered)), lv)
 
         return filtered
 

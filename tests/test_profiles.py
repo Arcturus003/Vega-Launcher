@@ -135,6 +135,8 @@ class ProfileStoreTests(_TempStore):
         self.assertEqual((name, os.path.dirname(path)), ("a_b", self.store.profiles_dir))
         os.makedirs(path)
         self.assertEqual(self.store.generate_unique_profile_name("a/b")[0], "a_b (1)")
+        name, path = self.store.generate_unique_profile_name("红石")  # Java cannot open such a folder
+        self.assertEqual((name, os.path.basename(path)), ("红石", "Profile"))
         self.assertEqual(self.store.generate_unique_profile_name("x", {"p": {"name": "x"}})[0], "x (1)")
 
     @unittest.skipUnless(os.name == "nt", "Windows paths ignore case")
@@ -325,10 +327,11 @@ class MetaProviderTests(unittest.TestCase):
                 {"version": "26.1", "type": "release"},
                 {"version": "26.2-snapshot-1", "type": "snapshot"},
                 {"version": "b1.7.3", "type": "old_beta"},
+                {"version": "1.14_combat-0", "type": "experiment"},
             ]
-            self.assertEqual(p.filter_versions(), ["26.1"])
+            self.assertEqual(p.filter_versions(local_versions=["26.2-snapshot-1"]), ["26.1"])
             self.assertEqual(p.filter_versions(show_snapshots=True, show_old=True, local_versions=["1.20.1"]),
-                             ["1.20.1", "26.1", "26.2-snapshot-1", "b1.7.3"])
+                             ["26.1", "26.2-snapshot-1", "1.20.1", "b1.7.3"])
 
 
 class _Proc:
@@ -382,6 +385,31 @@ class ProfileDialogTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
         i18n.set_language("tr")
 
+    def test_version_is_picked_from_a_list_with_filters(self):
+        import profile_dialogs
+        versions = [{"version": "26.4-snapshot-1", "type": "snapshot"}, {"version": "1.21.1", "type": "release"},
+                    {"version": "1.20.1", "type": "release"}, {"version": "b1.7.3", "type": "old_beta"}]
+        with mock.patch.object(profile_dialogs.DEFAULT_META_PROVIDER, "_memory_cache", versions), \
+                mock.patch.object(profile_dialogs.os, "listdir", return_value=[]):
+            d = profile_dialogs.AddProfileDialog()
+            combo = d.version_input
+            shown = lambda: [combo.itemText(i) for i in range(combo.count())]  # noqa: E731
+            self.assertFalse(combo.isEditable())
+            self.assertEqual((shown(), combo.currentText()), (["1.21.1", "1.20.1"], "1.21.1"))
+            versions.insert(1, {"version": "26.4", "type": "release"})
+            d._on_meta_versions_ready(versions)
+            self.assertEqual(combo.currentText(), "26.4")
+            combo.setCurrentText("1.20.1")
+            d._on_meta_versions_ready(versions)
+            self.assertEqual(combo.currentText(), "1.20.1")
+            d.check_snapshots.setChecked(True)
+            d.check_old_versions.setChecked(True)
+            self.assertEqual(shown(), [v["version"] for v in versions])
+            combo.setCurrentText("1.21.1")
+            d.check_old_versions.setChecked(False)
+            self.assertEqual(d.get_data()["version"], "1.21.1")
+        d.deleteLater()
+
     def test_closing_dialog_keeps_running_workers_alive(self):
         import profile_dialogs
         d = profile_dialogs.AddProfileDialog()
@@ -409,6 +437,11 @@ class ProfileDialogTests(unittest.TestCase):
         m.keyPressEvent(QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier))
         self.assertEqual(canceled, [True])
         self.assertTrue(m.isVisible())
+        m._is_cancelled = False
+        alt_f4 = mock.Mock(spontaneous=lambda: True)
+        m.closeEvent(alt_f4)
+        self.assertEqual(canceled, [True, True])
+        alt_f4.ignore.assert_called_once()
         m.close()
         m.deleteLater()
 

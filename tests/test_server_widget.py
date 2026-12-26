@@ -1,6 +1,7 @@
 import os
 import tempfile
 import time
+import zipfile
 import unittest
 from unittest import mock
 
@@ -128,6 +129,63 @@ class ServerWidgetTests(unittest.TestCase):
         props = ServerInstance(os.path.join(self.servers, "Alpha")).read_properties()
         self.assertEqual((props.max_players, props.motd, props.pvp), (12, "Merhaba", False))
         self.assertIn("Ayarlar kaydedildi", self._console())
+
+    def test_server_list_look(self):
+        from PySide6.QtGui import QColor, QImage
+        self.w.refresh_server_list(preferred_name="Alpha")
+        icon = os.path.join(self.servers, "Alpha", "server-icon.png")
+        look = lambda: self.w.lbl_list_icon.pixmap().toImage()
+        empty = look()
+        self.assertFalse(self.w.btn_remove_icon.isEnabled())
+        pick = lambda p: mock.patch("server_content.QFileDialog.getOpenFileName", return_value=(p, ""))
+        picture = os.path.join(self.tmp.name, "wide.png")
+        image = QImage(300, 100, QImage.Format_RGB32)
+        image.fill(QColor("red"))
+        image.save(picture)
+        with pick(picture):
+            self.w.choose_server_icon()
+        saved = QImage(icon)
+        self.assertEqual((saved.width(), saved.height(), saved.pixelColor(32, 32).name()), (64, 64, "#ff0000"))
+        self.assertNotEqual(look(), empty)
+        with open(picture, "w") as f:
+            f.write("not a picture")
+        with pick(picture), mock.patch("server_content.QMessageBox.warning") as warn:
+            self.w.choose_server_icon()
+        warn.assert_called_once()
+        self.assertEqual(QImage(icon), saved)  # the old icon survives a bad file
+
+        self.w.line_motd.setText("\u00a7aHoş <geldin>")
+        self.w.line_motd2.setText("2. satır")
+        self.assertIn("&lt;geldin&gt;", self.w.lbl_list_motd.text())
+        self.assertIn("#55FF55", self.w.lbl_list_motd.text())
+        self.w.save_server_properties()
+        self.w.refresh_server_list(preferred_name="Beta")
+        self.assertEqual((self.w.line_motd2.text(), look()), ("", empty))
+        self.w.refresh_server_list(preferred_name="Alpha")
+        self.assertEqual((self.w.line_motd.text(), self.w.line_motd2.text()), ("\u00a7aHoş <geldin>", "2. satır"))
+        from backup_manager import BackupManager
+        self.assertIn("server-icon.png", [a for _, a in BackupManager.collect_server_backup_files(self.w.server_dir)])
+        self.w.remove_server_icon()
+        self.assertFalse(os.path.exists(icon))
+        self.assertEqual(look(), empty)
+
+    def test_motd_palette_formats_the_selection(self):
+        from PySide6.QtWidgets import QMenu, QPushButton
+        line = self.w.line_motd
+        line.setText("Vega SMP")
+        line.setSelection(0, 4)
+        self.w._motd_palette_actions[0].trigger()
+        menu = self.w.findChildren(QMenu)[-1]
+        pick = {b.toolTip(): b for b in menu.findChildren(QPushButton)}
+        self.assertEqual(len(pick), 21)
+        pick["Altın"].click()
+        pick["Kalın"].click()  # still applies to the same word
+        self.assertEqual(line.text(), "\u00a76\u00a7lVega\u00a7r SMP")
+        self.assertEqual(line.selectedText(), "Vega")
+        self.assertIn("#FFAA00", self.w.lbl_list_motd.text())
+        line.undo()
+        self.assertEqual(line.text(), "\u00a76Vega\u00a7r SMP")
+        menu.close()
 
     def test_ram_is_remembered_per_server(self):
         self.w.refresh_server_list(preferred_name="Alpha")
@@ -340,6 +398,185 @@ class ServerWidgetTests(unittest.TestCase):
         self.w.set_theme("ender_pearl")
         self.assertEqual(self.w.tab_bar._accent, "#22D3EE")
 
+    def test_silent_tps_poll_leaves_no_line_in_the_console(self):
+        from server_thread import MinecraftServerThread
+        th = MinecraftServerThread(os.path.join(self.servers, "Alpha"))
+        th.log_ready.connect(self.w.log)
+        th.process, th.is_running = mock.Mock(), True
+        th.process.stdin.closed = False
+        self.w.server_thread, self.w._server_is_online, self.w._supports_tps_cmd = th, True, True
+        with mock.patch.object(self.w, "is_running", return_value=True):
+            self.w._poll_server_tps()
+        th.process.stdin.write.assert_called_once_with("tps\n")
+        self.assertNotIn("> tps", self._console())
+        self.w.cmd_input.setText("list")
+        self.w.send_command()
+        self.assertIn("> list", self._console())
+        th.is_running = False
+
+    def test_backup_of_a_stopped_server_keeps_the_console_history(self):
+        from server_content import BackupThread
+        self.w.log("[x/ERROR]: crash reason")
+        t = BackupThread(os.path.join(self.servers, "Alpha"), server_thread=mock.Mock(is_running=False),
+                         cloud_adapter=mock.Mock(), coordinator=self.w.process_coordinator)
+        t.run()
+        self.assertIn("[x/ERROR]: crash reason", self.w.console_parser.history)
+        self.assertEqual(self.w.process_coordinator.state.value, "STOPPED")
+
+    def test_app_close_lets_a_running_backup_finish(self):
+        from backup_manager import BackupManager, CloudUploadResult
+        os.makedirs(os.path.join(self.servers, "Alpha", "world"))
+        open(os.path.join(self.servers, "Alpha", "world", "level.dat"), "wb").close()
+        self.w.refresh_server_list(preferred_name="Alpha")
+        real = BackupManager.collect_server_backup_files
+
+        def slow(d):
+            time.sleep(1.5)  # longer than the 1 s cleanup gives other threads
+            return real(d)
+
+        for cancel in (False, True):
+            folder = os.path.join(self.servers, "Alpha", "backups")
+            before = len(os.listdir(folder))
+            with mock.patch.object(BackupManager, "collect_server_backup_files", side_effect=slow), \
+                    mock.patch("backup_manager.GoogleDriveBackupAdapter.upload_archive", return_value=CloudUploadResult(False, "")) as upload, \
+                    mock.patch("server_widget.QProgressDialog.wasCanceled", return_value=cancel):
+                self.w.take_backup()
+                thread = self.w._api_threads[-1]
+                self.w.cleanup()
+                self.assertTrue(thread.wait(10000))
+            upload.assert_not_called()
+            self.app.processEvents()
+            names = os.listdir(folder)
+            self.assertEqual(len(names) - before, 0 if cancel else 1)
+            self.assertFalse([n for n in names if n.endswith(".part")])
+
+    def test_desktop_folder_is_left_alone(self):
+        folder = os.path.join(self.tmp.name, "Desktop", "MinecraftServer")
+        os.makedirs(folder)
+        from server_widget import ServerWidget
+        w = ServerWidget()
+        self.assertTrue(os.path.isdir(folder))
+        w.cleanup()
+        w.deleteLater()
+
+    def test_engine_decides_card_and_mod_type(self):
+        d = os.path.join(self.servers, "Alpha")
+        os.makedirs(os.path.join(d, "libraries", "net", "minecraftforge", "forge", "1.20.1-47.4.0"))  # previous engine
+        with zipfile.ZipFile(os.path.join(d, "server.jar"), "w") as z:
+            z.writestr("META-INF/versions.list", "abc\t1.21.4\t1.21.4/purpur-1.21.4.jar\n")
+        self.w.refresh_server_list(preferred_name="Alpha")
+        self.assertEqual((self.w.lbl_card_software.text(), self.w.mod_type_combo.currentText()), ("Purpur", "Plugin"))
+        self.w.mod_type_combo.setCurrentText("Mod")
+        self.w.update_dashboard_cards()
+        self.assertEqual(self.w.mod_type_combo.currentText(), "Mod")  # the user's own pick stays
+
+    def test_changing_software_starts_from_the_current_engine_and_asks(self):
+        from PySide6.QtWidgets import QMessageBox
+        from server_downloader import ServerSoftwareDialog
+        d = os.path.join(self.servers, "Alpha")
+        with open(os.path.join(d, "run.bat"), "w", encoding="utf-8") as f:
+            f.write("java @libraries/net/neoforged/neoforge/21.1.9/win_args.txt")
+        dlg = ServerSoftwareDialog(self.w, d)
+        self.assertEqual((dlg.combo_software.currentText(), dlg.combo_version.currentText()), ("NeoForge (Mod)", "1.21.1"))
+        dlg._on_versions_ready([])
+        self.assertEqual(dlg.combo_version.currentText(), "1.21.1")
+        with mock.patch("server_downloader.ServerDownloadThread") as dl, \
+                mock.patch.object(QMessageBox, "question", return_value=QMessageBox.No) as ask:
+            dlg.combo_software.setCurrentIndex(0)  # another engine
+            dlg.install_software()
+            dlg.combo_software.setCurrentIndex(3)
+            dlg.combo_version.addItem("1.20.4")  # older version
+            dlg.combo_version.setCurrentText("1.20.4")
+            dlg.install_software()
+            self.assertEqual(ask.call_count, 2)
+            dl.assert_not_called()
+            dlg.combo_version.setCurrentText("1.21.1")  # reinstall of the same: nothing to ask
+            dlg.install_software()
+            self.assertEqual(ask.call_count, 2)
+            dl.return_value.start.assert_called_once()
+        dlg.dl_thread = None
+        self.w._api_threads.clear()
+        dlg.close()
+
+    def test_app_close_closes_a_port_that_was_still_opening(self):
+        from server_net import UpnpMapping
+        mapping = UpnpMapping("http://1.1.1.1/", "t", 25565, "TCP", "1.2.3.4", "192.168.1.2")
+
+        def slow(*a, **k):
+            time.sleep(0.3)
+            return mapping
+
+        with mock.patch("server_net.open_port_upnp", side_effect=slow), mock.patch("server_lifecycle.close_port_upnp") as close:
+            self.w.toggle_upnp_port()
+            self.w.cleanup()
+        close.assert_called_once()
+        self.assertEqual(close.call_args[0][0], mapping)
+
+    def test_purpur_tps_reply_gives_the_one_minute_value(self):
+        from server_console import parse_tps_line
+        self.assertEqual(parse_tps_line("[12:00:00 INFO]: TPS from last 5s, 1m, 5m, 15m: *20.0, 19.5, 19.9, 20.0"), 19.5)
+        self.assertEqual(parse_tps_line("[12:00:00 INFO]: TPS from last 1m, 5m, 15m: *19.5, 19.9, 20.0"), 19.5)
+
+    def test_mods_and_software_wait_for_a_running_backup(self):
+        from PySide6.QtWidgets import QListWidgetItem, QMessageBox
+        self.w.refresh_server_list(preferred_name="Alpha")
+        self.w.mod_result_list.addItem(QListWidgetItem("X (y)"))
+        self.w.mod_result_list.setCurrentRow(0)
+        self.w._archiving_dir = self.w.server_dir
+        with mock.patch("server_content.ServerSoftwareDialog") as dlg, mock.patch("server_content.ModrinthDownloadThread") as dl, \
+                mock.patch.object(QMessageBox, "information") as info:
+            self.w.open_software_dialog()
+            self.w.download_modrinth_project()
+        self.w._archiving_dir = None
+        dlg.assert_not_called()
+        dl.assert_not_called()
+        self.assertEqual(info.call_count, 2)
+
+    def test_failed_download_shows_the_reason_in_the_tab(self):
+        self.w.on_download_finished(False, "'a.jar' kullanımda")
+        self.assertIn("'a.jar' kullanımda", self.w.lbl_mod_status.text())
+
+    def test_large_settings_survive_a_save(self):
+        path = os.path.join(self.servers, "Alpha", "server.properties")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("max-players=5000\nspawn-protection=500\n")
+        self.w.refresh_server_list(preferred_name="Alpha")
+        self.w.load_server_properties()
+        self.w.save_server_properties()
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(f.read().split()[:2], ["max-players=5000", "spawn-protection=500"])
+
+    def test_search_says_when_modrinth_is_unreachable(self):
+        self.w.on_search_finished(None)
+        self.assertIn("ulaşılamadı", self.w.lbl_mod_status.text())
+        self.w.on_search_finished([])
+        self.assertIn("bulunamadı", self.w.lbl_mod_status.text())
+
+    def test_cancelled_software_choice_offers_to_remove_the_new_server(self):
+        from PySide6.QtWidgets import QMessageBox
+        with mock.patch("PySide6.QtWidgets.QInputDialog.getText", return_value=("Yeni", True)), \
+                mock.patch("server_content.ServerSoftwareDialog") as dlg, \
+                mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes) as ask:
+            dlg.return_value.exec.return_value = 0
+            self.w.create_new_server()
+        ask.assert_called_once()
+        self.assertFalse(os.path.exists(os.path.join(self.servers, "Yeni")))
+        self.assertEqual(self.w.server_selector.findText("Yeni"), -1)
+
+    def test_plugin_for_another_game_version_warns(self):
+        from mod_manager import ModrinthDownloadThread
+        catalog = mock.Mock()
+        catalog.transport.get_latest_version_file.side_effect = [None, {"url": "u", "filename": "p.jar"}]
+        catalog.install_artifact.return_value = mock.Mock(ok=True, message="ok")
+        got = []
+        t = ModrinthDownloadThread("p", self.servers, "plugin", game_version="1.21.4", loader="purpur", catalog=catalog)
+        t.download_finished.connect(lambda ok, msg: got.append((ok, msg)))
+        t.run()
+        self.assertTrue(got[0][0])
+        self.assertIn("1.21.4", got[0][1])
+        self.w.on_download_finished(*got[0])
+        self.assertIn("çalışmayabilir", self.w.lbl_mod_status.text())
+
     def test_tps_silent_poll_updates_card_and_hides_from_console(self):
         open(os.path.join(self.servers, "Alpha", "paper.yml"), "w", encoding="utf-8").close()
         self.w.refresh_server_list(preferred_name="Alpha")
@@ -349,7 +586,7 @@ class ServerWidgetTests(unittest.TestCase):
             is_running = True
             sent = []
             def isRunning(self): return True
-            def send_command(self, cmd): self.sent.append(cmd)
+            def send_command(self, cmd, echo=True): self.sent.append(cmd)
 
         fake = _Running()
         self.w.server_thread = fake
@@ -380,7 +617,7 @@ class ServerWidgetTests(unittest.TestCase):
             is_running = True
             sent = []
             def isRunning(self): return True
-            def send_command(self, cmd): self.sent.append(cmd)
+            def send_command(self, cmd, echo=True): self.sent.append(cmd)
 
         self.w.server_thread = _Running()
         self.w._supports_tps_cmd = True
@@ -418,6 +655,8 @@ class ServerWidgetTests(unittest.TestCase):
         self.w.refresh_server_list(preferred_name="Alpha")
         self.w.log("[Server/WARN]: lag warning alpha")
         self.w.log("[Server/ERROR]: fatal crash beta")
+        self.assertTrue(self.w._filter_count_timer.isActive())  # counted in batches, not per line
+        self.w._filter_count_timer.timeout.emit()
         self.assertIn("WARN 1", self.w.chk_warn.text())
         self.assertIn("ERROR 1", self.w.chk_error.text())
 
@@ -451,7 +690,7 @@ class ServerWidgetTests(unittest.TestCase):
         class _Running:
             is_running = True
             sent = []
-            def send_command(self, cmd): self.sent.append(cmd)
+            def send_command(self, cmd, echo=True): self.sent.append(cmd)
 
         fake = _Running()
         self.w.server_thread = fake
@@ -672,6 +911,23 @@ class ServerWidgetTests(unittest.TestCase):
         self.assertEqual(items, ["new_plugin.jar"])
 
 
+class ServerSoftwareDialogTests(unittest.TestCase):
+    def test_versions_come_from_the_shared_list_newest_first(self):
+        import server_downloader as sd
+        QApplication.instance() or QApplication([])
+        cached = [{"version": v, "type": t} for v, t in (
+            ("1.21.4", "release"), ("26.4.1", "release"), ("26.5-snapshot-1", "snapshot"), ("1.21.11", "release"), ("1.12.2", "release"))]
+        with mock.patch.object(sd.DEFAULT_META_PROVIDER, "_memory_cache", cached):
+            dlg = sd.ServerSoftwareDialog(None, "x")
+            box = dlg.combo_version
+            self.assertEqual([box.itemText(i) for i in range(box.count())], ["26.4.1", "1.21.11", "1.21.4"])
+            box.setCurrentText("1.21.11")
+            cached.insert(0, {"version": "26.5", "type": "release"})
+            dlg._on_versions_ready([])
+            self.assertEqual((box.itemText(0), box.currentText()), ("26.5", "1.21.11"))
+            dlg.deleteLater()
+
+
 class ServerThreadTests(unittest.TestCase):
     """Runs MinecraftServerThread.run() synchronously against a fake process."""
 
@@ -713,8 +969,9 @@ class ServerThreadTests(unittest.TestCase):
             open(java, "w").close()
             t = MinecraftServerThread(d, ram_gb=6, java_path=java)
             t._write_forge_heap_args()
+            t._write_forge_heap_args()  # a second start adds nothing twice
             with open(os.path.join(d, "user_jvm_args.txt"), encoding="utf-8") as f:
-                self.assertEqual(f.read().split(), ["#", "-Xmx4G", "-XX:+UseG1GC", "-Xms6G", "-Xmx6G"])
+                self.assertEqual(f.read().split(), ["#", "-Xmx4G", "-XX:+UseG1GC", "-Dfile.encoding=UTF-8", "-Xms6G", "-Xmx6G"])
             env = t._launch_env(["cmd.exe", "/c", "run.bat", "nogui"])
             self.assertTrue(env["PATH"].startswith(os.path.dirname(java)))
             self.assertIsNone(t._launch_env(["java", "-jar", "server.jar"]))

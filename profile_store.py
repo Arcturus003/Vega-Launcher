@@ -341,13 +341,15 @@ class ProfileAndConfigStore:
         profiles_map = existing_profiles if isinstance(existing_profiles, dict) else {}
         base_name = safe_folder_name(base_name)
         pack_name = base_name
-        profile_path = os.path.join(self.profiles_dir, pack_name)
+        # Java cannot open folders with letters outside the Windows code page: the name keeps them, the folder does not
+        folder = base_name if base_name.isascii() else safe_folder_name(re.sub(r"[^\x20-\x7e]", "", base_name))
+        profile_path = os.path.join(self.profiles_dir, folder)
         counter = 1
         while os.path.exists(profile_path) or any(
             isinstance(p, dict) and p.get("name") == pack_name for p in profiles_map.values()
         ):
             pack_name = f"{base_name} ({counter})"
-            profile_path = os.path.join(self.profiles_dir, pack_name)
+            profile_path = os.path.join(self.profiles_dir, f"{folder} ({counter})")
             counter += 1
         return pack_name, profile_path
 

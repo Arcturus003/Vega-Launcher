@@ -1,8 +1,10 @@
+import hashlib
 import os
 import re
 import threading
 import time
 import uuid
+from pathlib import Path
 
 from net import requests
 from PySide6.QtWidgets import (
@@ -19,12 +21,19 @@ from particle_overlay import get_particles_dir
 from ui_components import SkinPreviewThread, park_thread
 
 
-def create_offline_account(username: str) -> dict:
-    """Generate a standard offline Minecraft account using Mojang deterministic offline UUID."""
+def create_offline_account(username: str, game_dirs=()) -> dict:
+    """Offline account with the UUID Minecraft itself gives the name, so inventories follow a world to an offline server.
+    Versions up to 3.0.2 used another UUID: it is kept while a world in game_dirs has this player's data under it."""
     name = (username or "").strip()
     if not name:
         name = "Player"
-    offline_uuid = str(uuid.uuid3(uuid.NAMESPACE_DNS, f"OfflinePlayer:{name}")).replace("-", "")
+    # Java's nameUUIDFromBytes: MD5 without a namespace
+    player = uuid.UUID(bytes=hashlib.md5(f"OfflinePlayer:{name}".encode()).digest(), version=3)
+    old = uuid.uuid3(uuid.NAMESPACE_DNS, f"OfflinePlayer:{name}")
+    if any(next(Path(d, "saves").glob(f"*/{sub}/{old}.dat"), None)
+           for d in game_dirs for sub in ("playerdata", "players/data")):  # the second one is 26.1's layout
+        player = old
+    offline_uuid = player.hex
     return {
         "type": "offline",
         "name": name,
@@ -382,7 +391,9 @@ class AccountLoginDialog(QDialog):
                                            "3-16 karakter: harf, rakam ve alt çizgi. Boşluk ve Türkçe harf olmaz."))
             return
 
-        self.login_data = create_offline_account(name)
+        profiles = getattr(self.parent(), "profiles", None) or {}
+        self.login_data = create_offline_account(name, [p["path"] for p in profiles.values()
+                                                        if isinstance(p, dict) and p.get("path")])
         self.accept()
 
     def _cleanup_worker(self):

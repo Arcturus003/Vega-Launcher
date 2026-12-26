@@ -3,10 +3,18 @@ from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QLabel, QComboBox, 
                                QPushButton, QProgressBar, QMessageBox)
 from sound_manager import SoundManager
+from prism_meta_provider import DEFAULT_META_PROVIDER, MetaFetchWorker
 from runtime_provisioner import RuntimeProvisioner, DEFAULT_PROVISIONER
+from server_instance import ServerInstance
 from i18n import tx, is_en
 
 _active_download_threads = []
+
+def _keep_thread(thread, parent_widget):
+    """Strong references that outlive the dialog: the module's list and the server page's."""
+    _active_download_threads[:] = [t for t in _active_download_threads if t.isRunning()] + [thread]
+    if hasattr(parent_widget, '_api_threads'):
+        parent_widget._api_threads = [t for t in parent_widget._api_threads if t.isRunning()] + [thread]
 
 class ServerDownloadThread(QThread):
     progress = Signal(int)
@@ -49,6 +57,11 @@ class ServerSoftwareDialog(QDialog):
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.server_dir = server_dir
         self.dl_thread = None
+        self._version_thread = None
+        self._fixed_version = bool(auto_version)
+        self._current = None  # the engine this server runs now; None for a new server or an automatic install
+        if server_dir and not auto_version and ServerInstance(server_dir).has_launch_artifact():
+            self._current = RuntimeProvisioner.active_server_engine(server_dir) or RuntimeProvisioner.detect_server_runtime(server_dir)
 
         self.lang = "tr"
         p = parent
@@ -63,7 +76,7 @@ class ServerSoftwareDialog(QDialog):
         en = is_en()
 
         self.setWindowTitle(tx("Change Server Software / Engine", "Yazılım / Motor Değiştir"))
-        self.setFixedSize(400, 250)
+        self.setFixedSize(400, 290)
         self.setStyleSheet("background-color: #2D2D30; color: white;")
         
         layout = QVBoxLayout(self)
@@ -78,13 +91,15 @@ class ServerSoftwareDialog(QDialog):
             ["Purpur (Eklenti)", "Fabric (Mod)", "Forge (Mod)", "NeoForge (Mod)"]
         )
         self.combo_software.setStyleSheet("padding: 5px; background: #1E1E1E;")
+        if self._current:
+            self.combo_software.setCurrentIndex(self._engine_index(self._current.loader))
         layout.addWidget(self.combo_software)
         
         lbl2 = QLabel(tx("Version:", "Sürüm:"))
         layout.addWidget(lbl2)
         
         self.combo_version = QComboBox()
-        self.combo_version.addItems(["1.21.4", "1.21.3", "1.21.2", "1.21.1", "1.21", "1.20.6", "1.20.4", "1.20.2", "1.20.1", "1.20", "1.19.4", "1.19.2", "1.18.2", "1.17.1", "1.16.5"])
+        self._fill_versions()
         self.combo_version.setStyleSheet("padding: 5px; background: #1E1E1E;")
         layout.addWidget(self.combo_version)
         
@@ -93,6 +108,7 @@ class ServerSoftwareDialog(QDialog):
         layout.addWidget(self.progress)
         
         self.lbl_status = QLabel("")
+        self.lbl_status.setWordWrap(True)
         layout.addWidget(self.lbl_status)
         
         self.btn_install = QPushButton(tx("Install Software", "Yazılımı Kur"))
@@ -117,7 +133,7 @@ class ServerSoftwareDialog(QDialog):
             lbl2.hide()
             self.combo_version.hide()
             self.btn_install.hide()
-            self.setFixedSize(400, 100)
+            self.setFixedSize(400, 140)
             self.setWindowTitle(tx("Automatic Installation", "Otomatik Kurulum"))
             
             from PySide6.QtCore import QTimer
@@ -126,6 +142,55 @@ class ServerSoftwareDialog(QDialog):
             self._auto_install_timer.timeout.connect(self.install_software)
             self._auto_install_timer.start(500)
         
+    @staticmethod
+    def _engine_index(loader):
+        return {"fabric": 1, "forge": 2, "neoforge": 3}.get(loader, 0)  # Paper and Spigot worlds move to Purpur as they are
+
+    def _confirm_risky_switch(self, version):
+        """Another engine or an older version can delete parts of the world for good: ask first."""
+        cur, parse = self._current, RuntimeProvisioner.parse_mc_semver
+        if not cur:
+            return True
+        other_engine = self.combo_software.currentIndex() != self._engine_index(cur.loader)
+        older = bool(cur.mc_version) and parse(version) < parse(cur.mc_version)
+        if not other_engine and not older:
+            return True
+        name = {'neoforge': 'NeoForge'}.get(cur.loader, cur.loader.capitalize())
+        now = f"{name} {cur.mc_version or ''}".strip()
+        new = f"{self.combo_software.currentText().split(' (')[0]} {version}"
+        return QMessageBox.question(
+            self, tx("Change software", "Yazılımı değiştir"),
+            tx(f"This server runs {now}. With {new}, blocks and items the new software does not know can be deleted from the world "
+               "for good, and an older version may not open the world at all.\n\nTake a backup first. Continue?",
+               f"Bu sunucu {now} kullanıyor. {new} ile, yeni yazılımın tanımadığı bloklar ve eşyalar dünyadan kalıcı olarak "
+               "silinebilir; daha eski bir sürüm dünyayı hiç açamayabilir.\n\nÖnce yedek al. Devam edilsin mi?"),
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
+
+    def _fill_versions(self, _versions=None):
+        """Releases from 1.16.5 up, newest first; the server's own version, or one picked meanwhile, stays selected."""
+        picked = self.combo_version.currentText() if self.combo_version.currentIndex() > 0 or self._current else ""
+        picked = picked or (self._current.mc_version if self._current else "") or ""
+        parse = RuntimeProvisioner.parse_mc_semver
+        versions = [v for v in DEFAULT_META_PROVIDER.filter_versions() if parse(v) >= (1, 16, 5)]
+        self.combo_version.clear()
+        self.combo_version.addItems(sorted(versions, key=parse, reverse=True))
+        if picked:
+            if self.combo_version.findText(picked) == -1:
+                self.combo_version.addItem(picked)
+            self.combo_version.setCurrentText(picked)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._version_thread is None and not self._fixed_version:
+            thread = self._version_thread = MetaFetchWorker(DEFAULT_META_PROVIDER)
+            _keep_thread(thread, self.parent())
+            thread.versions_ready.connect(self._on_versions_ready)
+            thread.start()
+
+    def _on_versions_ready(self, versions):
+        if self.btn_install.isEnabled():  # not while an install of the shown version runs
+            self._fill_versions(versions)
+
     def closeEvent(self, event):
         if self.dl_thread and self.dl_thread.is_downloading:
             QMessageBox.warning(self, tx("Warning", "Uyarı"), tx("Download in progress, please wait!", "İndirme işlemi devam ediyor, lütfen bekleyin!"))
@@ -143,7 +208,9 @@ class ServerSoftwareDialog(QDialog):
         if not self.server_dir:
             self.lbl_status.setText(tx("No valid server selected!", "Geçerli bir sunucu seçili değil!"))
             return
-            
+        if not self._confirm_risky_switch(self.combo_version.currentText()):
+            return
+
         try:
             from sound_manager import SoundManager
             SoundManager.get_instance().play_click()
@@ -160,16 +227,7 @@ class ServerSoftwareDialog(QDialog):
         
         self.dl_thread = ServerDownloadThread(software, version, target_jar, parent=None, lang=self.lang)
         
-        # Rule 3: Keep strong reference in main UI class and module-level registry
-        global _active_download_threads
-        _active_download_threads = [t for t in _active_download_threads if t.isRunning()]
-        _active_download_threads.append(self.dl_thread)
-
-        parent_widget = self.parent()
-        if hasattr(parent_widget, '_api_threads'):
-            parent_widget._api_threads = [t for t in parent_widget._api_threads if t.isRunning()]
-            parent_widget._api_threads.append(self.dl_thread)
-            
+        _keep_thread(self.dl_thread, self.parent())
         self.dl_thread.progress.connect(self._on_progress)
         self.dl_thread.log_msg.connect(self.lbl_status.setText)
         self.dl_thread.finished_dl.connect(self.on_finished)

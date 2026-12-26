@@ -1,10 +1,12 @@
 import os
 import re
-from PySide6.QtWidgets import QComboBox, QDialog, QHBoxLayout, QInputDialog, QLabel, QListWidgetItem, QMessageBox, QProgressDialog, QPushButton, QVBoxLayout, QWidget
-from PySide6.QtCore import QEventLoop, QThread, Qt, Signal
+from PySide6.QtWidgets import QComboBox, QDialog, QFileDialog, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QListWidgetItem, QMenu, QMessageBox, QProgressDialog, QPushButton, QVBoxLayout, QWidget, QWidgetAction
+from PySide6.QtCore import QEventLoop, QPoint, QThread, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
 from mod_manager import ModrinthDownloadThread, ModrinthSearchThread
 from runtime_provisioner import RuntimeProvisioner
-from server_instance import ServerInstance, ServerProperties
+from particle_overlay import get_particles_dir
+from server_instance import MOTD_COLORS, MOTD_STYLES, ServerInstance, ServerProperties, format_motd, motd_to_html
 from backup_manager import BackupManager, GoogleDriveBackupAdapter
 from server_downloader import ServerSoftwareDialog
 from sound_manager import SoundManager
@@ -74,15 +76,19 @@ class BackupThread(QThread):
         self.cloud_adapter = cloud_adapter
         self.lang = lang
         self.coordinator = coordinator
-        
+        self._cancelled = False
+        self.zip_only = False  # set when the app closes: no upload (or Google sign-in page) may start then
+
+    def cancel(self):
+        self._cancelled = True
+
     def run(self):
         coord = self.coordinator
-        if coord is None and self.server_thread is not None:
-            coord = getattr(self.server_thread, "coordinator", None) or ServerProcessCoordinator()
+        # Attaching clears the console history, so never do it for a server that already stopped
+        if getattr(self.server_thread, "is_running", False):
+            coord = coord or getattr(self.server_thread, "coordinator", None) or ServerProcessCoordinator()
             if coord._thread is not self.server_thread:
                 coord.attach_thread(self.server_thread)
-        elif coord is not None and self.server_thread is not None and coord._thread is not self.server_thread:
-            coord.attach_thread(self.server_thread)
 
         quiesce_cm = None
 
@@ -108,8 +114,13 @@ class BackupThread(QThread):
                 finally:
                     quiesce_cm = None
             self.archive_done.emit()
+            if self.zip_only:
+                raise RuntimeError(tx("Google Drive upload skipped: the app is closing.",
+                                      "Google Drive yüklemesi atlandı: uygulama kapanıyor.", self.lang))
 
         def _progress(value):
+            if self._cancelled:
+                raise RuntimeError(tx("Backup cancelled.", "Yedekleme iptal edildi.", self.lang))
             # quiesce_cm is set only while zipping a running server; its final save would change files already read
             if quiesce_cm is not None and (not coord.is_running() or coord.state == ServerState.STOPPING):
                 raise RuntimeError(tx("The server was stopped during the backup. Take the backup again.",
@@ -413,7 +424,7 @@ class ServerContentMixin:
             self._offer_discard_new_server(new_dir, new_name)
 
     def _offer_discard_new_server(self, new_dir, new_name):
-        """Server software was not installed: offer to remove the folder this import just created."""
+        """Server software was not installed: offer to remove the folder just created."""
         if not os.path.isdir(new_dir):
             return
         real_target = os.path.realpath(new_dir)
@@ -423,9 +434,9 @@ class ServerContentMixin:
             self,
             tx("Server not installed", "Sunucu kurulmadı"),
             tx(f"The server software for '{new_name}' was not installed, so the server cannot start.\n"
-               "Delete the half-created server folder (copied mods and configs)?",
+               "Delete the half-created server folder?",
                f"'{new_name}' için sunucu yazılımı kurulmadı, bu yüzden sunucu başlatılamaz.\n"
-               "Yarım oluşturulan sunucu klasörü (kopyalanan modlar ve configler) silinsin mi?"),
+               "Yarım oluşturulan sunucu klasörü silinsin mi?"),
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.Yes,
         )
@@ -477,7 +488,9 @@ class ServerContentMixin:
                 self.log(tx("[INFO] Opening automatic software installer...", "[BİLGİ] Otomatik yazılım kurulum ekranı açılıyor..."))
                 
                 dialog = ServerSoftwareDialog(self, self.server_dir)
-                dialog.exec()
+                if dialog.exec() != QDialog.Accepted:
+                    self._offer_discard_new_server(new_dir, clean_name)
+                    return
                 self.update_dashboard_cards()
                 
             except Exception as e:
@@ -513,11 +526,150 @@ class ServerContentMixin:
             self.combo_gamemode.setCurrentIndex(idx_gm)
         else:
             self.combo_gamemode.setCurrentText("survival")
-        self.line_motd.setText(props.motd)
+        line1, _, line2 = props.motd.partition("\n")
+        self.line_motd.setText(line1)
+        self.line_motd2.setText(line2.replace("\n", " "))  # the game shows two lines
         self.spin_spawn_protection.setValue(props.spawn_protection)
         self.spin_sim_distance.setValue(props.simulation_distance)
         self.chk_crack.setChecked(not props.online_mode)
         self.chk_pvp.setChecked(props.pvp)
+        self.refresh_list_preview()
+
+    def _motd_text(self) -> str:
+        return f"{self.line_motd.text()}\n{self.line_motd2.text()}".rstrip("\n")
+
+    def refresh_list_preview(self):
+        """Draw the server as the game's multiplayer list would show it."""
+        icon = QPixmap()
+        if self.server_dir:
+            icon.loadFromData(self._icon_bytes())  # not QPixmap(path): it caches by path and would show the old icon
+        self.btn_choose_icon.setEnabled(bool(self.server_dir))
+        self.btn_remove_icon.setEnabled(not icon.isNull())
+        if icon.isNull():
+            icon = QPixmap(os.path.join(os.path.dirname(get_particles_dir()), "unknown_face.png"))
+        ratio = self.devicePixelRatioF()
+        icon = icon.scaled(self.lbl_list_icon.size() * ratio, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        icon.setDevicePixelRatio(ratio)
+        self.lbl_list_icon.setPixmap(icon)
+        self.lbl_list_name.setText(os.path.basename(self.server_dir) if self.server_dir else tx("No server selected", "Sunucu seçilmedi"))
+        self.lbl_list_motd.setText(motd_to_html(self._motd_text()))
+        self.lbl_list_players.setText(f"0/{self.spin_max_players.value()}")
+
+    @staticmethod
+    def _palette_icon() -> QIcon:
+        pix = QPixmap(32, 32)
+        pix.fill(Qt.transparent)
+        painter = QPainter(pix)
+        font = QFont("Segoe UI")
+        font.setPixelSize(24)
+        font.setBold(True)
+        painter.setFont(font)
+        painter.setPen(QColor("#E2E8F0"))
+        painter.drawText(pix.rect().adjusted(0, -2, 0, -6), Qt.AlignCenter, "A")
+        for i, code in enumerate("ceab"):
+            painter.fillRect(2 + i * 7, 26, 7, 5, QColor(MOTD_COLORS[code]))
+        painter.end()
+        return QIcon(pix)
+
+    def open_motd_palette(self, line):
+        """Colours and styles for the selected part of a description line, or for all of it."""
+        menu = QMenu(self)
+        menu.setStyleSheet("QMenu { background-color: #111322; border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 8px; }")
+        panel = QWidget()
+        panel.setStyleSheet("background: transparent;")
+        grid = QGridLayout(panel)
+        grid.setContentsMargins(10, 8, 10, 10)
+        grid.setSpacing(6)
+        hint = QLabel(tx("Select a part to format only that part", "Yalnız bir kısmı için önce o kısmı seç"))
+        hint.setStyleSheet("font-family: 'Segoe UI', sans-serif; font-size: 12px; color: #94A3B8; border: none;")
+        grid.addWidget(hint, 0, 0, 1, 8)
+
+        def _add(code, name, row, column, span, text, qss):
+            btn = QPushButton(text)
+            btn.setFixedHeight(26)
+            btn.setFocusPolicy(Qt.NoFocus)  # the field keeps its selection
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setToolTip(name)
+            btn.setAccessibleName(name)
+            btn.setStyleSheet("QPushButton { min-width: 24px; padding: 0; border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 5px; "
+                              f"font-family: 'Segoe UI', sans-serif; font-size: 13px; color: #E2E8F0; {qss} }}"
+                              "QPushButton:hover { border: 1px solid #FFFFFF; }")
+            btn.clicked.connect(lambda checked=False: self._format_motd_line(line, code))
+            grid.addWidget(btn, row, column, 1, span)
+
+        names = tx("Black,Dark blue,Dark green,Dark aqua,Dark red,Purple,Gold,Gray,Dark gray,Blue,Green,Aqua,Red,Pink,Yellow,White",
+                   "Siyah,Koyu mavi,Koyu yeşil,Koyu turkuaz,Koyu kırmızı,Mor,Altın,Gri,Koyu gri,Mavi,Yeşil,Turkuaz,Kırmızı,Pembe,Sarı,Beyaz").split(",")
+        for i, (code, color) in enumerate(MOTD_COLORS.items()):
+            _add(code, names[i], 1 + i // 8, i % 8, 1, "", f"background-color: {color};")
+        for i, (code, name, text) in enumerate((("l", tx("Bold", "Kalın"), tx("B", "K")), ("o", tx("Italic", "Eğik"), tx("I", "E")),
+                                                ("n", tx("Underline", "Altı çizili"), tx("U", "A")),
+                                                ("m", tx("Strikethrough", "Üstü çizili"), tx("S", "Ü")))):
+            _add(code, name, 3, i, 1, text, f"background-color: #171A2B; {MOTD_STYLES[code]};")
+        _add("r", tx("Remove colour and style", "Rengi ve biçimi kaldır"), 3, 4, 4, tx("Clear", "Temizle"), "background-color: #171A2B;")
+
+        action = QWidgetAction(menu)
+        action.setDefaultWidget(panel)
+        menu.addAction(action)
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.popup(line.mapToGlobal(QPoint(line.width() - menu.sizeHint().width(), line.height() + 4)))  # stays open: a colour and a style can be picked together
+
+    @staticmethod
+    def _format_motd_line(line, code):
+        start = line.selectionStart()
+        end = start + len(line.selectedText()) if start >= 0 else -1
+        text, first, last = format_motd(line.text(), start, end, code)
+        whole = start < 0
+        line.selectAll()
+        line.insert(text)  # not setText: Ctrl+Z keeps working
+        if whole:
+            line.setCursorPosition(len(text))
+        else:
+            line.setSelection(first, last - first)
+
+    def _icon_bytes(self) -> bytes:
+        try:
+            with open(self._get_server_instance().icon_path, "rb") as f:
+                return f.read()
+        except OSError:
+            return b""
+
+    def choose_server_icon(self):
+        if not self.server_dir or self._backup_in_progress():
+            return
+        path, _ = QFileDialog.getOpenFileName(self, tx("Choose Server Icon", "Sunucu Simgesi Seç"), "",
+                                              tx("Images", "Görseller") + " (*.png *.jpg *.jpeg *.webp *.bmp *.gif)")
+        if not path:
+            return
+        try:
+            saved = self._get_server_instance().write_icon(path)
+        except OSError as e:
+            QMessageBox.warning(self, tx("Save failed", "Kaydedilemedi"), str(e))
+            return
+        if not saved:
+            QMessageBox.warning(self, tx("Save failed", "Kaydedilemedi"),
+                                tx("This file could not be read as a picture.", "Bu dosya resim olarak okunamadı."))
+            return
+        self._on_icon_changed(tx("[INFO] Server icon saved.", "[BİLGİ] Sunucu simgesi kaydedildi."))
+
+    def remove_server_icon(self):
+        if not self.server_dir or self._backup_in_progress():
+            return
+        try:
+            os.remove(self._get_server_instance().icon_path)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            QMessageBox.warning(self, tx("Could not remove", "Kaldırılamadı"), str(e))
+            return
+        self._on_icon_changed(tx("[INFO] Server icon removed.", "[BİLGİ] Sunucu simgesi kaldırıldı."))
+
+    def _on_icon_changed(self, message):
+        self.refresh_list_preview()
+        self.log(message)
+        if self.server_thread and self.server_thread.is_running:
+            self._flash_save_button(tx("Icon changed — restart to apply", "Simge değişti — uygulamak için yeniden başlat"))
+        else:  # names the icon: the text fields still need the save button
+            self._flash_save_button(tx("Icon changed ✓", "Simge değişti ✓"))
 
     def save_server_properties(self):
         if not self.server_dir:
@@ -533,7 +685,7 @@ class ServerContentMixin:
             level_seed=self.line_seed.text().strip(),
             level_name=self.line_level_name.text().strip() or "world",
             gamemode=self.combo_gamemode.currentText(),
-            motd=self.line_motd.text(),
+            motd=self._motd_text(),
             spawn_protection=self.spin_spawn_protection.value(),
             simulation_distance=self.spin_sim_distance.value(),
             server_port=current.server_port,
@@ -595,7 +747,6 @@ class ServerContentMixin:
         if not self.server_dir: return
         lang = getattr(self, "lang", "tr")
         try:
-            from sound_manager import SoundManager
             SoundManager.get_instance().play_click()
         except Exception:
             pass
@@ -642,7 +793,6 @@ class ServerContentMixin:
             self._backup_progress = None
         if success:
             try:
-                from sound_manager import SoundManager
                 SoundManager.get_instance().play_levelup()
             except Exception:
                 pass
@@ -650,7 +800,6 @@ class ServerContentMixin:
             self.refresh_backup_list()
         else:
             try:
-                from sound_manager import SoundManager
                 SoundManager.get_instance().play_error()
             except Exception:
                 pass
@@ -692,7 +841,6 @@ class ServerContentMixin:
         )
         if reply == QMessageBox.Yes:
             try:
-                from sound_manager import SoundManager
                 SoundManager.get_instance().play_click()
             except Exception:
                 pass
@@ -779,7 +927,6 @@ class ServerContentMixin:
         self._set_restore_lock(False)
         if success:
             try:
-                from sound_manager import SoundManager
                 SoundManager.get_instance().play_levelup()
             except Exception:
                 pass
@@ -792,7 +939,6 @@ class ServerContentMixin:
             QMessageBox.information(self, tx("Restore complete", "Geri yükleme tamamlandı"), message)
         else:
             try:
-                from sound_manager import SoundManager
                 SoundManager.get_instance().play_error()
             except Exception:
                 pass
@@ -820,6 +966,10 @@ class ServerContentMixin:
 
     def on_search_finished(self, results):
         self.btn_search_mod.setEnabled(True)
+        if results is None:
+            self.lbl_mod_status.setText(tx("Could not reach Modrinth. Check your internet connection.",
+                                           "Modrinth'e ulaşılamadı. İnternet bağlantını kontrol et."))
+            return
         if not results:
             self.lbl_mod_status.setText(tx("No results found.", "Sonuç bulunamadı."))
             return
@@ -837,12 +987,11 @@ class ServerContentMixin:
             self.mod_result_list.addItem(list_item)
 
     def download_modrinth_project(self):
-        if not self.server_dir: return
+        if not self.server_dir or self._backup_in_progress(): return
         lang = getattr(self, "lang", "tr")
         selected = self.mod_result_list.currentItem()
         if not selected:
             try:
-                from sound_manager import SoundManager
                 SoundManager.get_instance().play_error()
             except Exception:
                 pass
@@ -854,7 +1003,6 @@ class ServerContentMixin:
             return
             
         try:
-            from sound_manager import SoundManager
             SoundManager.get_instance().play_click()
         except Exception:
             pass
@@ -879,21 +1027,20 @@ class ServerContentMixin:
         self.btn_download_mod.setEnabled(True)
         if success:
             try:
-                from sound_manager import SoundManager
                 SoundManager.get_instance().play_levelup()
             except Exception:
                 pass
-            self.lbl_mod_status.setText(tx("Download completed!", "İndirme tamamlandı!"))
+            note = message.partition("\n")[2]  # a warning, or the required mods that came along
+            self.lbl_mod_status.setText(" ".join([tx("Download completed!", "İndirme tamamlandı!"), *note.split()]))
             self.log(tx(f"[INFO] {message}", f"[BİLGİ] {message}"))
             self.refresh_installed_mods_list()
             self.update_dashboard_cards()
         else:
             try:
-                from sound_manager import SoundManager
                 SoundManager.get_instance().play_error()
             except Exception:
                 pass
-            self.lbl_mod_status.setText(tx("Download failed!", "İndirme başarısız!"))
+            self.lbl_mod_status.setText(" ".join([tx("Download failed!", "İndirme başarısız!"), *message.split()]))
             self.log(tx(f"[ERROR] {message}", f"[HATA] {message}"))
 
     def _installed_mod_files(self) -> list[str]:
@@ -1016,7 +1163,9 @@ class ServerContentMixin:
         if not self.server_dir:
             self.log(tx("[ERROR] Please select or create a server first.", "[HATA] Lütfen önce bir sunucu seçin veya oluşturun."))
             return
-            
+        if self._backup_in_progress():
+            return
+
         dialog = ServerSoftwareDialog(self, self.server_dir)
         dialog.exec()
         self.update_dashboard_cards()

@@ -135,6 +135,14 @@ class AuthTests(unittest.TestCase):
         acct = create_offline_account(" Alex ")
         self.assertEqual((acct["name"], acct["type"], len(acct["id"])), ("Alex", "offline", 32))
         self.assertEqual(acct, create_offline_account("Alex"))  # same name, same UUID (keeps world data)
+        self.assertEqual(create_offline_account("Steve")["id"], "5627dd98e6be3c21b8a8e92344183641")  # Minecraft's own rule
+
+    def test_offline_account_keeps_the_old_uuid_while_a_world_uses_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            data = os.path.join(d, "saves", "W [1]", "playerdata")
+            _write(os.path.join(data, "0550532a-7bdf-3ae6-902f-d9f724b94386.dat"), "x")
+            self.assertEqual(create_offline_account("Steve", [d])["id"], "0550532a7bdf3ae6902fd9f724b94386")
+            self.assertNotEqual(create_offline_account("Alex", [d])["id"], create_offline_account("Steve", [d])["id"])
 
 
 class _Reply:

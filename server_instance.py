@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import filecmp
+import html
 import json
 import os
 import re
 import shutil
 from dataclasses import dataclass
+from itertools import groupby
 from pathlib import Path
 from typing import Optional
 
@@ -31,6 +33,10 @@ DEFAULT_SERVER_PROPERTIES = (
     "max-tick-time=-1\n"
 )
 
+# Old server.properties files store these as numbers
+_DIFFICULTIES = {"0": "peaceful", "1": "easy", "2": "normal", "3": "hard"}
+_GAMEMODES = {"0": "survival", "1": "creative", "2": "adventure", "3": "spectator"}
+
 CLIENT_MODS_BLACKLIST = (
     "sodium",
     "embeddium",
@@ -47,6 +53,89 @@ CLIENT_MODS_BLACKLIST = (
     "crashassistant",
     "memorysweep",  # declares both sides but keeps loading client classes on a server (log spam every second)
 )
+
+
+# Folders besides mods/ that change how a modpack plays: KubeJS keeps recipes and whole items in kubejs/.
+PACK_DIRS = ("config", "kubejs", "defaultconfigs")
+
+# Section-sign colour codes of the game, as the server list draws them.
+MOTD_COLORS = dict(zip("0123456789abcdef", (
+    "#000000", "#0000AA", "#00AA00", "#00AAAA", "#AA0000", "#AA00AA", "#FFAA00", "#AAAAAA",
+    "#555555", "#5555FF", "#55FF55", "#55FFFF", "#FF5555", "#FF55FF", "#FFFF55", "#FFFFFF")))
+MOTD_STYLES = {"l": "font-weight:700", "o": "font-style:italic", "n": "text-decoration:underline", "m": "text-decoration:line-through"}
+
+
+def escape_property(value: str) -> str:
+    """Java .properties escaping in plain ASCII: servers before 1.20 read the file as Latin-1 and garble Turkish letters."""
+    out = value.replace("\\", "\\\\").replace("\n", "\\n")
+    units = out.encode("utf-16-be")
+    out = "".join(chr(u) if u < 128 else f"\\u{u:04X}" for u in (units[i] << 8 | units[i + 1] for i in range(0, len(units), 2)))
+    return "\\" + out if out.startswith(" ") else out
+
+
+def unescape_property(value: str) -> str:
+    """Undo Java's escaping: the server rewrites the file with "\\!", "\\n" and "\\u00A7" in it."""
+    def _one(m):
+        c = m.group(1)
+        return chr(int(c[1:], 16)) if len(c) == 5 else {"n": "\n", "t": "\t", "r": "", "f": ""}.get(c, c)
+    text = re.sub(r"\\(u[0-9a-fA-F]{4}|.)", _one, value)
+    return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")  # joins emoji halves
+
+
+def _motd_chars(line: str) -> list[tuple[int, str, str, str]]:
+    """The visible characters of a MOTD line: (index in the line, character, colour code, style codes)."""
+    chars, color, styles, i = [], "", "", 0
+    while i < len(line):
+        if line[i] == "\u00a7" and i + 1 < len(line):
+            code = line[i + 1].lower()
+            if code in MOTD_COLORS or code == "r":  # a colour also ends bold, italic and so on, like in the game
+                color, styles = code.replace("r", ""), ""
+            elif code == "k" or code in MOTD_STYLES:
+                styles += code if code not in styles else ""
+            i += 2
+            continue
+        chars.append((i, line[i], color, styles))
+        i += 1
+    return chars
+
+
+def format_motd(line: str, start: int, end: int, code: str) -> tuple[str, int, int]:
+    """Apply a colour, a style (again = off) or "r" (plain) to line[start:end], or to the whole line when that is
+    empty. Returns the new line and where the same characters are now."""
+    chars = _motd_chars(line)
+    picked = [n for n, c in enumerate(chars) if start <= c[0] < end] or list(range(len(chars)))
+    if not picked:  # nothing typed yet: what comes next gets the format
+        new = "" if code == "r" else ("" if code in MOTD_COLORS else line) + "\u00a7" + code
+        return new, len(new), len(new)
+    remove = all(code in chars[n][3] for n in picked)
+    out, last, where = "", ("", ""), []
+    for n, (_, char, color, styles) in enumerate(chars):
+        if n in picked:
+            if code == "r":
+                color = styles = ""
+            elif code in MOTD_COLORS:
+                color = code
+            else:
+                styles = styles.replace(code, "") + ("" if remove else code)
+        if (color, styles) != last:
+            added = styles[len(last[1]):] if color == last[0] and styles.startswith(last[1]) else None
+            out += "".join("\u00a7" + c for c in (added if added is not None else (color or "r") + styles))
+            last = (color, styles)
+        where.append(len(out))
+        out += char
+    return out, where[picked[0]], where[picked[-1]] + 1
+
+
+def motd_to_html(motd: str) -> str:
+    """The first two lines of a MOTD as the game's server list shows them."""
+    lines = []
+    for line in (motd.split("\n") + [""])[:2]:
+        runs = []
+        for (color, styles), run in groupby(_motd_chars(line), key=lambda c: c[2:]):
+            css = [f"color:{MOTD_COLORS.get(color, '#AAAAAA')}", *(MOTD_STYLES[s] for s in styles if s in MOTD_STYLES)]
+            runs.append(f'<span style="{";".join(css)}">{html.escape("".join(c[1] for c in run))}</span>')
+        lines.append("".join(runs) or "&nbsp;")
+    return "<br>".join(lines)
 
 
 def find_client_only_mods(mods_dir: str, names, transport=None) -> set[str]:
@@ -174,6 +263,29 @@ class ServerInstance:
         with open(os.path.join(self.server_dir, "vega_server.json"), "w", encoding="utf-8") as f:
             json.dump({"ram_gb": ram_gb}, f)
 
+    @property
+    def icon_path(self) -> str:
+        return os.path.join(self.server_dir, "server-icon.png")
+
+    def write_icon(self, image_path: str) -> bool:
+        """Save any picture as the 64x64 PNG the game asks for, cropped to a square. False when it is not a picture."""
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QImageReader
+        reader = QImageReader(image_path)
+        reader.setDecideFormatFromContent(True)
+        reader.setAutoTransform(True)  # phone photos carry their rotation separately
+        image = reader.read()
+        if image.isNull():
+            return False
+        pixel_art = max(image.width(), image.height()) <= 64
+        image = image.scaled(64, 64, Qt.KeepAspectRatioByExpanding, Qt.FastTransformation if pixel_art else Qt.SmoothTransformation)
+        image = image.copy((image.width() - 64) // 2, (image.height() - 64) // 2, 64, 64)
+        tmp = self.icon_path + ".tmp"
+        if not image.save(tmp, "PNG"):
+            raise OSError(f"Could not write {self.icon_path}")
+        os.replace(tmp, self.icon_path)
+        return True
+
     def has_launch_artifact(self) -> bool:
         if not self.server_dir or not os.path.exists(self.server_dir):
             return False
@@ -241,15 +353,21 @@ class ServerInstance:
                 return [f for f in filenames if f in skip]
 
             shutil.copytree(mods_dir, target_mods, dirs_exist_ok=True, ignore=_ignore_client_mods)
+            self._write_synced_mods(f for f in os.listdir(mods_dir) if os.path.isfile(os.path.join(target_mods, f)))
         else:
             os.makedirs(target_mods, exist_ok=True)
 
-        config_dir = os.path.join(c_dir, "config")
-        target_config = os.path.join(self.server_dir, "config")
-        if os.path.exists(config_dir):
-            shutil.copytree(config_dir, target_config, dirs_exist_ok=True)
-        else:
-            os.makedirs(target_config, exist_ok=True)
+        os.makedirs(os.path.join(self.server_dir, "config"), exist_ok=True)
+        for name in PACK_DIRS:
+            source = os.path.join(c_dir, name)
+            if os.path.isdir(source):
+                shutil.copytree(source, os.path.join(self.server_dir, name), dirs_exist_ok=True)
+
+    def _write_synced_mods(self, names) -> None:
+        path = os.path.join(self.server_dir, "vega_synced_mods.json")
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(sorted(names), f)
+        os.replace(path + ".tmp", path)
 
     def sync_mods_from_client(self, client_dir: str | Path) -> SyncDiff:
         c_mods = os.path.join(str(client_dir), "mods")
@@ -259,6 +377,7 @@ class ServerInstance:
         if os.path.exists(c_mods + ".old_bak") and not os.path.exists(c_mods + ".old_bak.done"):
             return SyncDiff(0, 0)  # a modpack update is running: mods/ is incomplete, and a world loses missing mods' blocks
 
+        mods_folder_lost = not os.path.isdir(s_mods)
         os.makedirs(s_mods, exist_ok=True)
         client_mods = set(os.listdir(c_mods))
         server_mods = set(os.listdir(s_mods))
@@ -289,6 +408,9 @@ class ServerInstance:
                 synced = set(json.load(f))
         except (OSError, ValueError, TypeError):
             synced = set()
+        # Copied before, gone from the server but still in the client: the user removed or replaced it here, so it stays out.
+        # shortcut: remembered by file name, so a client update of that mod brings it back; compare mod ids if that annoys
+        removed_here = set() if mods_folder_lost else (synced & client_mods) - server_mods
         still_there = set()
         if client_mods:
             for f_name in (synced & server_mods) - client_mods - server_bad:
@@ -301,7 +423,7 @@ class ServerInstance:
             still_there = synced & server_mods  # an emptied client folder is more likely a broken profile
 
         for f_name in client_mods:
-            if f_name in client_skip:
+            if f_name in client_skip or f_name in removed_here:
                 continue
             c_path = os.path.join(c_mods, f_name)
             s_path = os.path.join(s_mods, f_name)
@@ -320,11 +442,10 @@ class ServerInstance:
                 except Exception:
                     pass
 
-        now_synced = still_there | {
+        now_synced = still_there | removed_here | {
             f for f in client_mods - client_skip if os.path.isfile(os.path.join(s_mods, f))
         }
-        with open(synced_file, "w", encoding="utf-8") as f:
-            json.dump(sorted(now_synced), f)
+        self._write_synced_mods(now_synced)
         return SyncDiff(added=added, removed=removed)
 
     def is_world_locked(self) -> bool:
@@ -363,19 +484,19 @@ class ServerInstance:
                 except Exception:
                     pass
             elif key == "difficulty" and val:
-                props.difficulty = val
+                props.difficulty = _DIFFICULTIES.get(val, val.lower())
             elif key == "online-mode":
                 props.online_mode = val.lower() != "false"
             elif key == "pvp":
                 props.pvp = val.lower() == "true"
             elif key == "level-seed":
-                props.level_seed = val
+                props.level_seed = unescape_property(val)
             elif key == "level-name":
-                props.level_name = val
+                props.level_name = unescape_property(val)
             elif key == "gamemode" and val:
-                props.gamemode = val
+                props.gamemode = _GAMEMODES.get(val, val.lower())
             elif key == "motd":
-                props.motd = val
+                props.motd = unescape_property(val)
             elif key == "spawn-protection":
                 try:
                     props.spawn_protection = int(val)
@@ -414,10 +535,10 @@ class ServerInstance:
             "difficulty": str(props.difficulty),
             "online-mode": online_str,
             "pvp": pvp_str,
-            "level-seed": seed,
-            "level-name": lvl,
+            "level-seed": escape_property(seed),
+            "level-name": escape_property(lvl),
             "gamemode": str(props.gamemode),
-            "motd": str(props.motd),
+            "motd": escape_property(str(props.motd)),
             "spawn-protection": str(props.spawn_protection),
             "simulation-distance": str(props.simulation_distance),
         }
@@ -445,8 +566,11 @@ class ServerInstance:
             if k not in handled_keys:
                 updated_lines.append(f"{k}={v}\n")
 
-        with open(props_file, "w", encoding="utf-8") as f:
+        # A full disk or a crash halfway must not leave an empty server.properties
+        tmp_path = f"{props_file}.tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
             f.writelines(updated_lines)
+        os.replace(tmp_path, props_file)
 
     def read_raw_properties(self) -> dict[str, str]:
         """Read all raw key-value pairs from server.properties into a dictionary."""

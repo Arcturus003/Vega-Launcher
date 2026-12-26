@@ -55,6 +55,12 @@ def _subdirs(*parts) -> list[str]:
 
 def detect_pack_runtime(server_dir: str) -> tuple[Optional[str], Optional[str], Optional[str]]:
     """Return (mc_version, dependency_key, loader_version); dependency_key None means vanilla client."""
+    from runtime_provisioner import RuntimeProvisioner
+    active = RuntimeProvisioner.active_server_engine(server_dir)
+    if active and active.mc_version:
+        key = {"forge": "forge", "neoforge": "neoforge", "fabric": "fabric-loader"}.get(active.loader)
+        if not key or active.loader_version:
+            return active.mc_version, key, active.loader_version if key else None
     libs = os.path.join(server_dir, "libraries")
     dep_key, loader_version, forge_mc = None, None, None
     for key, parts in _LOADER_LIBS:
@@ -166,11 +172,17 @@ def build_join_pack(server_dir: str, server_name: str, address: str, out_path: s
 
     tmp_path = out_path + ".part"
     try:
-        with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as z:
+        with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED, strict_timestamps=False) as z:
             z.writestr("modrinth.index.json", json.dumps(index, indent=2, ensure_ascii=False))
             z.writestr("overrides/servers.dat", write_servers_dat([(server_name, address)]))
             for name, path in bundled:
                 z.write(path, f"overrides/mods/{name}")
+            # KubeJS items must exist on both sides. The rest of kubejs/ (server scripts, web server password) stays home.
+            for sub in ("startup_scripts", "client_scripts", "assets"):
+                for root, _dirs, names in os.walk(os.path.join(server_dir, "kubejs", sub)):
+                    for name in names:
+                        path = os.path.join(root, name)
+                        z.write(path, "overrides/" + os.path.relpath(path, server_dir).replace(os.sep, "/"))
         os.replace(tmp_path, out_path)
     finally:
         if os.path.exists(tmp_path):

@@ -6,7 +6,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from PySide6.QtCore import Qt, Signal, QTimer, QSize
+from PySide6.QtCore import QEvent, Qt, Signal, QTimer, QSize
 from PySide6.QtWidgets import (
     QWidget,
     QVBoxLayout,
@@ -25,6 +25,7 @@ from PySide6.QtGui import QPixmap
 from mod_manager import (
     ModrinthSearchThread,
     ProjectDetailsThread,
+    pick_pack_version,
     DEFAULT_CATALOG,
     DEFAULT_CURSEFORGE_CATALOG,
 )
@@ -37,6 +38,7 @@ from card_widget import (
     _chip_style,
     _extract_loaders,
     _render_rounded_pixmap,
+    elide_lines,
 )
 from i18n import tx, is_en
 
@@ -429,7 +431,8 @@ class DetailPanel(QWidget):
         self.img_threads = []
         self.image_cache = {}
         self.lang = "tr"
-        self.selected_ram = 6144
+        from settings_page import get_total_ram_gb
+        self.selected_ram = 6144 if (get_total_ram_gb() or 16) >= 10 else 4096  # leave Windows 4 GB
         self._loaded_thumb_urls = set()
         self._current_gallery_urls = set()
 
@@ -522,6 +525,7 @@ class DetailPanel(QWidget):
         self.content_scroll.setWindowFlags(Qt.Widget)
         self.content_scroll.setWidgetResizable(True)
         self.content_scroll.setFrameShape(QFrame.NoFrame)
+        self.content_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.content_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
 
         self.content_widget = QWidget(self.content_scroll)
@@ -634,6 +638,8 @@ class DetailPanel(QWidget):
         self.modpack_settings_layout.addWidget(self.lbl_ver_header)
 
         self.version_combo = QComboBox(self.modpack_settings_widget)
+        self.version_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)  # long names must not widen the drawer
+        self.version_combo.setMinimumContentsLength(10)
         self.version_combo.setWindowFlags(Qt.Widget)
         self.version_combo.setFixedHeight(34)
         self.modpack_settings_layout.addWidget(self.version_combo)
@@ -883,7 +889,8 @@ class DetailPanel(QWidget):
 
         # Add tags as flat obsidian chips
         categories = data.get("categories", [])
-        for cat in categories[:4]:
+        # two fit the drawer's width; the loader matters most
+        for cat in sorted(categories, key=lambda c: str(c).strip().lower() not in _LOADER_META)[:2]:
             c_low = str(cat).strip().lower()
             if c_low in ("modpack", "minecraft"):
                 continue
@@ -927,9 +934,13 @@ class DetailPanel(QWidget):
         self._api_threads.append(thread)
         _track_browser_thread(thread)
         thread.task_finished.connect(self.on_details_loaded)
+        thread.load_failed.connect(self.on_details_failed)
         thread.start()
 
-    show_project = update_info
+    def on_details_failed(self, project_id):
+        if self.current_project and str(self.current_project.get("project_id")) == project_id:
+            self.main_gallery_preview.setText(tx("Details could not be loaded.\nCheck your internet connection.",
+                                                 "Ayrıntılar yüklenemedi.\nİnternet bağlantını kontrol et."))
 
     def on_details_loaded(self, details):
         if not self.current_project:
@@ -961,9 +972,13 @@ class DetailPanel(QWidget):
                     extra.append(f"MC {mc_str}")
                 if ldr_str:
                     extra.append(ldr_str)
+                if ver.get("version_type") in ("alpha", "beta"):
+                    extra.append(ver["version_type"])
                 if extra:
                     label += f" ({' • '.join(extra)})"
                 self.version_combo.addItem(label, ver)
+            if self.current_project.get("project_type", "modpack") == "modpack":
+                self.version_combo.setCurrentIndex(versions_list[:30].index(pick_pack_version(versions_list[:30])))
         else:
             self.version_combo.addItem(tx("Default / Latest", "Varsayılan / En Güncel"), None)
 
@@ -1001,10 +1016,19 @@ class DetailPanel(QWidget):
                 else:
                     thread = ImageLoaderThread(url)
                     thread.loaded_with_url.connect(self.on_image_loaded)
+                    thread.finished.connect(self._on_image_thread_finished)
                     self.img_threads.append(thread)
                     thread.start()
         else:
             self.main_gallery_preview.setText(tx("No Images Available", "Görsel Bulunmuyor"))
+
+    def _on_image_thread_finished(self):
+        """A failed image sends nothing: once none of this project's is left, stop saying "Loading"."""
+        urls = self._current_gallery_urls
+        if getattr(self.sender(), "url", None) not in urls or any(t.url in urls and t.isRunning() for t in self.img_threads):
+            return
+        if self.main_gallery_preview.pixmap().isNull():
+            self.main_gallery_preview.setText(tx("No Images Available", "Görsel Bulunmuyor", self.lang))
 
     def on_image_loaded(self, url, data_bytes):
         if url not in self._current_gallery_urls:
@@ -1071,7 +1095,6 @@ class DetailPanel(QWidget):
             return
         payload = dict(self.current_project)
         payload["selected_ram"] = self.selected_ram
-        payload["ram"] = self.selected_ram
         selected_ver = self.version_combo.currentData()
         # detaylar henüz yüklenmediyse combo önceki projenin sürümünü taşıyor olabilir
         cur_id = payload.get("project_id") or payload.get("id")
@@ -1079,7 +1102,6 @@ class DetailPanel(QWidget):
         if ver_pid is not None and cur_id and str(ver_pid) != str(cur_id):
             selected_ver = None
         if selected_ver:
-            payload["selected_version"] = selected_ver
             payload["selected_version_obj"] = selected_ver
         target_pid = payload.get("target_profile_id")
         if target_pid and payload.get("project_type") != "modpack":
@@ -1123,7 +1145,6 @@ _MODRINTH_CACHE_TTL = 900  # 15 minutes TTL for instant 0ms tab switching
 class ModrinthBrowser(QWidget):
     item_selected = Signal(object)
     update_item_requested = Signal(object)
-    install_local_requested = Signal()
     selection_cleared = Signal()
 
     # Bir kartın rahat sığdığı genişlik (kart min ~220px + ızgara boşluğu).
@@ -1244,6 +1265,7 @@ class ModrinthBrowser(QWidget):
                 "background: transparent;"
                 "border: none;"
             )
+            self.featured_title_lbl.setMinimumWidth(1)  # a long pack name must not widen the window
             banner_info.addWidget(self.featured_title_lbl)
 
             self.featured_desc_lbl = QLabel("", self.featured_banner)
@@ -1257,6 +1279,7 @@ class ModrinthBrowser(QWidget):
                 "border: none;"
             )
             self.featured_desc_lbl.setMaximumHeight(40)
+            self.featured_desc_lbl.installEventFilter(self)
             banner_info.addWidget(self.featured_desc_lbl)
             banner_info.addStretch(1)
 
@@ -1357,7 +1380,9 @@ class ModrinthBrowser(QWidget):
         self.version_combo.setFixedHeight(34)
         self.version_combo.addItem("Sürüm: Otomatik", "detect")
         self.version_combo.addItem("Sürüm: Tüm Sürümler", "all")
-        for v in ["1.21.4", "1.21.3", "1.21.2", "1.21.1", "1.21", "1.20.6", "1.20.4", "1.20.2", "1.20.1", "1.20", "1.19.4", "1.19.2", "1.18.2", "1.16.5", "1.12.2", "1.7.10"]:
+        for v in ["26.4.1", "26.4", "26.3", "26.2", "26.1.2", "26.1.1", "26.1",
+                  "1.21.11", "1.21.10", "1.21.9", "1.21.8", "1.21.7", "1.21.6", "1.21.5", "1.21.4", "1.21.3", "1.21.2", "1.21.1", "1.21", "1.20.6", "1.20.4", "1.20.2", "1.20.1", "1.20",
+                  "1.19.4", "1.19.2", "1.18.2", "1.16.5", "1.12.2", "1.7.10"]:
             self.version_combo.addItem(f"Sürüm: {v}", v)
         self.version_combo.currentIndexChanged.connect(lambda x=None: self.search())
         top_row.addWidget(self.version_combo)
@@ -1686,7 +1711,8 @@ class ModrinthBrowser(QWidget):
         downloads = pack_copy.get("downloads") or 0
 
         self.featured_title_lbl.setText(title)
-        self.featured_desc_lbl.setText(desc)
+        self._featured_desc = desc
+        self._relayout_featured_text()
         self.featured_detail_btn.setEnabled(True)
 
         if latest_ver:
@@ -1726,6 +1752,19 @@ class ModrinthBrowser(QWidget):
                 self._featured_img_threads.append(th)
                 _track_browser_thread(th)
                 th.start()
+
+    def _relayout_featured_text(self):
+        lbl, title = self.featured_desc_lbl, self.featured_title_lbl
+        width = lbl.width() if lbl.width() > 100 else 0  # not laid out yet: full text until the first resize
+        name = (self._featured_pack or {}).get("title")
+        if name:
+            title.setText(elide_lines(name, title.fontMetrics(), width, max_lines=1))
+        lbl.setText(elide_lines(getattr(self, "_featured_desc", ""), lbl.fontMetrics(), width))
+
+    def eventFilter(self, obj, event):
+        if obj is getattr(self, "featured_desc_lbl", None) and event.type() == QEvent.Resize:
+            self._relayout_featured_text()
+        return super().eventFilter(obj, event)
 
     def _on_featured_icon_loaded(self, url: str, data_bytes: bytes):
         if url != getattr(self, "_featured_icon_url", None) or not hasattr(self, "featured_icon_lbl"):
@@ -1876,6 +1915,13 @@ class ModrinthBrowser(QWidget):
         if not isinstance(pdata, dict) or not pdata.get("path"):
             return set()
         return scan_installed_entries(pdata["path"], self.project_type)
+
+    def refresh_update_buttons(self):
+        """Show "Update" on the cards of packs that a profile has in an older version."""
+        profs = self._get_window_profiles()
+        updatable = {profs[pid].get("project_id") for pid in getattr(self.window(), "available_updates", {}) if pid in profs}
+        for card in self.cards:
+            card.update_btn.setVisible(card.data.get("project_id") in updatable)
 
     def refresh_installed_badges(self):
         if self.project_type not in ("mod", "shader"):
@@ -2165,7 +2211,7 @@ class ModrinthBrowser(QWidget):
         if self.current_version != v or getattr(self, "current_loader", None) != ldr or len(self.cards) == 0:
             self.current_version = v
             self.current_loader = ldr
-            self.load_trending()
+            self.search()
         else:
             self.refresh_installed_badges()
 
@@ -2201,38 +2247,6 @@ class ModrinthBrowser(QWidget):
             return version
         return None
 
-    def load_trending(self):
-        source = getattr(self, "current_source", "modrinth")
-        catalog = DEFAULT_CURSEFORGE_CATALOG if source == "curseforge" else DEFAULT_CATALOG
-        version = self.get_active_version()
-        loader = self.get_active_loader()
-        sort_index = self.sort_combo.currentData() if hasattr(self, "sort_combo") else "downloads"
-        limit = self._take_result_limit()
-        cache_key = (source, self.project_type, "", sort_index, version, loader, self.current_category, limit)
-        if self._populate_from_cache(cache_key):
-            return
-
-        self.clear_grid()
-        loading_lbl = QLabel(tx("Loading...", "Yükleniyor..."), parent=self.grid_container)
-        loading_lbl.setAlignment(Qt.AlignCenter)
-        loading_lbl.setStyleSheet("font-family: 'Segoe UI', sans-serif; color: #94A3B8; font-size: 13px; font-weight: 600; margin-top: 40px; background: transparent; border: none;")
-        self.grid_layout.addWidget(loading_lbl, 0, 0, 1, self.columns)
-
-        if not hasattr(self, "_search_threads"):
-            self._search_threads = []
-
-        self._search_threads = [t for t in self._search_threads if t.isRunning()]
-
-        thread = ModrinthSearchThread("", self.project_type, sort_index, limit, version, loader, self.current_category, catalog=catalog)
-        thread._cache_key = cache_key
-        self._search_epoch = getattr(self, "_search_epoch", 0) + 1
-        thread._search_epoch = self._search_epoch
-        thread.search_finished.connect(self.on_search_finished)
-        self._search_threads.append(thread)
-        _track_browser_thread(thread)
-        self._search_thread = thread
-        thread.start()
-
     PAGE_SIZE = 24
     MAX_RESULTS = 96  # one Modrinth request tops out at 100 hits
 
@@ -2261,10 +2275,6 @@ class ModrinthBrowser(QWidget):
 
     def search(self):
         query = self.search_input.text().strip()
-        if not query and not self.current_category:
-            self.load_trending()
-            return
-
         source = getattr(self, "current_source", "modrinth")
         catalog = DEFAULT_CURSEFORGE_CATALOG if source == "curseforge" else DEFAULT_CATALOG
         version = self.get_active_version()
@@ -2337,8 +2347,6 @@ class ModrinthBrowser(QWidget):
             item = self.grid_layout.takeAt(0)
             if item.widget():
                 w = item.widget()
-                if hasattr(w, "cleanup"):
-                    w.cleanup()
                 w.hide()
                 w.deleteLater()
         self.cards = []
@@ -2393,6 +2401,7 @@ class ModrinthBrowser(QWidget):
                     card.update_clicked.connect(self.update_item_requested.emit)
                 self.cards.append(card)
                 self.grid_layout.addWidget(card, i // cols, i % cols)
+            self.refresh_update_buttons()
             if end_idx < len(results):
                 QTimer.singleShot(10, lambda: render_chunk(end_idx))
 

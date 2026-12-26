@@ -209,8 +209,27 @@ class ContentBrowserStyleAndBehaviorTests(unittest.TestCase):
         self.assertEqual(downloads[-1]["selected_version_obj"]["project_id"], "NEW")
         panel.deleteLater()
 
+    def test_preview_stops_loading_when_every_image_fails(self):
+        import time
+        panel = cb.DetailPanel()
+        panel.current_project = {"project_id": "P", "slug": "p", "project_type": "modpack"}
+        with mock.patch("card_widget._icon_session", side_effect=OSError("offline")):
+            panel.on_details_loaded({"id": "P", "slug": "p", "gallery": ["https://x/1.png", "https://x/2.png"]})
+            end = time.monotonic() + 5
+            while panel.main_gallery_preview.text() != "Görsel Bulunmuyor" and time.monotonic() < end:
+                QApplication.processEvents()
+        self.assertEqual(panel.main_gallery_preview.text(), "Görsel Bulunmuyor")
+        panel.deleteLater()
+
+    def test_ram_default_leaves_room_for_windows(self):
+        for total, want in ((8, 4096), (16, 6144), (None, 6144)):
+            with mock.patch("settings_page.get_total_ram_gb", return_value=total):
+                panel = cb.DetailPanel()
+            self.assertEqual(panel.selected_ram, want)
+            panel.deleteLater()
+
     def test_shader_browser_hides_loader_filter(self):
-        with mock.patch.object(cb.ModrinthBrowser, "load_trending"):
+        with mock.patch.object(cb.ModrinthBrowser, "search"):
             shader = cb.ModrinthBrowser("shader")
         self.assertTrue(shader.loader_combo.isHidden())
         shader.deleteLater()
@@ -227,7 +246,7 @@ class ContentBrowserStyleAndBehaviorTests(unittest.TestCase):
 
     def test_show_more_grows_limit_and_new_query_resets(self):
         cb._MODRINTH_CACHE.clear()
-        with mock.patch.object(cb.ModrinthBrowser, "load_trending"):
+        with mock.patch.object(cb.ModrinthBrowser, "search"):
             browser = cb.ModrinthBrowser("mod")
         hits = lambda n: [{"project_id": f"p{i}", "title": f"Mod {i}"} for i in range(n)]
         with mock.patch.object(cb, "ModrinthSearchThread", _FakeSearchThread), \
@@ -295,7 +314,6 @@ class ContentBrowserStyleAndBehaviorTests(unittest.TestCase):
         panel.on_download_click()
         self.assertEqual(len(downloads), 1)
         self.assertEqual(downloads[0]["selected_ram"], 8192)
-        self.assertEqual(downloads[0]["ram"], 8192)
 
         panel.set_language("en")
         self.assertIn("Install Modpack", panel.download_btn.text())

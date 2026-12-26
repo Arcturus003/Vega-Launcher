@@ -3,13 +3,13 @@ import time
 from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidgetItem,
                                QMessageBox, QPushButton, QVBoxLayout, QWidget, QFrame)
 from PySide6.QtCore import Qt, QSize, QTimer
-from PySide6.QtGui import QColor
 from server_console_parser import ServerConsoleParser
 from server_process_coordinator import ServerProcessCoordinator
 from i18n import tx
 
 _RE_ANSI_AND_MC = re.compile(r'\x1b\[[0-9;]*[A-Za-z]|§[0-9a-fk-orA-FK-OR]')
-_RE_TPS_OUTPUT = re.compile(r'TPS from last 1m,\s*5m,\s*15m:\s*\*?(\d+(?:\.\d+)?)', re.IGNORECASE)
+# Purpur puts a 5-second value first; the 1-minute one is group 2 either way
+_RE_TPS_OUTPUT = re.compile(r'TPS from last (5s,\s*)?1m,\s*5m,\s*15m:\s*(?(1)\*?[\d.]+,\s*)\*?(\d+(?:\.\d+)?)', re.IGNORECASE)
 _RE_TPS_FOLLOWUP = re.compile(r'^(?:Current Memory Usage:|Tick durations|\s*tps<--\[HERE\])', re.IGNORECASE)
 _RE_UNKNOWN_CMD = re.compile(r'Unknown(?: or incomplete)? command', re.IGNORECASE)
 _RE_BUKKIT_BANNER = re.compile(
@@ -27,7 +27,7 @@ def parse_tps_line(text: str):
     if not m:
         return None
     try:
-        return float(m.group(1))
+        return float(m.group(2))
     except ValueError:
         return None
 
@@ -75,6 +75,17 @@ class ServerConsoleMixin:
         widget.appendHtml(colored_html)
         if sb is not None:
             sb.setValue(sb.maximum() if autoscroll else prev_val)
+
+    def _schedule_filter_counts(self):
+        """Recount at most four times a second: it reads the whole history, and a modpack start logs thousands of lines."""
+        timer = getattr(self, "_filter_count_timer", None)
+        if timer is None:
+            timer = self._filter_count_timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.setInterval(250)
+            timer.timeout.connect(self._update_filter_counts)
+        if not timer.isActive():
+            timer.start()
 
     def _update_filter_counts(self):
         if not hasattr(self, "chk_info"):
@@ -219,8 +230,7 @@ class ServerConsoleMixin:
             return
         self._update_tps_card()
         if getattr(self, "_supports_tps_cmd", False):
-            self._send_server_command("tps")
-            self._last_user_cmd_at = 0.0  # the send above set it; the poll itself is not a "user" command
+            self.server_thread.send_command("tps", echo=False)
             self._silent_tps_started_at = time.monotonic()
             self._pending_silent_tps_until = self._silent_tps_started_at + 5.0
 
@@ -268,7 +278,7 @@ class ServerConsoleMixin:
 
         events = self.process_coordinator.handle_stdout_line(text)
         self._log_history = self.console_parser.history
-        self._update_filter_counts()
+        self._schedule_filter_counts()
 
         for ev in events:
             if ev.event_type == "tunnel_detected":
@@ -487,7 +497,6 @@ class ServerConsoleMixin:
             item = QListWidgetItem(f"[{tag}] {st.name}")
             item.setData(Qt.UserRole, st.name)
             item.setSizeHint(QSize(0, 40))
-            item.setForeground(QColor(0, 0, 0, 0))
             self.player_list.addItem(item)
             self.player_list.setItemWidget(item, self._make_player_row_widget(st.name, st.online, st.op, compact=False))
 

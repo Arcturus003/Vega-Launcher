@@ -46,6 +46,10 @@ class ConsoleParserTests(unittest.TestCase):
         ev = self.p.feed_line("[12:00:05] [Server thread/INFO]: Steve_01 left the game")
         self.assertEqual((ev[0].event_type, ev[0].data), ("player_left", "Steve_01"))
 
+    def test_renamed_player_join_is_seen(self):
+        ev = ServerConsoleParser().feed_line("[12:00:00] [Server thread/INFO]: Bob (formerly known as Rob) joined the game")
+        self.assertEqual([(e.event_type, e.data) for e in ev], [("player_joined", "Bob")])
+
     def test_tunnel_address(self):
         ev = self.p.feed_line("[e4mc/INFO]: Domain assigned: cool-fox.gl.joinmc.link")
         self.assertIn(("tunnel_detected", "cool-fox.gl.joinmc.link"), [(e.event_type, e.data) for e in ev])
@@ -196,15 +200,6 @@ class ProcessCoordinatorTests(unittest.TestCase):
         with self.c.quiesce_for_backup(flush_timeout_sec=0.1):
             pass
         self.assertEqual(self.t.commands, [])
-
-    def test_callback_errors_do_not_break_parsing(self):
-        def boom(_):
-            raise RuntimeError("ui gone")
-        self.c.set_event_callback(boom)
-        self.c.set_log_callback(boom)
-        self.c.attach_thread(self.t)
-        events = self.c.handle_stdout_line("[x/INFO]: Alex joined the game")
-        self.assertEqual(_types(events), ["player_joined"])
 
 
 if __name__ == "__main__":

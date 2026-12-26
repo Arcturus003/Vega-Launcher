@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import tempfile
+import time
 import unittest
 import zipfile
 from unittest import mock
@@ -44,6 +45,9 @@ class _Transport:
 
     def get_latest_version_file(self, project_id, game_version=None, loader=None):
         return {"url": "https://cdn/f", "filename": self.filename, "version_id": "v2"}
+
+    def get_project_versions(self, project_id, game_version=None, loader=None):
+        return [{"id": "v2", "files": [{"url": "https://cdn/f", "filename": self.filename}]}]
 
     def download_file(self, url, dest):
         self.downloads.append(dest)
@@ -145,12 +149,14 @@ class InstallArtifactTests(_Tmp):
             self.assertEqual((res.ok, res.conflicting_file), (False, "sodium-0.5.jar"))
             self.assertEqual(os.listdir(self.mods), ["sodium-0.5.jar"])
 
+            new = b"PK\x05\x06" + b"\0" * 18  # an empty but valid jar
+
             def download(_url, dest):
-                _write(dest, b"new")
+                _write(dest, new)
                 return True
-            info = {"url": "u", "filename": "sodium-0.6.jar", "sha1": hashlib.sha1(b"new").hexdigest()}
+            info = {"url": "u", "filename": "sodium-0.6.jar", "sha1": hashlib.sha1(new).hexdigest()}
             self.assertEqual(mm.apply_mod_updates(self.mods, {"sodium-0.5.jar": info}, download=download),
-                             ([], ["sodium-0.5.jar"]))
+                             ([], ["sodium-0.5.jar"], {}))
             self.assertEqual(os.listdir(self.mods), ["sodium-0.5.jar"])
 
     def test_disabled_mod_counts_as_installed(self):
@@ -159,6 +165,60 @@ class InstallArtifactTests(_Tmp):
         self.assertTrue(cat.install_artifact(self.root, self.policy, project_id="p").already_exists)
         self.assertTrue(cat.install_artifact(self.root, self.policy, project_id="p", overwrite=True).ok)
         self.assertEqual(os.listdir(self.mods), ["sodium-0.6.jar"])
+
+    def test_same_mod_under_another_file_name_is_not_doubled(self):
+        def jar(path, mod_id):
+            with zipfile.ZipFile(path, "w") as z:
+                z.writestr("fabric.mod.json", json.dumps({"id": mod_id, "provides": ["alias"]}))
+            return True
+        os.makedirs(self.mods)
+        old, new = "sodium-fabric-mc1.21-0.5.11.jar", "sodium-fabric-0.6.0+mc1.21.1.jar"
+        jar(os.path.join(self.mods, old), "sodium")
+        jar(os.path.join(self.mods, "other.jar"), "other")  # shares only an alias: stays
+        t = _Transport(filename=new)
+        t.download_file = lambda _url, dest: jar(dest, "sodium")
+        cat = ContentCatalog(transport=t)
+        res = cat.install_artifact(self.root, self.policy, project_id="p")
+        self.assertEqual((res.already_exists, res.conflicting_file), (True, old))
+        self.assertEqual(sorted(os.listdir(self.mods)), ["other.jar", old])
+        self.assertTrue(cat.install_artifact(self.root, self.policy, project_id="p", overwrite=True).ok)
+        self.assertEqual(sorted(os.listdir(self.mods)), ["other.jar", new])
+
+    def test_curseforge_packs_are_checked_on_curseforge(self):
+        cf, mr = _Transport(), _Transport()
+        cf.get_project_versions = lambda *a, **k: [{"id": "cf-new", "files": [{"url": "u", "filename": "p.zip"}]}]
+        pack = {"version_id": "old", "loader": "fabric", "game_version": "1.21.1"}
+        with mock.patch.object(mm.DEFAULT_CURSEFORGE_CATALOG, "transport", cf):
+            found = ContentCatalog(transport=mr).check_updates(
+                {"a": {**pack, "project_id": "925200"}, "b": {**pack, "project_id": "1KVo5zza"}})
+        self.assertEqual([(pid, art.version_id) for pid, art in found], [("a", "cf-new"), ("b", "v2")])
+
+    def test_packs_prefer_a_release_over_a_newer_alpha(self):
+        def versions(*types):
+            return [{"id": f"{kind}{i}", "version_type": kind, "files": [{"url": "u"}]} for i, kind in enumerate(types)]
+
+        for kinds, current, want in ((("alpha", "beta", "release", "release"), None, "release2"),
+                                     (("alpha", "beta", "release"), "alpha0", "alpha0"),    # already ahead: not sent back
+                                     (("alpha", "release", "beta"), "beta2", "release1"),
+                                     (("beta", "alpha"), None, "beta0"),
+                                     (("beta", "alpha"), "alpha1", "beta0")):
+            t = _Transport()
+            t.get_project_versions = lambda *a, _v=versions(*kinds), **k: _v
+            art = ContentCatalog(transport=t).resolve_artifact("p", CompatibilityPolicy("modpack_update", "1.21.1", "fabric"),
+                                                               current_version_id=current)
+            self.assertEqual(art.version_id, want, (kinds, current))
+        t.get_project_versions = lambda *a, **k: []
+        self.assertIsNone(ContentCatalog(transport=t).resolve_artifact("p", CompatibilityPolicy("modpack")))
+
+    def test_curseforge_offline_is_not_an_empty_result(self):
+        from curseforge_api import CurseForgeAPI
+        with mock.patch.object(CurseForgeAPI, "_get", side_effect=OSError("offline")):
+            self.assertIsNone(CurseForgeAPI.search_projects("x", "modpack"))
+            t = mm.ProjectDetailsThread("7", catalog=ContentCatalog(transport=CurseForgeAPI))
+            failed = []
+            t.load_failed.connect(failed.append)
+            t.run()
+        self.assertEqual(failed, ["7"])
 
     def test_policy(self):
         self.assertEqual(CompatibilityPolicy("mod", loader="Quilt").effective_loaders, ("quilt", "fabric"))
@@ -229,6 +289,12 @@ class DependencyTests(_Tmp):
 
 
 class ModpackTests(_Tmp):
+    def setUp(self):
+        super().setUp()
+        waits = mock.patch.object(mm, "_RETRY_WAITS", (0, 0))
+        waits.start()
+        self.addCleanup(waits.stop)
+
     def _pack(self, files, overrides=None):
         path = os.path.join(self.root, "pack.mrpack")
         with zipfile.ZipFile(path, "w") as z:
@@ -294,6 +360,194 @@ class ModpackTests(_Tmp):
         _, res = self._install(pack, True, lambda *a, **k: _Response())
         self.assertTrue(res.ok, res.message)
         self.assertEqual([read(n) for n in ("options.txt", "servers.dat", "kubejs/a.js")], [b"mine", b"mine", b"pack"])
+
+    def test_update_keeps_played_worlds_and_drops_old_scripts(self):
+        prof = os.path.join(self.root, "profile")
+        _write(os.path.join(prof, "saves", "Dunya", "level.dat"), b"played")
+        _write(os.path.join(prof, "kubejs", "server_scripts", "old.js"))
+        pack = self._pack([], {"saves/dunya/level.dat": "pack", "saves/dunya/extra.dat": "pack", "saves/Yeni/level.dat": "pack",
+                               "kubejs/server_scripts/new.js": "x"})
+        _, res = self._install(pack, True, lambda *a, **k: _Response())
+        self.assertTrue(res.ok, res.message)
+        with open(os.path.join(prof, "saves", "Dunya", "level.dat"), "rb") as f:
+            self.assertEqual(f.read(), b"played")
+        self.assertEqual(os.listdir(os.path.join(prof, "saves", "Dunya")), ["level.dat"])
+        self.assertTrue(os.path.exists(os.path.join(prof, "saves", "Yeni", "level.dat")))
+        self.assertEqual(os.listdir(os.path.join(prof, "kubejs", "server_scripts")), ["new.js"])
+
+    def test_update_drops_scripts_the_new_version_removed(self):
+        prof = os.path.join(self.root, "profile")
+        _write(os.path.join(prof, "scripts", "old.zs"))
+        _write(os.path.join(prof, "defaultconfigs", "old.toml"))
+        _, res = self._install(self._pack([], {"scripts/new.zs": "x"}), True, None)
+        self.assertTrue(res.ok, res.message)
+        self.assertEqual(os.listdir(os.path.join(prof, "scripts")), ["new.zs"])
+        self.assertFalse(os.path.exists(os.path.join(prof, "defaultconfigs")))
+
+    def test_failed_download_waits_before_it_is_tried_again(self):
+        tries = []
+
+        def get(url, **kw):
+            tries.append(time.monotonic())
+            return _Response(fail=len(tries) < 2)
+
+        with mock.patch.object(mm, "_RETRY_WAITS", (0.3, 0.3)):
+            _, res = self._install(self._pack([{"path": "mods/a.jar", "downloads": ["https://x/a.jar"]}]), False, get)
+        self.assertEqual((res.ok, res.failed_files, len(tries)), (True, (), 2))
+        self.assertGreaterEqual(tries[1] - tries[0], 0.25)
+
+    def test_pack_archive_is_tried_again(self):
+        with open(self._pack([]), "rb") as f:
+            body, tries = f.read(), []
+
+        def get(url, **kw):
+            tries.append(url)
+            return _Response(body, length=len(body) + (len(tries) == 2), fail=len(tries) == 1)  # error, cut off, whole
+
+        with mock.patch.object(mm.requests, "get", side_effect=get):
+            res = ContentCatalog(transport=_Transport(), loader_installer=_NoLoader(), mc_dir=self.root).install_modpack(
+                os.path.join(self.root, "p"), "https://x/pack.mrpack")
+        self.assertEqual((res.ok, len(tries)), (True, 3), res.message)
+
+    def test_zip_that_is_not_a_pack_is_refused(self):
+        pack = os.path.join(self.root, "x.zip")
+        with zipfile.ZipFile(pack, "w") as z:
+            z.writestr("config/some/manifest.json", '{"a": 1}')
+            z.writestr("config/other/manifest.json", "[]")
+        self.assertFalse(self._install(pack, False, None)[1].ok)
+        with zipfile.ZipFile(pack, "a") as z:  # the real one is found next to them, also when saved with a BOM
+            z.writestr("pack/manifest.json", b"\xef\xbb\xbf" + json.dumps({"minecraft": {"version": "1.21.1"}}).encode())
+        self.assertEqual(self._install(pack, False, None)[1].version_id, "1.21.1")
+
+    def test_update_drops_the_old_versions_resource_packs_only(self):
+        prof = os.path.join(self.root, "profile")
+
+        def install(n, is_update=True, fail=""):
+            files = [f"mods/m-{n}.jar", f"resourcepacks/rp-{n}.zip", f"shaderpacks/s-{n}.zip"]
+            pack = self._pack([{"path": p, "downloads": ["https://x/" + p]} for p in files])
+            return self._install(pack, is_update, lambda url, **k: _Response(fail=bool(fail) and fail in url))[1]
+
+        def packs():
+            return sorted(os.listdir(os.path.join(prof, "resourcepacks")) + os.listdir(os.path.join(prof, "shaderpacks")))
+
+        self.assertTrue(install(1, is_update=False).ok)
+        _write(os.path.join(prof, "resourcepacks", "mine", "pack.mcmeta"), b"mine")
+        _write(os.path.join(prof, "shaderpacks", "mine.zip"), b"mine")
+        before = packs()
+        self.assertFalse(install(2, fail="m-2").ok)
+        self.assertEqual(packs(), before)  # an undone update leaves nothing behind
+
+        _write(os.path.join(prof, "options.txt"), b'fov:0.5\nresourcePacks:["vanilla","file/rp-1.zip"]\n')
+        self.assertTrue(install(2).ok)
+        self.assertEqual(packs(), ["mine", "mine.zip", "rp-1.zip", "rp-2.zip", "s-2.zip"])  # rp-1 is still switched on
+        with open(os.path.join(prof, "resourcepacks", "mine", "pack.mcmeta"), "rb") as f:
+            self.assertEqual(f.read(), b"mine")
+        os.remove(os.path.join(prof, "options.txt"))
+        self.assertTrue(install(3).ok)
+        self.assertEqual(packs(), ["mine", "mine.zip", "rp-3.zip", "s-3.zip"])
+        self.assertFalse([n for n in os.listdir(prof) if ".old_bak" in n])
+
+    def test_update_keeps_shared_packs_of_a_profile_without_a_list(self):
+        prof = os.path.join(self.root, "profile")
+        _write(os.path.join(prof, "resourcepacks", "any.zip"))
+        self.assertTrue(self._install(self._pack([]), True, None)[1].ok)
+        self.assertEqual(os.listdir(os.path.join(prof, "resourcepacks")), ["any.zip"])
+
+    def test_curseforge_file_names_are_decoded(self):
+        pack = os.path.join(self.root, "cf.zip")
+        with zipfile.ZipFile(pack, "w") as z:
+            z.writestr("manifest.json", json.dumps({"minecraft": {"version": "1.21.1"}, "files": [
+                {"projectID": 1, "fileID": i} for i in (1, 2, 3)]}))
+        names = ("Stay%20True%20%2B1.zip", "..%2F..%2Fevil.jar", "what%3F.jar")
+        with mock.patch("mod_manager.CurseForgeAPI.get_file_download_url", side_effect=lambda p, f: "https://cf/" + names[f - 1]):
+            prof, res = self._install(pack, False, lambda url, **k: _Response(url=url))
+        self.assertTrue(res.ok, res.message)
+        self.assertEqual(sorted(os.listdir(os.path.join(prof, "mods"))), ["Stay True +1.zip", "evil.jar", "what_.jar"])
+
+    def test_every_missing_file_is_reported(self):
+        pack = self._pack([{"path": f"mods/{i}.jar", "downloads": [f"https://x/{i}.jar"]} for i in range(9)])
+        _, res = self._install(pack, False, lambda url, **k: _Response(fail=not url.endswith("8.jar")))
+        self.assertTrue(res.ok)
+        self.assertEqual(res.failed_files, tuple(f"{i}.jar" for i in range(8)))
+
+    def test_cancel_reaches_the_engine_install(self):
+        cancelled = []
+
+        class Backend:
+            def install_client_runtime(self, spec, mc_dir=None, on_progress=None, is_cancelled=None, lang="tr"):
+                self.lang = lang
+                cancelled.append(True)
+                if is_cancelled():
+                    raise RuntimeError("stopped")
+
+        backend, prof = Backend(), os.path.join(self.root, "p")
+        pack = os.path.join(self.root, "a.mrpack")
+        with zipfile.ZipFile(pack, "w") as z:
+            z.writestr("modrinth.index.json", json.dumps({"dependencies": {"minecraft": "1.21.1", "forge": "1"}}))
+        with mock.patch("runtime_provisioner.RuntimeProvisioner", return_value=backend):
+            res = ContentCatalog(transport=_Transport(), mc_dir=self.root).install_modpack(
+                prof, pack, is_local=True, is_cancelled=lambda: bool(cancelled), lang="en")
+        self.assertEqual((res.ok, res.message, backend.lang), (False, "Modpack installation cancelled.", "en"))
+
+    def test_offline_is_not_reported_as_no_compatible_version(self):
+        for api in (mm.ModrinthAPI, mm.CurseForgeAPI):
+            got = []
+            th = mm.DownloadModpackThread(self.root, project_id="1", policy=CompatibilityPolicy("modpack"),
+                                          catalog=ContentCatalog(transport=api), lang="en")
+            th.task_finished.connect(lambda *a: got.append(a))
+            with mock.patch.object(api, "_get", side_effect=OSError("offline")):
+                th.run()
+            self.assertIn("internet connection", got[0][1])
+
+    def test_curseforge_manifest_names_its_folder_and_engine(self):
+        def install(named):
+            pack, prof = os.path.join(self.root, "c.zip"), tempfile.mkdtemp(dir=self.root)
+            with zipfile.ZipFile(pack, "w") as z:
+                z.writestr("manifest.json", json.dumps({"overrides": named, "minecraft": {"version": "1.20.1", "modLoaders": [
+                    {"id": "fabric-1"}, {"id": "forge-47.2.0", "primary": True}]}}))
+                z.writestr("custom/a.txt", "x")
+                z.writestr("overrides/b.txt", "x")
+            res = ContentCatalog(transport=_Transport(), loader_installer=_NoLoader(), mc_dir=self.root).install_modpack(
+                prof, pack, is_local=True)
+            self.assertEqual(res.version_id, "forge-47.2.0")
+            return os.listdir(prof)
+        self.assertEqual(install("custom"), ["a.txt"])
+        for unsafe in ("..", "../..", "", None):
+            self.assertEqual(install(unsafe), ["b.txt"])
+
+    def test_curseforge_search_goes_past_fifty(self):
+        def get(url, params=None, **kw):
+            n = params["index"]
+            reply = mock.Mock()
+            reply.json.return_value = {"data": [{"id": i} for i in range(n, n + params["pageSize"])]}
+            return reply
+        with mock.patch.object(mm.CurseForgeAPI, "_get", side_effect=get):
+            hits = mm.CurseForgeAPI.search_projects("", "modpack", limit=72)
+        self.assertEqual([h["id"] for h in hits], [str(i) for i in range(72)])
+
+    def test_every_loader_is_read_from_both_pack_formats(self):
+        for name, key in (("fabric", "fabric-loader"), ("quilt", "quilt-loader"), ("neoforge", "neoforge"), ("forge", "forge"), ("", "")):
+            mr, cf = os.path.join(self.root, "a.mrpack"), os.path.join(self.root, "b.zip")
+            with zipfile.ZipFile(mr, "w") as z:
+                z.writestr("modrinth.index.json", json.dumps({"dependencies": {"minecraft": "1.21.1", **({key: "9.1"} if key else {})}}))
+            with zipfile.ZipFile(cf, "w") as z:
+                z.writestr("manifest.json", json.dumps({"minecraft": {
+                    "version": "1.21.1", "modLoaders": [{"id": f"{name}-9.1"}] if name else []}}))
+            for pack in (mr, cf):
+                self.assertEqual(self._install(pack, False, None)[1].version_id, f"{name}-9.1" if name else "1.21.1")
+
+    def test_missing_curseforge_mod_is_named(self):
+        pack = os.path.join(self.root, "cf.zip")
+        with zipfile.ZipFile(pack, "w") as z:
+            z.writestr("manifest.json", json.dumps({"minecraft": {"version": "1.21.1"}, "files": [
+                {"projectID": 1, "fileID": 1}, {"projectID": 2, "fileID": 2}]}))
+        reply = mock.Mock()
+        reply.json.return_value = {"data": {"name": "Gizli Mod", "links": {"websiteUrl": "https://cf/gizli"}}}
+        with mock.patch("mod_manager.CurseForgeAPI.get_file_download_url", side_effect=lambda p, f: f"https://cf/{f}.jar"), \
+                mock.patch("mod_manager.CurseForgeAPI._get", return_value=reply):
+            _, res = self._install(pack, False, lambda url, **k: _Response(fail=url.endswith("2.jar"), url=url))
+        self.assertTrue(res.ok)
+        self.assertIn("Gizli Mod (https://cf/gizli)", res.message)
 
     def test_update_cut_short_by_a_crash_keeps_the_old_mods(self):
         prof = os.path.join(self.root, "profile")

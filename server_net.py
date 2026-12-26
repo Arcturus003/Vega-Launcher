@@ -8,7 +8,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Optional
 
 from PySide6.QtCore import QThread, Signal
@@ -370,25 +370,36 @@ def open_port_upnp(
     )
     soap_call(control_url, action, body, timeout=timeout, lang=lang)
 
-    ext_action, ext_body = build_get_external_ip_soap(service_type)
-    ext_xml = soap_call(control_url, ext_action, ext_body, timeout=timeout, lang=lang)
-    external_ip = parse_external_ip_response(ext_xml)
-    if not external_ip:
-        raise UpnpError(
-            tx(
-                "Port opened, but router did not return an external IP.",
-                "Port açıldı ancak yönlendirici dış IP adresi döndürmedi.",
-                lang,
-            )
-        )
-    return UpnpMapping(
+    mapping = UpnpMapping(
         control_url=control_url,
         service_type=service_type,
         port=port_int,
         protocol="TCP",
-        external_ip=external_ip,
+        external_ip="",
         internal_ip=lan_ip,
     )
+    try:
+        ext_action, ext_body = build_get_external_ip_soap(service_type)
+        ext_xml = soap_call(control_url, ext_action, ext_body, timeout=timeout, lang=lang)
+        external_ip = parse_external_ip_response(ext_xml)
+        if not external_ip:
+            raise UpnpError(
+                tx(
+                    "The router did not return an external IP, so the port was not left open.",
+                    "Yönlendirici dış IP adresi döndürmedi; port açık bırakılmadı.",
+                    lang,
+                )
+            )
+    except UpnpError:
+        try:
+            close_port_upnp(mapping, timeout=timeout, lang=lang)  # reported as failed, so nothing else would close it
+        except UpnpError as e:
+            raise UpnpError(
+                tx(f"Port {port_int} was opened but could not be checked or closed. Close it in your router settings. {e}",
+                   f"{port_int} portu açıldı ama denetlenemedi ve kapatılamadı. Modem ayarlarından kapatın. {e}", lang)
+            ) from e
+        raise
+    return replace(mapping, external_ip=external_ip)
 
 
 def close_port_upnp(mapping: UpnpMapping, timeout: float = UPNP_TIMEOUT_SEC, lang: str = "tr") -> None:

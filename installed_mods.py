@@ -228,17 +228,27 @@ _UPDATE_CACHE: dict = {}
 class ModUpdateApplyThread(QThread):
     """Downloads and swaps mod jars off the UI thread (mod_manager.apply_mod_updates)."""
     progress = Signal(int, int)
-    updates_applied = Signal(str, list, list)
+    updates_applied = Signal(str, list, list, dict)
 
-    def __init__(self, mods_dir, updates, parent=None):
+    def __init__(self, mods_dir, updates, loader, mc_version, parent=None):
         super().__init__(parent)
         self.mods_dir, self.updates = mods_dir, dict(updates)
+        self.loader, self.mc_version = loader, mc_version
 
     def run(self):
+        from mod_compat import platform_versions
         from mod_manager import ModrinthAPI, apply_mod_updates
-        done, failed = apply_mod_updates(self.mods_dir, self.updates, download=ModrinthAPI.download_file,
-                                         on_progress=self.progress.emit, is_cancelled=self.isInterruptionRequested)
-        self.updates_applied.emit(self.mods_dir, done, failed)
+        from runtime_provisioner import RuntimeProvisioner
+        try:
+            engine = RuntimeProvisioner().find_installed_loader_version(self.mc_version, self.loader)
+            result = apply_mod_updates(self.mods_dir, self.updates, download=ModrinthAPI.download_file,
+                                       on_progress=self.progress.emit, is_cancelled=self.isInterruptionRequested,
+                                       loader=self.loader,
+                                       platform=platform_versions(self.loader, engine))
+        except Exception as e:  # without an answer the button would stay on "Updating"
+            print(f"Mod güncelleme hatası: {e}")
+            result = [], list(self.updates), {}
+        self.updates_applied.emit(self.mods_dir, *result)
 
 
 MOD_PATH_ROLE = Qt.UserRole + 1  # each mod item carries its file path; the row widget is built only on screen
@@ -2143,13 +2153,15 @@ class InstalledModsPanel(QWidget):
         files = dict(getattr(self, "_update_files", {}))
         if not files or not self.current_dir or _thread_alive(getattr(self, "_apply_thread", None)):
             return
-        msg = tx(f"Download and install {len(files)} mod updates? Old files are replaced.",
-                 f"{len(files)} mod güncellemesi indirilip kurulsun mu? Eski dosyaların yerini alacak.")
+        msg = tx(f"Download and install {len(files)} mod updates? Old files are replaced; "
+                 "updates that would conflict with another mod are left out.",
+                 f"{len(files)} mod güncellemesi indirilip kurulsun mu? Eski dosyaların yerini alacak; "
+                 "başka bir modla çakışacak güncellemeler kurulmayacak.")
         if QMessageBox.question(self, tx("Update all", "Hepsini güncelle"), msg, QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
             return
         self.update_all_btn.setEnabled(False)
         self._on_update_progress(0, len(files))
-        self._apply_thread = ModUpdateApplyThread(self.current_dir, files, parent=self)
+        self._apply_thread = ModUpdateApplyThread(self.current_dir, files, *self._profile_target(), parent=self)
         # Bound methods (not lambdas) so the slots run queued on the GUI thread.
         self._apply_thread.progress.connect(self._on_update_progress)
         self._apply_thread.updates_applied.connect(self._on_updates_applied)
@@ -2160,17 +2172,27 @@ class InstalledModsPanel(QWidget):
     def _on_update_progress(self, done, total):
         self.update_all_btn.setText(f"{tx('Updating', 'Güncelleniyor', self.lang)} {done}/{total}")
 
-    def _on_updates_applied(self, mods_dir, done, failed):
+    def _on_updates_applied(self, mods_dir, done, failed, held):
+        names = {k: v[0] for k, v in getattr(self, "_names", {}).items()}  # before the list reloads
         for key in [k for k in _UPDATE_CACHE if k[0] == mods_dir]:
             del _UPDATE_CACHE[key]  # the folder changed; recheck instead of showing stale badges
         self._apply_thread = None
         if mods_dir == self.current_dir:
             self._set_mod_filter("all")
             self.refresh_list()
+        if not failed and not held:
+            return
+        msg = tx(f"{len(done)} updated.", f"{len(done)} mod güncellendi.")
         if failed:
-            QMessageBox.warning(self, tx("Update all", "Hepsini güncelle"), tx(
-                f"{len(done)} updated, {len(failed)} failed (old files kept). Close the game and try again.",
-                f"{len(done)} güncellendi, {len(failed)} başarısız (eski dosyalar korundu). Oyunu kapatıp tekrar dene."))
+            msg += "\n\n" + tx(f"{len(failed)} failed (old files kept). Close the game and try again.",
+                               f"{len(failed)} başarısız (eski dosyalar korundu). Oyunu kapatıp tekrar dene.")
+        if held:
+            rows = [f"• {names.get(_mod_key(k), k)} ↔ {names.get(_mod_key(v), v)}" for k, v in held.items()]
+            more = f"\n… +{len(rows) - 10}" if len(rows) > 10 else ""
+            msg += "\n\n" + tx(f"{len(held)} kept at the old version, because the new one conflicts with:",
+                               f"{len(held)} mod eski sürümünde bırakıldı, çünkü yenisi şununla çakışıyor:")
+            msg += "\n" + "\n".join(rows[:10]) + more
+        (QMessageBox.warning if failed else QMessageBox.information)(self, tx("Update all", "Hepsini güncelle"), msg)
 
     def _filter_mods(self, query: str = None):
         if query is None:
@@ -2314,16 +2336,21 @@ class InstalledModsPanel(QWidget):
         self._meta_thread.start()
         self._start_update_check(mods, gen)
 
+    def _profile_target(self):
+        """(loader, Minecraft version) of the open profile."""
+        from mod_manager import detect_profile_loader
+        from runtime_provisioner import RuntimeProvisioner
+        pdata = self.pdata
+        return (detect_profile_loader(pdata) or "",
+                pdata.get("game_version") or RuntimeProvisioner.extract_base_version(pdata.get("version"), default=None) or "")
+
     def _start_update_check(self, mods, gen):
         self._updates = {}
         self._update_files = {}
         pdata = getattr(self, "pdata", None)
         if not pdata:
             return  # Dungeons / no profile: nothing to check against Modrinth
-        from mod_manager import detect_profile_loader
-        from runtime_provisioner import RuntimeProvisioner
-        loader = detect_profile_loader(pdata) or ""
-        mc_version = pdata.get("game_version") or RuntimeProvisioner.extract_base_version(pdata.get("version"), default=None) or ""
+        loader, mc_version = self._profile_target()
         cache_key = (self.current_dir, getattr(self, "_last_dir_mtime", -1))
         if cache_key in _UPDATE_CACHE:
             self._update_cache_key = None

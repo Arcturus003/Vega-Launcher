@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import tempfile
 import unittest
 import zipfile
@@ -86,12 +87,14 @@ class ServerInstanceTests(unittest.TestCase):
         client = os.path.join(self.tmp.name, "client")
         for name in ("iris-1.7.0.jar", "colorwheel-forge-1.1.1.jar", "create-6.0.6.jar"):
             _mod(os.path.join(client, "mods", name))
+        _write(os.path.join(client, "kubejs", "startup_scripts", "items.js"), "x")
         _write(os.path.join(client, "config", "create.toml"), "a=1\n")
 
         self.inst.import_from_client_profile(client)
 
         mods = sorted(os.listdir(os.path.join(self.server_dir, "mods")))
         self.assertEqual(mods, ["create-6.0.6.jar"])
+        self.assertTrue(os.path.exists(os.path.join(self.server_dir, "kubejs", "startup_scripts", "items.js")))
         self.assertTrue(os.path.exists(os.path.join(self.server_dir, "config", "create.toml")))
         self.assertTrue(os.path.exists(os.path.join(self.server_dir, "eula.txt")))
 
@@ -141,6 +144,31 @@ class ServerInstanceTests(unittest.TestCase):
         os.rename(client + ".old_bak", client + "_gone")
         self.inst.sync_mods_from_client(os.path.dirname(client))
         self.assertEqual(sorted(os.listdir(s_mods)), ["create-1.1.jar", "same.jar", "server-only.jar"])
+
+    def test_mod_removed_or_replaced_on_the_server_stays_out(self):
+        client = os.path.join(self.tmp.name, "client")
+        s_mods = os.path.join(self.server_dir, "mods")
+        for name in ("bad.jar", "lib-1.jar"):
+            _mod(os.path.join(client, "mods", name))
+        self.inst.import_from_client_profile(client)
+        os.remove(os.path.join(s_mods, "bad.jar"))
+        os.replace(os.path.join(s_mods, "lib-1.jar"), os.path.join(s_mods, "lib-2.jar"))
+        for _ in range(2):
+            self.inst.sync_mods_from_client(client)
+            self.assertEqual(sorted(os.listdir(s_mods)), ["lib-2.jar"])
+        shutil.rmtree(s_mods)  # the whole folder lost is not a choice
+        self.inst.sync_mods_from_client(client)
+        self.assertEqual(sorted(os.listdir(s_mods)), ["bad.jar", "lib-1.jar"])
+
+    def test_full_disk_keeps_the_old_properties(self):
+        path = os.path.join(self.server_dir, "server.properties")
+        _write(path, "difficulty=3\ngamemode=1\nrcon.port=5\n")
+        props = self.inst.read_properties()
+        self.assertEqual((props.difficulty, props.gamemode), ("hard", "creative"))
+        with mock.patch("server_instance.os.replace", side_effect=OSError(28, "disk full")), self.assertRaises(OSError):
+            self.inst.write_properties(props)
+        with open(path, encoding="utf-8") as f:
+            self.assertIn("rcon.port=5", f.read())
 
     # --- what really is a client mod ------------------------------------------
     def _client_mods_dir(self):
@@ -222,6 +250,30 @@ class ServerInstanceTests(unittest.TestCase):
         self.assertFalse(p.pvp)
         self.assertEqual(p.difficulty, "easy")
         self.assertEqual(p.motd, "a=b")
+
+    def test_motd_is_plain_ascii_and_round_trips(self):
+        from server_instance import escape_property, unescape_property
+        for text in ("\u00a7aHoş geldin\nİkinci \\ satır 😀", " boşluk", "a=b: c!", ""):
+            escaped = escape_property(text)
+            self.assertTrue(escaped.isascii() and "\n" not in escaped, escaped)
+            self.assertEqual(unescape_property(escaped), text)
+        self.assertEqual(escape_property("§aş\n😀"), r"\u00A7a\u015F\n\uD83D\uDE00")
+        self.assertEqual(unescape_property(r"Merhaba\! \u00A7a\:"), "Merhaba! §a:")  # as the server rewrites it
+
+    def test_format_motd(self):
+        from server_instance import format_motd
+        f = lambda *a: format_motd(*a)[0].replace("\u00a7", "&")
+        s = lambda t: t.replace("&", "\u00a7")
+        self.assertEqual(f("Vega", -1, -1, "a"), "&aVega")
+        self.assertEqual(f(s("&aVe&cga"), -1, -1, "b"), "&bVega")  # the whole line gets one colour
+        self.assertEqual(f("Vega SMP", 0, 4, "6"), "&6Vega&r SMP")
+        self.assertEqual(f(s("&aVega SMP"), 7, 10, "l"), "&aVega &lSMP")
+        self.assertEqual(f(s("&aVega &lSMP"), 9, 12, "l"), "&aVega SMP")  # again = off
+        self.assertEqual(f(s("&lVega"), -1, -1, "c"), "&c&lVega")  # a colour keeps the style
+        self.assertEqual(f(s("&c&lVega"), -1, -1, "r"), "Vega")
+        self.assertEqual([f("", -1, -1, "c"), f(s("&c"), -1, -1, "e"), f(s("&c"), -1, -1, "l")], ["&c", "&e", "&c&l"])
+        text, first, last = format_motd(s("&aVega SMP"), 7, 10, "c")
+        self.assertEqual(text[first:last], "SMP")
 
     def test_write_properties_round_trip_preserves_unknown_keys_and_comments(self):
         _write(os.path.join(self.server_dir, "server.properties"),

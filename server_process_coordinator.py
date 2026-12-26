@@ -29,10 +29,6 @@ class ServerProcessCoordinator:
         self._server_dir: Optional[str] = None
         self._thread: Any = None
         self._on_state_change: Optional[Callable[[ServerState], None]] = None
-        self._on_log_line: Optional[Callable[[str], None]] = None
-        self._on_event: Optional[Callable[[ConsoleEvent], None]] = None
-        self._stop_requested_time: Optional[float] = None
-        self._shutdown_grace_period: float = 10.0
         self.online_players: set[str] = set()
         self.detected_tunnel: Optional[str] = None
         self.playit_ip: Optional[str] = None
@@ -45,12 +41,6 @@ class ServerProcessCoordinator:
 
     def set_state_callback(self, cb: Callable[[ServerState], None]) -> None:
         self._on_state_change = cb
-
-    def set_log_callback(self, cb: Callable[[str], None]) -> None:
-        self._on_log_line = cb
-
-    def set_event_callback(self, cb: Callable[[ConsoleEvent], None]) -> None:
-        self._on_event = cb
 
     def _set_state(self, new_state: ServerState) -> None:
         if self._state != new_state:
@@ -100,10 +90,6 @@ class ServerProcessCoordinator:
                 self._set_state(ServerState.RUNNING)
             elif ev.event_type == "stopping":
                 self._set_state(ServerState.STOPPING)
-            elif ev.event_type == "world_saved":
-                if self._state == ServerState.STOPPING:
-                    # World flush complete: accelerate shutdown grace
-                    self._shutdown_grace_period = 3.0
             elif ev.event_type == "player_joined" and ev.data:
                 self.online_players.add(ev.data)
             elif ev.event_type == "player_left" and ev.data:
@@ -115,33 +101,19 @@ class ServerProcessCoordinator:
                     self.claimed_urls.append(ev.data)
             elif ev.event_type == "playit_ip" and ev.data:
                 self.playit_ip = ev.data
-
-            if self._on_event:
-                try:
-                    self._on_event(ev)
-                except Exception:
-                    pass
-
-        if self._on_log_line:
-            try:
-                self._on_log_line(line)
-            except Exception:
-                pass
         return events
 
-    def stop(self, timeout_sec: float = 10.0) -> None:
+    def stop(self) -> None:
         """
         Initiate graceful server shutdown:
         1. Issues 'stop' and closes stdin so Java console thread unblocks.
-        2. Sets state to STOPPING and arms watchdog timer.
+        2. Sets state to STOPPING; the server page's watchdog kills a server that hangs.
         """
         if not self.is_running():
             self._set_state(ServerState.STOPPED)
             return
 
         self._set_state(ServerState.STOPPING)
-        self._stop_requested_time = time.time()
-        self._shutdown_grace_period = timeout_sec
 
         try:
             self._thread.stop_server()

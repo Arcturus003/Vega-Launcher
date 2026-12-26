@@ -289,14 +289,12 @@ class CardWidget(QFrame):
         self.setMinimumWidth(210)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setCursor(Qt.PointingHandCursor)
-        self.img_thread = None
         self.is_selected = False
         self.is_hovered = False
         self._active_theme = None
         self._raw_preview_pixmap = None
         self.cat_pills = []
         self.loader_pills = []
-        self.destroyed.connect(lambda obj=None: self.cleanup())
 
         pt = (self.data.get("project_type") or "").lower()
         self._is_shader = "shader" in pt
@@ -762,13 +760,6 @@ class CardWidget(QFrame):
             self.setStyleSheet(themed)
         else:
             self.setStyleSheet(base)
-        if getattr(self, "_last_badged_theme", None) != (theme_key or "electric_amethyst"):
-            self._update_accent_badges(theme_key or "electric_amethyst")
-            self._last_badged_theme = theme_key or "electric_amethyst"
-
-    def _update_accent_badges(self, theme_key="electric_amethyst"):
-        # Cards use neutral obsidian borders/surfaces by default; only hover/selected uses theme accent.
-        return
 
     def set_theme(self, theme_key: str):
         self._active_theme = theme_key
@@ -826,9 +817,6 @@ class CardWidget(QFrame):
                 self.icon_lbl.setPixmap(_render_rounded_pixmap(pixmap, sz, radius=8, cover=True))
         except Exception:
             pass
-
-    def cleanup(self):
-        self.img_thread = None
 
     @classmethod
     def cleanup_all_threads(cls):

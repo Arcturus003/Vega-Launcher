@@ -156,6 +156,19 @@ def ensure_safe_natives_extraction() -> None:
     _ensure_default_http_timeout()
 
 
+def _patch_neoforge_versions() -> None:
+    """minecraft_launcher_lib reads every NeoForge version as "1.<x>.<y>", so it finds none for Minecraft 26.x."""
+    from minecraft_launcher_lib.mod_loader import _neoforge
+
+    def _all():
+        listed = _neoforge.get_requests_response_cache(_neoforge._API_URL).json()["versions"]
+        return [(v, mc_versions.extract_base_version(f"neoforge-{v}", default=None)) for v in listed if not v.startswith("0.")]
+
+    _neoforge.Neoforge.get_minecraft_versions = lambda self, stable_only: list(dict.fromkeys(mc for _, mc in _all() if mc))
+    _neoforge.Neoforge.get_loader_versions = lambda self, minecraft_version, stable_only: [
+        v for v, mc in reversed(_all()) if mc == minecraft_version and not (stable_only and re.search("alpha|beta", v))]
+
+
 _DEFAULT_HTTP_TIMEOUT = (15, 60)  # (connect, read) seconds
 
 
@@ -255,6 +268,7 @@ class DefaultClientInstallerBackend:
                 f"1.20.1 için lütfen Forge seçin."
             )
         import minecraft_launcher_lib.mod_loader
+        _patch_neoforge_versions()
         neo = minecraft_launcher_lib.mod_loader.get_mod_loader("neoforge")
         clean_loader = re.sub(r"^neoforge[-_]?", "", loader_version, flags=re.IGNORECASE).strip() if loader_version else None
         if not clean_loader:
@@ -398,6 +412,42 @@ class RuntimeProvisioner:
         return None
 
     @staticmethod
+    def active_server_engine(server_dir: str | Path) -> Optional[RuntimeSpec]:
+        """The engine that really starts, read from run.bat or server.jar; libraries/ can still hold the one used
+        before a software switch. None when neither file names it (e.g. Forge before 1.17)."""
+        run_bat = os.path.join(str(server_dir), "run.bat")
+        if os.path.exists(run_bat):
+            try:
+                with open(run_bat, "r", encoding="utf-8", errors="replace") as f:
+                    m = re.search(r'libraries[\\/]net[\\/](minecraftforge|neoforged)[\\/]\w+[\\/]([^\\/\s]+)[\\/]', f.read())
+            except OSError:
+                return None
+            if not m:
+                return None
+            loader, version = "forge" if m.group(1) == "minecraftforge" else "neoforge", m.group(2)
+            if "-" in version:  # Forge folders: <minecraft>-<forge>
+                mc, version = version.split("-", 1)
+            else:
+                mc = mc_versions.extract_base_version(f"neoforge-{version}")
+            return RuntimeSpec(mc_version=mc, loader=loader, loader_version=version, is_server=True)
+        jar = os.path.join(str(server_dir), "server.jar")
+        loader = RuntimeProvisioner._loader_inside_server_jar(jar)
+        if not loader:
+            return None
+        return RuntimeSpec(mc_version=RuntimeProvisioner._version_inside_server_jar(jar), loader=loader,
+                           loader_version=RuntimeProvisioner._fabric_loader_inside_server_jar(jar), is_server=True)
+
+    @staticmethod
+    def _fabric_loader_inside_server_jar(jar_path: str) -> Optional[str]:
+        import zipfile
+        try:
+            with zipfile.ZipFile(jar_path) as z:
+                m = re.search(r'(?m)^fabric-loader-version=(\S+)', z.read("install.properties").decode("utf-8", "replace"))
+                return m.group(1) if m else None
+        except (OSError, zipfile.BadZipFile, KeyError):
+            return None
+
+    @staticmethod
     def detect_server_runtime(server_dir: str | Path) -> RuntimeSpec:
         s_dir = str(server_dir)
         if not s_dir or not os.path.exists(s_dir):
@@ -438,14 +488,12 @@ class RuntimeProvisioner:
                 elif os.path.exists(os.path.join(libs_dir, "net", "fabricmc")):
                     loader = "fabric"
 
-            # A jar-launched server (no run.bat) names its version inside server.jar; libraries/ may be left over
-            # from a previous Forge engine after a software switch, so it only decides for run.bat servers.
-            if not os.path.exists(os.path.join(s_dir, "run.bat")):
-                jar = os.path.join(s_dir, "server.jar")
-                version = RuntimeProvisioner._version_inside_server_jar(jar)
-                jar_loader = RuntimeProvisioner._loader_inside_server_jar(jar)
-                if jar_loader:
-                    loader = jar_loader
+            # libraries/ may be left over from the previous engine, so what run.bat or server.jar says wins
+            active = RuntimeProvisioner.active_server_engine(s_dir)
+            if active:
+                loader, version = active.loader, active.mc_version
+            elif not os.path.exists(os.path.join(s_dir, "run.bat")):
+                version = RuntimeProvisioner._version_inside_server_jar(os.path.join(s_dir, "server.jar"))
 
             # Forge/NeoForge installers leave no versioned jar; libraries/net/minecraft/server/<mc> names the game version
             if not version and os.path.isdir(libs_dir):
@@ -763,10 +811,11 @@ class RuntimeProvisioner:
             with urllib.request.urlopen(req_neo, timeout=15) as neo_resp:
                 neo_data = json.loads(neo_resp.read().decode("utf-8"))
                 versions = neo_data.get("versions", [])
-                m = re.match(r"^1\.(\d+)(?:\.(\d+))?$", version)
-                if not m or int(m.group(1)) < 20 or (int(m.group(1)) == 20 and int(m.group(2) or 0) < 2):
+                # 1.21.1 -> "21.1.", 26.4 -> "26.4.0."
+                m = re.match(r"^(?:1\.)?(\d+)(?:\.(\d+))?(?:\.(\d+))?$", version)
+                if not m or not mc_versions.is_loader_supported_for_version("neoforge", version):
                     raise Exception(tx(f"NeoForge version is not supported for {version}.", f"{version} için NeoForge sürümü desteklenmiyor.", lang))
-                prefix = f"{m.group(1)}.{m.group(2) or '0'}."
+                prefix = f"{m.group(1)}.{m.group(2) or '0'}." + ("" if version.startswith("1.") else f"{m.group(3) or '0'}.")
                 valid_versions = [v for v in versions if v.startswith(prefix)]
                 if not valid_versions:
                     raise Exception(tx(f"NeoForge version not found for {version}.", f"{version} için NeoForge sürümü bulunamadı.", lang))

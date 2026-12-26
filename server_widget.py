@@ -15,10 +15,12 @@ from server_console_parser import ServerConsoleParser
 from server_process_coordinator import ServerProcessCoordinator
 from server_console import ServerConsoleMixin
 from server_lifecycle import ServerLifecycleMixin
-from server_net import get_local_ip
+from server_net import UpnpWorkerThread, get_local_ip
 from server_pages import (ServerPagesMixin, _btn_neutral_qss, _btn_cyan_outline_qss,
                           _btn_amber_hover_qss, _btn_danger_hover_qss, _filter_pill_qss, _input_qss)
-from server_content import ServerContentMixin, RestoreThread, get_base_dir
+from server_content import ServerContentMixin, BackupThread, RestoreThread, get_base_dir
+from runtime_provisioner import RuntimeProvisioner
+from ui_components import park_thread
 from i18n import tx, is_en
 
 
@@ -122,6 +124,7 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
         self._cached_local_ip = None
         self._server_is_online = False
         self._pending_restart = False
+        self._mod_type_for = None
         self._supports_tps_cmd = False
         self._last_tps_value = None
         self._overload_events = []
@@ -134,14 +137,6 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
         os.makedirs(self.servers_dir, exist_ok=True)
         self.profiles_dir = os.path.join(get_base_dir(), "profiles")
         os.makedirs(self.profiles_dir, exist_ok=True)
-
-        # Eski masaüstü sunucusunu (varsa) yeni dizine taşı
-        old_desktop_dir = os.path.join(os.path.expanduser("~"), "Desktop", "MinecraftServer")
-        if os.path.exists(old_desktop_dir) and not os.path.exists(os.path.join(self.servers_dir, "AnaSunucu")):
-            try:
-                shutil.move(old_desktop_dir, os.path.join(self.servers_dir, "AnaSunucu"))
-            except Exception:
-                pass
 
         main_layout = QVBoxLayout(self)
         main_layout.setContentsMargins(20, 20, 20, 20)
@@ -471,6 +466,8 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
                 ("btn_msg", 36, "0 14px", 13),
                 ("btn_search_mod", 36, "0 14px", 13),
                 ("btn_open_mods_folder", 36, "0 14px", 13),
+                ("btn_choose_icon", 34, "0 12px", 13),
+                ("btn_remove_icon", 34, "0 12px", 13),
             ):
                 btn = getattr(self, btn_attr, None)
                 if btn is not None:
@@ -582,7 +579,16 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
             self.line_seed.setPlaceholderText(tx("Random (Leave empty)", "Rastgele (Boş bırakın)", lang))
             self.lbl_prop_level_name.setText(tx("World (Folder) Name:", "Dünya (Klasör) Adı:", lang))
             self.lbl_prop_gamemode.setText(tx("Gamemode:", "Oyun Modu:", lang))
-            self.lbl_prop_motd.setText(tx("MOTD (Description):", "MOTD (Açıklama):", lang))
+            self.lbl_list_title.setText(tx("How it looks in Minecraft's server list", "Minecraft sunucu listesindeki görünüm", lang))
+            self.lbl_prop_icon.setText(tx("Server Icon:", "Sunucu Simgesi:", lang))
+            self.btn_choose_icon.setText(tx("Choose Image...", "Resim Seç...", lang))
+            self.btn_remove_icon.setText(tx("Remove", "Kaldır", lang))
+            self.lbl_prop_motd.setText(tx("Description (MOTD):", "Açıklama (MOTD):", lang))
+            self.lbl_prop_motd2.setText(tx("Description, 2nd Line:", "Açıklama, 2. Satır:", lang))
+            self.line_motd2.setPlaceholderText(tx("Can be left empty", "Boş bırakılabilir", lang))
+            for action in self._motd_palette_actions:
+                action.setToolTip(tx("Colour and style", "Renk ve biçim", lang))
+            self.refresh_list_preview()
             self.line_motd.setPlaceholderText(tx("Server description...", "Sunucu açıklaması...", lang))
             self.lbl_prop_spawn_prot.setText(tx("Spawn Protection Radius:", "Spawn Koruma Yarıçapı:", lang))
             self.lbl_prop_sim_dist.setText(tx("Simulation Distance:", "Simülasyon Mesafesi:", lang))
@@ -599,7 +605,7 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
 
         self.lbl_yedek_title.setText(tx("Server Backups", "Sunucu Yedekleri", lang))
         self.lbl_yedek_info.setText(
-            tx("Backs up world, plugins, mods, config and properties in your server folder.", "Sunucu klasörünüzdeki world, plugins, mods, config ve ayar dosyalarını yedekler.", lang)
+            tx("Backs up world, plugins, mods, config, kubejs and properties in your server folder.", "Sunucu klasörünüzdeki world, plugins, mods, config, kubejs ve ayar dosyalarını yedekler.", lang)
         )
         self.chk_delete_local.setText(
             tx("Delete local copy after uploading backup to Google Drive", "Yedek Drive'a yüklendikten sonra bilgisayarımdaki kopyayı sil", lang)
@@ -650,8 +656,27 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
             self.force_kill_server()
         dlg.close()
 
+    def _finish_backup_for_exit(self):
+        """App close: let a running zip finish (or let the user give it up); the upload after it is not waited for."""
+        thread = next((t for t in self._api_threads if isinstance(t, BackupThread) and t.isRunning()), None)
+        if thread is None or not getattr(self, "_archiving_dir", None):
+            return
+        thread.zip_only = True
+        dlg = QProgressDialog(tx("Finishing the backup before closing...", "Kapanmadan önce yedek tamamlanıyor..."),
+                              tx("Cancel the backup", "Yedeği iptal et"), 0, 0)
+        dlg.setWindowTitle("Vega Launcher")
+        dlg.setMinimumWidth(400)
+        dlg.show()
+        while self._archiving_dir and thread.isRunning() and not dlg.wasCanceled():
+            QApplication.processEvents()
+            time.sleep(0.05)
+        if dlg.wasCanceled():
+            thread.cancel()
+        dlg.close()
+
     def cleanup(self):
         self._pending_restart = False
+        self._finish_backup_for_exit()  # before the server stops: that would spoil a live backup
         if hasattr(self, '_stop_watchdog_timer') and self._stop_watchdog_timer.isActive():
             self._stop_watchdog_timer.stop()
         if self.server_thread and (self.server_thread.isRunning() or getattr(self.server_thread, 'is_running', False)):
@@ -666,6 +691,11 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
             self._resource_timer.stop()
         if hasattr(self, '_tps_timer') and self._tps_timer.isActive():
             self._tps_timer.stop()
+        # A port still being opened would stay open in the router: wait for its answer, then close it
+        give_up_at = time.monotonic() + 15
+        while any(isinstance(t, UpnpWorkerThread) and t.isRunning() for t in self._api_threads) and time.monotonic() < give_up_at:
+            time.sleep(0.05)
+        QApplication.processEvents()  # delivers the worker's result
         self.cleanup_upnp_mapping()
         if hasattr(self, '_api_threads'):
             for th in list(self._api_threads):
@@ -675,7 +705,8 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
                             th.cancel()
                         th.quit()
                         # a restore cut short would leave the server without part of its world
-                        th.wait(120000 if isinstance(th, RestoreThread) else 1000)
+                        if not th.wait(120000 if isinstance(th, RestoreThread) else 1000):
+                            park_thread(th)
                 except Exception:
                     pass
             self._api_threads.clear()
@@ -893,7 +924,10 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
         # 1. Software & World
         sw_name = tx("Not Installed", "Kurulmadı", lang)
         badge_text = ""
-        if os.path.exists(os.path.join(self.server_dir, "libraries", "net", "neoforged")):
+        engine = RuntimeProvisioner.active_server_engine(self.server_dir)
+        if engine:
+            sw_name = badge_text = {"neoforge": "NeoForge"}.get(engine.loader, engine.loader.capitalize())
+        elif os.path.exists(os.path.join(self.server_dir, "libraries", "net", "neoforged")):
             sw_name = "NeoForge"
             badge_text = "NeoForge"
         elif os.path.exists(os.path.join(self.server_dir, "libraries", "net", "minecraftforge")):
@@ -905,6 +939,9 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
         elif inst.has_launch_artifact():
             sw_name = tx("Installed (Jar/Engine)", "Kurulu (Jar/Motor)", lang)
             badge_text = "Jar"
+        if self._mod_type_for != (self.server_dir, badge_text):  # another server or engine; the user's own pick stays otherwise
+            self._mod_type_for = (self.server_dir, badge_text)
+            self.mod_type_combo.setCurrentText("Plugin" if badge_text in ("Purpur", "Paper", "Spigot") else "Mod")
         world_name = self.line_level_name.text().strip() or "world"
         diff_name = self.combo_difficulty.currentText()
         self.lbl_card_software.setText(sw_name)

@@ -27,6 +27,7 @@ from PySide6.QtCore import Qt, QTimer, QSize, QUrl, QPoint
 from PySide6.QtGui import QIcon, QShortcut, QKeySequence
 
 from mod_manager import (
+    catalog_for,
     CompatibilityPolicy,
     DownloadModThread,
     DownloadModpackThread,
@@ -592,7 +593,6 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         self.pack_browser = ModrinthBrowser("modpack", parent=self.stack)
         self.pack_browser.item_selected.connect(self.on_browser_item_selected)
         self.pack_browser.update_item_requested.connect(self.on_browser_update_requested)
-        self.pack_browser.install_local_requested.connect(self.install_from_file)
         self.pack_browser.selection_cleared.connect(self.on_detail_panel_closed)
 
         self.mod_browser = ModrinthBrowser("mod", parent=self.stack)
@@ -942,47 +942,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
                 except Exception:
                     created = False
 
-            # Method 3: UTF-16LE VBScript fallback (standard Windows Script Host unicode encoding)
-            if not created:
-                vbs_args = arguments.replace('"', '""')
-                vbs_safe_name = safe_name.replace('"', '""')
-                vbs_shortcut_path = shortcut_path.replace('"', '""')
-                vbs_target_path = target_path.replace('"', '""')
-                vbs_icon_path = icon_path.replace('"', '""')
-                vbs_work_dir = work_dir.replace('"', '""')
-                vbs_script = f"""Set oWS = WScript.CreateObject("WScript.Shell")
-
-sLinkFile = "{vbs_shortcut_path}"
-
-Set oLink = oWS.CreateShortcut(sLinkFile)
-
-oLink.TargetPath = "{vbs_target_path}"
-
-oLink.Arguments = "{vbs_args}"
-
-oLink.Description = "{vbs_safe_name} - Vega Launcher"
-
-oLink.IconLocation = "{vbs_icon_path}, 0"
-
-oLink.WorkingDirectory = "{vbs_work_dir}"
-
-oLink.Save
-
-"""
-                vbs_path = os.path.join(os.environ.get("TEMP", "."), f"create_shortcut_{uuid.uuid4().hex[:8]}.vbs")
-                try:
-                    with open(vbs_path, "w", encoding="utf-16le") as f:
-                        f.write(vbs_script)
-                    subprocess.run(["wscript", vbs_path], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-                    created = True
-                finally:
-                    if os.path.exists(vbs_path):
-                        try:
-                            os.remove(vbs_path)
-                        except Exception:
-                            pass
-
-            if not os.path.exists(shortcut_path):
+            if not created or not os.path.exists(shortcut_path):
                 raise RuntimeError("Shortcut file was not generated.")
 
             try:
@@ -1155,10 +1115,8 @@ oLink.Save
             widget.update_clicked.connect(self.on_profile_update_clicked)
 
             if hasattr(self, 'available_updates') and pid in self.available_updates:
-                ver_id, url = self.available_updates[pid]
                 widget.update_btn.setVisible(True)
-                widget.new_version_id = ver_id
-                widget.new_url = url
+                widget.new_version_id = self.available_updates[pid]
 
             from PySide6.QtCore import QSize
             item.setSizeHint(QSize(100, 54))
@@ -1681,7 +1639,32 @@ oLink.Save
                 self.profile_list.setCurrentItem(item)
                 self.on_profile_selected()
 
+    def _download_busy(self):
+        """One download at a time: the finish handlers read self.dl_thread, so a second one would swap their results."""
+        th = getattr(self, "dl_thread", None)
+        if not (th and th.isRunning()):
+            return False
+        QMessageBox.information(
+            self, tx("Download in Progress", "İndirme Sürüyor"),
+            tx("Wait for the current download to finish, then try again.",
+               "Önce süren indirmenin bitmesini bekle, sonra tekrar dene."))
+        return True
+
+    def _start_pack_thread(self, title, thread):
+        self.install_modal = VegaInstallModal(title, self)
+        self.install_modal.show()
+        self.dl_thread = thread
+        self._active_threads = [t for t in self._active_threads if t.isRunning()]
+        self._active_threads.append(self.dl_thread)
+        self.install_modal.canceled.connect(self.dl_thread.cancel)
+        self.dl_thread.progress_update.connect(self.install_modal.set_status)
+        self.dl_thread.progress_val.connect(self.update_progress)
+        self.dl_thread.task_finished.connect(self.on_modpack_finished)
+        self.dl_thread.start()
+
     def install_from_file(self):
+        if self._download_busy():
+            return
         lang = (getattr(self, "settings", {}) or {}).get("language", "tr")
         try:
             from PySide6.QtWidgets import QFileDialog
@@ -1699,17 +1682,7 @@ oLink.Save
 
             self.pending_modpack = (pack_name, profile_path, None, None, None, int(self.settings.get("default_ram", 4096) or 4096))
 
-            self.install_modal = VegaInstallModal(pack_name, self)
-            self.install_modal.show()
-
-            self.dl_thread = DownloadModpackThread(profile_path, file_path, is_local=True, lang=lang)
-            self._active_threads = [t for t in self._active_threads if t.isRunning()]
-            self._active_threads.append(self.dl_thread)
-            self.install_modal.canceled.connect(self.dl_thread.cancel)
-            self.dl_thread.progress_update.connect(self.install_modal.set_status)
-            self.dl_thread.progress_val.connect(self.update_progress)
-            self.dl_thread.task_finished.connect(self.on_modpack_finished)
-            self.dl_thread.start()
+            self._start_pack_thread(pack_name, DownloadModpackThread(profile_path, file_path, is_local=True, lang=lang))
         except Exception as e:
             QMessageBox.critical(
                 self,
@@ -1720,15 +1693,10 @@ oLink.Save
     def update_progress(self, current, total):
         if hasattr(self, "install_modal") and self.install_modal.isVisible():
             self.install_modal.set_progress(current, total)
-        elif hasattr(self, "progress_dialog") and self.progress_dialog.isVisible():
-            if total == 0:
-                self.progress_dialog.setMaximum(0)
-                self.progress_dialog.setValue(0)
-            else:
-                self.progress_dialog.setMaximum(abs(total))  # negative = percentage mode
-                self.progress_dialog.setValue(current)
 
     def download_project(self, project):
+        if self._download_busy():
+            return
         lang = (getattr(self, "settings", {}) or {}).get("language", "tr")
         if hasattr(self, 'sound_mgr') and self.sound_mgr:
             self.sound_mgr.play_click()
@@ -1745,21 +1713,14 @@ oLink.Save
             self.detail_panel.download_btn.setText(tx("Preparing modpack...", "Modpack hazırlanıyor..."))
             self.detail_panel.download_btn.setEnabled(False)
 
-            safe_name = re.sub(r'[^a-zA-Z0-9_\- ]', '', project.get("title", "Modpack")).strip()
-            if not safe_name:
-                safe_name = "Modpack"
-
-            pack_name, new_path = self._generate_unique_profile_name(safe_name)
+            pack_name, new_path = self._generate_unique_profile_name(project.get("title") or "Modpack")
             self.profile_store.begin_install(new_path)
             ver_id = selected_ver.get("id") if isinstance(selected_ver, dict) else None
             self.pending_modpack = (pack_name, new_path, proj_id, ver_id, None, selected_ram)
 
-            self.install_modal = VegaInstallModal(pack_name, self)
-            self.install_modal.show()
-
             source = project.get("source", "modrinth")
             cat = DEFAULT_CURSEFORGE_CATALOG if source == "curseforge" else DEFAULT_CATALOG
-            self.dl_thread = DownloadModpackThread(
+            self._start_pack_thread(pack_name, DownloadModpackThread(
                 new_path,
                 is_local=False,
                 project_id=proj_id,
@@ -1767,14 +1728,7 @@ oLink.Save
                 selected_version_obj=selected_ver,
                 catalog=cat,
                 lang=lang,
-            )
-            self._active_threads = [t for t in self._active_threads if t.isRunning()]
-            self._active_threads.append(self.dl_thread)
-            self.install_modal.canceled.connect(self.dl_thread.cancel)
-            self.dl_thread.progress_update.connect(self.install_modal.set_status)
-            self.dl_thread.progress_val.connect(self.update_progress)
-            self.dl_thread.task_finished.connect(self.on_modpack_finished)
-            self.dl_thread.start()
+            ))
             return
 
         # MODS & SHADERS (requires active profile)
@@ -1896,27 +1850,25 @@ oLink.Save
             self.statusBar().showMessage(tx(f"Download error: {msg}", f"İndirme hatası: {msg}"))
             QMessageBox.critical(self, tx("Error", "Hata"), msg)
 
+    def _show_pack_result(self, success, title, msg):
+        res = getattr(getattr(self, "dl_thread", None), "last_result", None)
+        if res and len(res.failed_files) > 5:  # the message names only the first five
+            box = QMessageBox(QMessageBox.Warning, title, msg, QMessageBox.Ok, self)
+            box.setDetailedText("\n".join(res.failed_files))
+            box.exec()
+        elif success:
+            QMessageBox.information(self, title, msg)
+        else:
+            QMessageBox.critical(self, title, msg)
+
     def on_modpack_finished(self, success, msg, new_version_id):
         try:
             if hasattr(self, "install_modal") and self.install_modal:
                 self.install_modal.close()
-            if hasattr(self, "progress_dialog") and self.progress_dialog:
-                self.progress_dialog.close()
 
             self.detail_panel.download_btn.setText(tx("Install Modpack as New Profile", "Modpack'i Kur ve Profil Oluştur"))
             self.detail_panel.download_btn.setEnabled(True)
-            pending = getattr(self, "pending_modpack", ("Modpack", ""))
-            existing_pid = None
-            selected_ram = 6144
-            if len(pending) >= 6:
-                pack_name, pack_path, proj_id, ver_id, existing_pid, selected_ram = pending[:6]
-            elif len(pending) == 5:
-                pack_name, pack_path, proj_id, ver_id, existing_pid = pending
-            elif len(pending) == 4:
-                pack_name, pack_path, proj_id, ver_id = pending
-            else:
-                pack_name, pack_path = pending[:2]
-                proj_id, ver_id = None, None
+            pack_name, pack_path, proj_id, ver_id, existing_pid, selected_ram = self.pending_modpack
 
             resolved_vid = getattr(getattr(self, "dl_thread", None), "resolved_version_id", None)
             if resolved_vid:
@@ -1940,6 +1892,7 @@ oLink.Save
 
                     if hasattr(self, 'available_updates') and profile_id in self.available_updates:
                         del self.available_updates[profile_id]
+                        self.pack_browser.refresh_update_buttons()
 
                     widget = self._get_profile_widget(profile_id)
                     if widget and hasattr(widget, "update_btn"):
@@ -1957,7 +1910,6 @@ oLink.Save
                     if proj_id and ver_id:
                         new_prof["project_id"] = proj_id
                         new_prof["version_id"] = ver_id
-                        new_prof["source"] = "modrinth"
                     det_loader = self.get_active_profile_loader(new_prof)
                     if det_loader:
                         new_prof["loader"] = det_loader
@@ -1983,7 +1935,7 @@ oLink.Save
                 else:
                     self.switch_tab("home")
 
-                QMessageBox.information(self, tx("Success", "Başarılı"), msg)
+                self._show_pack_result(True, tx("Success", "Başarılı"), msg)
             else:
                 if hasattr(self, 'sound_mgr') and self.sound_mgr:
                     self.sound_mgr.play_error()
@@ -1992,7 +1944,7 @@ oLink.Save
                 if "iptal" in msg.lower() or "cancel" in msg.lower():
                     self.statusBar().showMessage(msg, 5000)
                 else:
-                    QMessageBox.critical(self, tx("Installation Error", "Kurulum Hatası"), msg)
+                    self._show_pack_result(False, tx("Installation Error", "Kurulum Hatası"), msg)
         except Exception as e:
             if hasattr(self, 'sound_mgr') and self.sound_mgr:
                 self.sound_mgr.play_error()
@@ -2002,10 +1954,17 @@ oLink.Save
                 tx(f"on_modpack_finished crashed:\n{str(e)}\n\n{traceback.format_exc()}", f"on_modpack_finished çöktü:\n{str(e)}\n\n{traceback.format_exc()}")
             )
 
-    def update_modpack(self, profile_id, project_id, new_version_id, new_url):
+    def update_modpack(self, profile_id, project_id, new_version_id):
         lang = (getattr(self, "settings", {}) or {}).get("language", "tr")
         pdata = self.profiles.get(profile_id)
         if not pdata:
+            return
+        if getattr(self, "_is_game_running", False) or getattr(self, "_is_launching", False):
+            QMessageBox.information(  # the game holds its mods/ files, so they cannot be replaced
+                self, tx("Game Running", "Oyun Çalışıyor"),
+                tx("Close the game first, then update the modpack.", "Önce oyunu kapat, sonra modpaketini güncelle."))
+            return
+        if self._download_busy():
             return
         policy = CompatibilityPolicy.for_profile(pdata, "modpack_update")
         if not policy.effective_loaders:
@@ -2021,7 +1980,7 @@ oLink.Save
         reply = QMessageBox.question(
             self,
             tx('Update', 'Güncelleme'),
-            tx("The modpack will be updated. Old mods and config folders will be replaced. Do you want to proceed?", "Modpaketi güncellenecek. Eski mods ve config klasörleri silinecek. Onaylıyor musunuz?"),
+            tx("The modpack will be updated. Its mods, config, kubejs, scripts and defaultconfigs folders will be replaced. Do you want to proceed?", "Modpaketi güncellenecek. Eski mods, config, kubejs, scripts ve defaultconfigs klasörleri silinecek. Onaylıyor musunuz?"),
             QMessageBox.Yes | QMessageBox.No
         )
         if reply != QMessageBox.Yes:
@@ -2030,74 +1989,46 @@ oLink.Save
         if hasattr(self, 'sound_mgr') and self.sound_mgr:
             self.sound_mgr.play_click()
 
-        self.pending_modpack = (pdata["name"], pdata["path"], project_id, new_version_id, profile_id)
+        self.pending_modpack = (pdata["name"], pdata["path"], project_id, new_version_id, profile_id, None)
 
-        self.install_modal = VegaInstallModal(
-            f"{pdata['name']} ({tx('Update', 'Güncelleme')})",
-            self
-        )
-        self.install_modal.show()
-
-        self.dl_thread = DownloadModpackThread(
+        self._start_pack_thread(f"{pdata['name']} ({tx('Update', 'Güncelleme')})", DownloadModpackThread(
             pdata["path"],
-            new_url,
             is_local=False,
             is_update=True,
             project_id=project_id,
             policy=policy,
+            catalog=catalog_for(project_id),
             lang=lang,
-        )
-        self._active_threads = [t for t in self._active_threads if t.isRunning()]
-        self._active_threads.append(self.dl_thread)
-        self.install_modal.canceled.connect(self.dl_thread.cancel)
-        self.dl_thread.progress_update.connect(self.install_modal.set_status)
-        self.dl_thread.progress_val.connect(self.update_progress)
-        self.dl_thread.task_finished.connect(self.on_modpack_finished)
-        self.dl_thread.start()
+        ))
 
-    def on_update_available(self, profile_id, latest_version_id, url):
+    def on_update_available(self, profile_id, latest_version_id):
         if not hasattr(self, 'available_updates'):
             self.available_updates = {}
-        self.available_updates[profile_id] = (latest_version_id, url)
+        self.available_updates[profile_id] = latest_version_id
 
         # Update ProfileWidget
         widget = self._get_profile_widget(profile_id)
         if widget and hasattr(widget, "update_btn"):
             widget.update_btn.setVisible(True)
             widget.new_version_id = latest_version_id
-            widget.new_url = url
 
-        # Also try to show it on CardWidget in browsers if visible
-        pdata = self.profiles.get(profile_id, {})
-        project_id = pdata.get("project_id")
-        if project_id:
-            for browser in [self.pack_browser, self.mod_browser, self.shader_browser]:
-                for card in getattr(browser, 'cards', []):
-                    if hasattr(card, "data") and card.data.get("project_id") == project_id:
-                        if hasattr(card, "update_btn"):
-                            card.update_btn.setVisible(True)
-                        card.update_info = (profile_id, latest_version_id, url)
+        self.pack_browser.refresh_update_buttons()
 
     def on_profile_update_clicked(self, profile_id):
         widget = self._get_profile_widget(profile_id)
-        if widget and hasattr(widget, "new_version_id") and hasattr(widget, "new_url"):
+        if widget and hasattr(widget, "new_version_id"):
             pdata = self.profiles.get(profile_id)
             if pdata:
-                self.update_modpack(profile_id, pdata.get("project_id"), widget.new_version_id, widget.new_url)
+                self.update_modpack(profile_id, pdata.get("project_id"), widget.new_version_id)
 
     def on_browser_update_requested(self, data):
-        # We need to find which card emitted it. Since we don't have the widget directly here,
-        # we can just use the project_id to find the matching profile and its new version info.
         project_id = data.get("project_id")
-        if not project_id: return
-        for pid, pdata in self.profiles.items():
-            if pdata.get("project_id") == project_id:
-                # Find profile widget to get the url and version_id
-                widget = self._get_profile_widget(pid)
-                if widget and hasattr(widget, "new_version_id") and hasattr(widget, "new_url"):
-                    self.update_modpack(pid, project_id, widget.new_version_id, widget.new_url)
-                    return
-                break
+        if not project_id:
+            return
+        for pid, version_id in getattr(self, "available_updates", {}).items():
+            if self.profiles.get(pid, {}).get("project_id") == project_id:  # the first of its profiles that is behind
+                self.update_modpack(pid, project_id, version_id)
+                return
 
     def start_update_checker(self):
         from mod_manager import UpdateCheckerThread

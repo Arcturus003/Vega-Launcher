@@ -1219,8 +1219,69 @@ class ServerPagesMixin:
             r_layout.addWidget(field_widget, 0, Qt.AlignRight)
             rows_layout.addWidget(row_frame)
 
+        # How the server looks in the game's multiplayer list: what other players see before joining
+        list_entry = QFrame()
+        list_entry.setObjectName("ServerListEntry")
+        list_entry.setStyleSheet("QFrame#ServerListEntry { background-color: #05060A; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 8px; }")
+        entry_layout = QHBoxLayout(list_entry)
+        entry_layout.setContentsMargins(10, 10, 14, 10)
+        entry_layout.setSpacing(12)
+        self.lbl_list_icon = QLabel()
+        self.lbl_list_icon.setFixedSize(64, 64)
+        entry_layout.addWidget(self.lbl_list_icon)
+        entry_text = QVBoxLayout()
+        entry_text.setSpacing(4)
+        self.lbl_list_name = QLabel()
+        self.lbl_list_name.setTextFormat(Qt.PlainText)
+        self.lbl_list_name.setStyleSheet("font-family: 'Segoe UI', sans-serif; font-size: 14px; font-weight: 600; color: #FFFFFF; background: transparent; border: none;")
+        self.lbl_list_motd = QLabel()
+        self.lbl_list_motd.setTextFormat(Qt.RichText)
+        self.lbl_list_motd.setMinimumWidth(1)  # a long description is cut like in the game instead of widening the page
+        self.lbl_list_motd.setStyleSheet("font-family: 'Segoe UI', sans-serif; font-size: 13px; background: transparent; border: none;")
+        entry_text.addWidget(self.lbl_list_name)
+        entry_text.addWidget(self.lbl_list_motd)
+        entry_layout.addLayout(entry_text, 1)
+        self.lbl_list_players = QLabel()
+        self.lbl_list_players.setStyleSheet("font-family: 'Segoe UI', sans-serif; font-size: 13px; color: #AAAAAA; background: transparent; border: none;")
+        entry_layout.addWidget(self.lbl_list_players, 0, Qt.AlignTop)
+
+        self.lbl_list_title = QLabel("Minecraft sunucu listesindeki görünüm")
+        self.lbl_list_title.setStyleSheet(lbl_row_style)
+        rows_layout.addSpacing(10)
+        rows_layout.addWidget(self.lbl_list_title)
+        rows_layout.addSpacing(8)
+        rows_layout.addWidget(list_entry)
+        rows_layout.addSpacing(6)
+
+        icon_buttons = QWidget()
+        icon_layout = QHBoxLayout(icon_buttons)
+        icon_layout.setContentsMargins(0, 0, 0, 0)
+        icon_layout.setSpacing(8)
+        self.btn_choose_icon = QPushButton("Resim Seç...")
+        self.btn_remove_icon = QPushButton("Kaldır")
+        for btn, handler in ((self.btn_choose_icon, self.choose_server_icon), (self.btn_remove_icon, self.remove_server_icon)):
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setStyleSheet(_btn_neutral_qss(height=34, padding="0 12px", font_size=13))
+            btn.clicked.connect(lambda checked=False, h=handler: h())
+            icon_layout.addWidget(btn, 1)
+        self.lbl_prop_icon = QLabel("Sunucu Simgesi:")
+        _add_prop_row(self.lbl_prop_icon, icon_buttons)
+
+        self.line_motd = QLineEdit()
+        self.line_motd.setText("A Minecraft Server")
+        self.line_motd.setPlaceholderText("Sunucu açıklaması...")
+        self.line_motd.setStyleSheet(in_text_qss)
+        self.lbl_prop_motd = QLabel("Açıklama (MOTD):")
+        _add_prop_row(self.lbl_prop_motd, self.line_motd)
+
+        self.line_motd2 = QLineEdit()
+        self.line_motd2.setPlaceholderText("Boş bırakılabilir")
+        self.line_motd2.setStyleSheet(in_text_qss)
+        self.lbl_prop_motd2 = QLabel("Açıklama, 2. Satır:")
+        _add_prop_row(self.lbl_prop_motd2, self.line_motd2)
+
         self.spin_max_players = QSpinBox()
-        self.spin_max_players.setRange(1, 1000)
+        self.spin_max_players.setRange(1, 2147483647)  # the game's own limit: a smaller one would change the file on save
         self.spin_max_players.setValue(20)
         self.spin_max_players.setStyleSheet(in_mono_qss)
         self.lbl_prop_max_players = QLabel("Maksimum Oyuncu:")
@@ -1260,15 +1321,8 @@ class ServerPagesMixin:
         self.lbl_prop_gamemode = QLabel("Oyun Modu:")
         _add_prop_row(self.lbl_prop_gamemode, self.combo_gamemode)
 
-        self.line_motd = QLineEdit()
-        self.line_motd.setText("A Minecraft Server")
-        self.line_motd.setPlaceholderText("Sunucu açıklaması...")
-        self.line_motd.setStyleSheet(in_text_qss)
-        self.lbl_prop_motd = QLabel("MOTD (Açıklama):")
-        _add_prop_row(self.lbl_prop_motd, self.line_motd)
-
         self.spin_spawn_protection = QSpinBox()
-        self.spin_spawn_protection.setRange(0, 256)
+        self.spin_spawn_protection.setRange(0, 2147483647)
         self.spin_spawn_protection.setValue(16)
         self.spin_spawn_protection.setStyleSheet(in_mono_qss)
         self.lbl_prop_spawn_prot = QLabel("Spawn Koruma Yarıçapı:")
@@ -1291,6 +1345,15 @@ class ServerPagesMixin:
         self.chk_pvp.setStyleSheet(chk_setting_qss)
         self.lbl_prop_pvp = QLabel("PVP:")
         _add_prop_row(self.lbl_prop_pvp, self.chk_pvp, last=True)
+
+        self._motd_palette_actions = []
+        for line in (self.line_motd, self.line_motd2):
+            action = line.addAction(self._palette_icon(), QLineEdit.TrailingPosition)
+            action.triggered.connect(lambda checked=False, field=line: self.open_motd_palette(field))
+            self._motd_palette_actions.append(action)
+
+        for signal in (self.line_motd.textChanged, self.line_motd2.textChanged, self.spin_max_players.valueChanged):
+            signal.connect(lambda _=None: self.refresh_list_preview())
 
         rows_layout.addStretch()
         scroll.setWidget(rows_host)
@@ -1322,7 +1385,8 @@ class ServerPagesMixin:
         card_layout.addWidget(self.lbl_online_count)
 
         self.player_list = QListWidget()
-        self.player_list.setStyleSheet(_row_list_qss(mono=False))
+        # The row widget draws the player; the item's own text is only for screen readers and must stay unseen
+        self.player_list.setStyleSheet(_row_list_qss(mono=False) + "QListWidget::item, QListWidget::item:hover, QListWidget::item:selected { color: transparent; }")
         card_layout.addWidget(self.player_list, 1)
         self._player_empty_hint = _EmptyListHint(self.player_list, "No players yet. Players who join the server will appear here.", "Henüz oyuncu yok. Sunucuya katılan oyuncular burada görünür.")
 
@@ -1383,7 +1447,7 @@ class ServerPagesMixin:
         )
         card_layout.addWidget(self.lbl_yedek_title)
 
-        self.lbl_yedek_info = QLabel("Sunucu klasörünüzdeki world, plugins, mods, config ve ayar dosyalarını yedekler.")
+        self.lbl_yedek_info = QLabel("Sunucu klasörünüzdeki world, plugins, mods, config, kubejs ve ayar dosyalarını yedekler.")
         self.lbl_yedek_info.setStyleSheet(
             "font-family: 'Segoe UI', sans-serif; font-size: 12px; color: #94A3B8; "
             "background: transparent; border: none;"
@@ -1491,6 +1555,7 @@ class ServerPagesMixin:
             "font-family: 'Segoe UI', sans-serif; font-size: 12px; color: #94A3B8; "
             "background: transparent; border: none;"
         )
+        self.lbl_mod_status.setWordWrap(True)  # a warning can be longer than the row
         footer_row.addWidget(self.lbl_mod_status, 1)
 
         self.btn_download_mod = QPushButton("İndir ve Kur")

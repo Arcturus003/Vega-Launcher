@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import tempfile
 import threading
 import unittest
@@ -158,9 +159,63 @@ class WindowTests(unittest.TestCase):
 
         kept = os.path.join(self.tmp.name, "profiles", "Existing")
         os.makedirs(kept)
-        w.pending_modpack = ("Existing", kept, "p", "v", "pid")  # an update never deletes the profile
+        w.pending_modpack = ("Existing", kept, "p", "v", "pid", None)  # an update never deletes the profile
         w.on_modpack_finished(False, "iptal", "")
         self.assertTrue(os.path.exists(kept))
+
+    def test_update_button_finds_the_profile_that_is_behind(self):
+        w = self.w
+        old = w.profiles
+        w.profiles = {pid: {"name": pid, "version": "1.21.1", "path": os.path.join(self.tmp.name, pid), "project_id": "PACK"}
+                      for pid in ("uptodate", "behind")}
+        hit = {"project_id": "PACK", "slug": "pack", "title": "Pack", "project_type": "modpack"}
+        try:
+            w.on_update_available("behind", "v2")
+            w.pack_browser.populate([hit, dict(hit, project_id="OTHER")])  # a new search keeps the button
+            self.assertEqual([c.update_btn.isHidden() for c in w.pack_browser.cards], [False, True])
+            with mock.patch.object(w, "update_modpack") as update:
+                w.on_browser_update_requested(hit)
+            update.assert_called_once_with("behind", "PACK", "v2")
+        finally:
+            w.profiles, w.available_updates = old, {}
+
+    def test_pack_update_is_refused_while_the_game_runs(self):
+        w = self.w
+        with mock.patch.dict(w.profiles, {"p": {"name": "P", "path": self.tmp.name}}), \
+                mock.patch.object(w, "_is_game_running", True), \
+                mock.patch.object(self.main, "DownloadModpackThread") as thread, \
+                mock.patch.object(self.main.QMessageBox, "information") as info:
+            w.update_modpack("p", "PACK", "v2")
+        info.assert_called_once()
+        thread.assert_not_called()
+
+    def test_second_download_is_refused_while_one_runs(self):
+        w = self.w
+        w.dl_thread = running = mock.Mock()
+        self.addCleanup(delattr, w, "dl_thread")
+        with mock.patch.dict(w.profiles, {"p": {"name": "P", "path": self.tmp.name}}), \
+                mock.patch.object(self.main, "DownloadModpackThread") as pack, \
+                mock.patch.object(self.main, "DownloadModThread") as mod, \
+                mock.patch("PySide6.QtWidgets.QFileDialog.getOpenFileName") as pick, \
+                mock.patch.object(self.main.QMessageBox, "information") as info:
+            w.download_project({"project_type": "modpack", "project_id": "P", "title": "Pack"})
+            w.download_project({"project_type": "mod", "project_id": "M", "title": "Mod"})
+            w.install_from_file()
+            w.update_modpack("p", "PACK", "v2")
+        self.assertEqual(info.call_count, 4)
+        for never in (pack, mod, pick):
+            never.assert_not_called()
+        self.assertIs(w.dl_thread, running)
+
+    def test_pack_keeps_its_name_in_a_folder_java_can_open(self):
+        w = self.w
+        with mock.patch.object(self.main, "DownloadModpackThread"), mock.patch.object(self.main, "VegaInstallModal"):
+            w.download_project({"project_type": "modpack", "project_id": "P", "title": "Çılgın Şehir: 红石"})
+        name, path = w.pending_modpack[:2]
+        self.addCleanup(shutil.rmtree, path)
+        del w.dl_thread
+        self.assertEqual(name, "Çılgın Şehir_ 红石")
+        self.assertTrue(os.path.basename(path).isascii())
 
     def test_finished_modpack_install_drops_the_marker(self):
         w = self.w

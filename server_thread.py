@@ -40,6 +40,8 @@ class MinecraftServerThread(QThread):
                     lines = [ln if ln.lstrip().startswith("#") else re.sub(r'(?:^|\s)-Xm[sx]\S*', '', ln).strip()
                              for ln in f.read().splitlines()]
                     lines = [ln for ln in lines if ln]
+            if not any("-Dfile.encoding=" in ln and not ln.lstrip().startswith("#") for ln in lines):
+                lines.append("-Dfile.encoding=UTF-8")  # Java 17 on a Turkish Windows would log in windows-1254
             lines += [f"-Xms{self.ram_gb}G", f"-Xmx{self.ram_gb}G"]
             tmp = path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
@@ -117,6 +119,7 @@ class MinecraftServerThread(QThread):
                 java_exe,
                 f"-Xms{self.ram_gb}G",
                 f"-Xmx{self.ram_gb}G",
+                "-Dfile.encoding=UTF-8",  # Java 17 on a Turkish Windows would log in windows-1254
                 "-Dusing.aikars.flags=https://mcflags.emc.gs",
                 "-Daikars.new.flags=true",
                 "-jar",
@@ -211,12 +214,13 @@ class MinecraftServerThread(QThread):
             self.server_stopped.emit()
 
 
-    def send_command(self, cmd):
+    def send_command(self, cmd, echo=True):
         if self.process and self.is_running and self.process.stdin and not getattr(self.process.stdin, "closed", False):
             try:
                 self.process.stdin.write(cmd + "\n")
                 self.process.stdin.flush()
-                self.log_ready.emit(f"> {cmd}")
+                if echo:
+                    self.log_ready.emit(f"> {cmd}")
             except Exception as e:
                 self.log_ready.emit(tx(f"[ERROR] Could not send command: {e}", f"[HATA] Komut gönderilemedi: {e}", self.lang))
 

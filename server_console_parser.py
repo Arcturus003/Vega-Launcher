@@ -21,7 +21,7 @@ class ServerConsoleParser:
     """
 
     RE_TUNNEL = re.compile(r'([a-zA-Z0-9.-]+\.(?:gl\.joinmc\.link|ply\.gg)(?::\d+)?)')
-    RE_PLAYER_JOIN = re.compile(r'\[.+?\]:\s+([a-zA-Z0-9_]{3,16}) joined the game')
+    RE_PLAYER_JOIN = re.compile(r'\[.+?\]:\s+([a-zA-Z0-9_]{3,16})(?: \(formerly known as [^)]*\))? joined the game')
     RE_PLAYER_LEAVE = re.compile(r'\[.+?\]:\s+([a-zA-Z0-9_]{3,16}) left the game')
     RE_PLAYIT_CLAIM = re.compile(r'(https://playit\.gg/(?:claim|mc)/[a-zA-Z0-9\-]+)')
     RE_PLAYIT_IP = re.compile(r'\b([a-zA-Z0-9\-\.]+\.(?:playit\.gg|ply\.gg)(?::\d+)?)\b')
