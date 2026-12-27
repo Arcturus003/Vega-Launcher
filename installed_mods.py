@@ -230,17 +230,18 @@ class ModUpdateApplyThread(QThread):
     progress = Signal(int, int)
     updates_applied = Signal(str, list, list, dict)
 
-    def __init__(self, mods_dir, updates, loader, mc_version, parent=None):
+    def __init__(self, mods_dir, updates, loader, mc_version, parent=None, mc_dir=None):
         super().__init__(parent)
         self.mods_dir, self.updates = mods_dir, dict(updates)
         self.loader, self.mc_version = loader, mc_version
+        self.mc_dir = mc_dir
 
     def run(self):
         from mod_compat import platform_versions
         from mod_manager import ModrinthAPI, apply_mod_updates
         from runtime_provisioner import RuntimeProvisioner
         try:
-            engine = RuntimeProvisioner().find_installed_loader_version(self.mc_version, self.loader)
+            engine = RuntimeProvisioner(mc_dir=self.mc_dir).find_installed_loader_version(self.mc_version, self.loader)
             result = apply_mod_updates(self.mods_dir, self.updates, download=ModrinthAPI.download_file,
                                        on_progress=self.progress.emit, is_cancelled=self.isInterruptionRequested,
                                        loader=self.loader,
@@ -2035,7 +2036,8 @@ class InstalledModsPanel(QWidget):
             return
         self.update_all_btn.setEnabled(False)
         self._on_update_progress(0, len(files))
-        self._apply_thread = ModUpdateApplyThread(self.current_dir, files, *self._profile_target(), parent=self)
+        mc_dir = getattr(self.window(), "mc_dir", None) if callable(getattr(self, "window", None)) else None
+        self._apply_thread = ModUpdateApplyThread(self.current_dir, files, *self._profile_target(), parent=self, mc_dir=mc_dir)
         # Bound methods (not lambdas) so the slots run queued on the GUI thread.
         self._apply_thread.progress.connect(self._on_update_progress)
         self._apply_thread.updates_applied.connect(self._on_updates_applied)

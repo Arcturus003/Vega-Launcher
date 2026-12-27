@@ -21,8 +21,9 @@ class ServerConsoleParser:
     """
 
     RE_TUNNEL = re.compile(r'([a-zA-Z0-9.-]+\.(?:gl\.joinmc\.link|ply\.gg)(?::\d+)?)')
-    RE_PLAYER_JOIN = re.compile(r'\[.+?\]:\s+([a-zA-Z0-9_]{3,16})(?: \(formerly known as [^)]*\))? joined the game')
-    RE_PLAYER_LEAVE = re.compile(r'\[.+?\]:\s+([a-zA-Z0-9_]{3,16}) left the game')
+    # Matched against the start of the message, so chat text ("<Bob> x]: Saved joined the game") cannot fake them
+    RE_PLAYER_JOIN = re.compile(r'([a-zA-Z0-9_]{3,16})(?: \(formerly known as [^)]*\))? joined the game')
+    RE_PLAYER_LEAVE = re.compile(r'([a-zA-Z0-9_]{3,16}) left the game')
     RE_PLAYIT_CLAIM = re.compile(r'(https://playit\.gg/(?:claim|mc)/[a-zA-Z0-9\-]+)')
     RE_PLAYIT_IP = re.compile(r'\b([a-zA-Z0-9\-\.]+\.(?:playit\.gg|ply\.gg)(?::\d+)?)\b')
     RE_CHAT = re.compile(r'<\w+>|\*\s+\w+')
@@ -49,6 +50,20 @@ class ServerConsoleParser:
 
     # "Dawn of the Flood (dotf) encountered an error" (Forge/NeoForge), "Mod 'Cull Less Leaves' (cull-less-leaves) ... requires" (Fabric)
     RE_FAILED_MOD = re.compile(r"(?:\b([A-Z][^\[\]:']{1,60}?) \(([a-z0-9_\-]+)\) encountered an error|Mod '([^']{1,60})' \(([a-z0-9_\-]+)\)[^\n]* requires)")
+    RE_NEO_REQUIRES = re.compile(r"\bMod ([a-z0-9_\-]+) requires ([a-z0-9_\-]+)\s+([^\n]+)")
+    RE_FABRIC_LOADER_REQ = re.compile(r"\bMod '([^']{1,60})' \([a-z0-9_\-]+\)[^\n]* requires ([^\n]+?) of (fabricloader|quilt_loader)\b")
+    _LOADER_LABELS = {"neoforge": "NeoForge", "forge": "Forge", "fabricloader": "Fabric", "quilt_loader": "Quilt"}
+
+    def outdated_loader(self) -> Optional[tuple[str, str, str]]:
+        """(loader_label, mod_name, required_version) when a mod asks for a newer server loader than installed."""
+        for line in self._history:
+            m = self.RE_NEO_REQUIRES.search(line)
+            if m and m.group(2).lower() in ("neoforge", "forge"):
+                return (self._LOADER_LABELS[m.group(2).lower()], m.group(1), m.group(3).strip())
+            m = self.RE_FABRIC_LOADER_REQ.search(line)
+            if m:
+                return (self._LOADER_LABELS[m.group(3).lower()], m.group(1).strip(), m.group(2).strip())
+        return None
 
     def failing_mods(self) -> list[str]:
         """Display names of mods the log blames for a failed start, oldest first, without duplicates."""
@@ -56,6 +71,11 @@ class ServerConsoleParser:
         for line in self._history:
             for m in self.RE_FAILED_MOD.finditer(line):
                 name = (m.group(1) or m.group(3)).strip()
+                if name not in found:
+                    found.append(name)
+            m = self.RE_NEO_REQUIRES.search(line)
+            if m and m.group(2).lower() not in ("neoforge", "forge", "fabricloader", "quilt_loader", "minecraft", "java"):
+                name = m.group(1).strip()
                 if name not in found:
                     found.append(name)
         return found
@@ -119,17 +139,18 @@ class ServerConsoleParser:
 
         events: list[ConsoleEvent] = []
         is_player_text = self.is_player_text(clean)
+        message = self.RE_LOG_PREFIX.sub("", clean, count=1)
 
         # 1. Server Online detection
         if not is_player_text and ("Done (" in clean or 'For help, type "help"' in clean):
             events.append(ConsoleEvent(event_type="online", raw=clean))
 
         # Vanilla's fatal start message; modded servers often hang after it instead of exiting
-        if re.search(r"\]:\s+(?:Failed to start the minecraft server|Incompatible mods found!)", clean):
+        if not is_player_text and re.search(r"\]:\s+(?:Failed to start the minecraft server|Incompatible mods found!)", clean):
             events.append(ConsoleEvent(event_type="start_failed", raw=clean))
 
         # 2. Server Shutdown detection
-        if self.RE_STOPPING.match(self.RE_LOG_PREFIX.sub("", clean, count=1)):
+        if self.RE_STOPPING.match(message):
             events.append(ConsoleEvent(event_type="stopping", raw=clean))
 
         # 3. World / Chunk save completion (safe to kill hung background mod threads)
@@ -137,12 +158,12 @@ class ServerConsoleParser:
             events.append(ConsoleEvent(event_type="world_saved", raw=clean))
 
         # 4. Player Join / Leave detection
-        join_m = self.RE_PLAYER_JOIN.search(clean)
+        join_m = self.RE_PLAYER_JOIN.match(message)
         if join_m:
             self._players.add(join_m.group(1))
             events.append(ConsoleEvent(event_type="player_joined", data=join_m.group(1), raw=clean))
         else:
-            leave_m = self.RE_PLAYER_LEAVE.search(clean)
+            leave_m = self.RE_PLAYER_LEAVE.match(message)
             if leave_m:
                 self._players.discard(leave_m.group(1))
                 events.append(ConsoleEvent(event_type="player_left", data=leave_m.group(1), raw=clean))

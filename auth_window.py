@@ -51,6 +51,34 @@ def create_offline_account(username: str, game_dirs=()) -> dict:
     }
 
 
+class SkinUploadThread(QThread):
+    """Renews the session if needed, then uploads the skin."""
+    upload_finished = Signal(str, object)  # error text ("" = done), renewed account data or None
+
+    def __init__(self, account: dict, png: bytes, variant: str, lang: str = "tr", parent=None):
+        super().__init__(parent)
+        self.account, self.png, self.variant, self.lang = dict(account), png, variant, lang
+
+    def run(self):
+        renewed, error = None, ""
+        try:
+            vault = auth_vault.AuthenticationVault
+            res = vault.validate_or_refresh_session(self.account)
+            renewed = res["refreshed_login"]
+            if res["status"] == "need_login":
+                error = tx("Your session has expired. Sign in again, then change the skin.",
+                           "Oturumunuzun süresi dolmuş. Yeniden giriş yapıp skini tekrar değiştirin.", self.lang)
+            elif res["status"] != "ok":
+                error = tx(f"Could not reach Minecraft services: {res['error_msg']}",
+                           f"Minecraft servislerine ulaşılamadı: {res['error_msg']}", self.lang)
+            else:
+                account = renewed or vault.unprotect_account_for_runtime(self.account)
+                auth_vault.upload_skin(account["access_token"], self.png, self.variant, self.lang)
+        except Exception as e:
+            error = str(e) or type(e).__name__
+        self.upload_finished.emit(error, renewed)
+
+
 class LoginWorkerThread(QThread):
     """Device-code sign-in: get a code, wait until the user has entered it on microsoft.com, then log in to Minecraft."""
     code_ready = Signal(str, str)  # code, page address

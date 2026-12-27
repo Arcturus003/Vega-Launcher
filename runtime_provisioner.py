@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import glob
 import json
 import os
 import re
@@ -17,7 +16,7 @@ from typing import Callable, Optional
 from PySide6.QtCore import QThread, Signal
 
 import mc_versions
-from java_provisioner import DEFAULT_WINDOWS_JAVA_GLOBS, get_java_major_version
+from java_provisioner import DEFAULT_JAVA_PROVISIONER
 from i18n import tx
 from mod_compat import compare_versions
 from net import requests, save_response
@@ -575,50 +574,6 @@ class RuntimeProvisioner:
                 return entry
         return None
 
-    def find_system_java(
-        self,
-        min_major: int = 17,
-        preferred: Optional[str] = None,
-        strict_major: Optional[int] = None,
-    ) -> Optional[str]:
-        """Locates an existing Java runtime satisfying min_major (or strict generation) on the system."""
-        candidates = []
-        if preferred and os.path.isfile(preferred):
-            candidates.append(preferred)
-
-        which_java = shutil.which("java")
-        if which_java:
-            candidates.append(which_java)
-
-        jh = os.getenv("JAVA_HOME")
-        if jh:
-            jh_bin = os.path.join(jh, "bin", "java.exe" if os.name == "nt" else "java")
-            if os.path.isfile(jh_bin):
-                candidates.append(jh_bin)
-
-        if os.name == "nt":
-            for pat in DEFAULT_WINDOWS_JAVA_GLOBS:
-                matches = glob.glob(pat)
-                if matches:
-                    candidates.extend(reversed(sorted(matches)))
-
-        seen = set()
-        for cand in candidates:
-            norm = os.path.normcase(os.path.abspath(cand))
-            if norm in seen:
-                continue
-            seen.add(norm)
-            major = get_java_major_version(cand)
-            if major is None:
-                continue
-            if strict_major is not None:
-                if mc_versions.is_java_major_compatible(major, strict_major):
-                    return cand
-            elif major >= min_major:
-                return cand
-
-        return None
-
     def ensure_java_runtime(
         self,
         mc_version: str,
@@ -626,7 +581,6 @@ class RuntimeProvisioner:
         callback: Optional[dict] = None,
         on_progress: Optional[Callable[[int, int, str], None]] = None,
         lang: str = "tr",
-        preferred_java: Optional[str] = None,
     ) -> str:
         """
         Guarantees that a compatible Java runtime is present.
@@ -641,7 +595,6 @@ class RuntimeProvisioner:
 
         # 0. Check if portable Temurin runtime is already installed
         try:
-            from java_provisioner import DEFAULT_JAVA_PROVISIONER
             temurin_exe = DEFAULT_JAVA_PROVISIONER.find_portable_temurin(req_major, target_mc_dir)
             if temurin_exe and os.path.isfile(temurin_exe):
                 return temurin_exe
@@ -659,7 +612,7 @@ class RuntimeProvisioner:
                     pass
 
         # 2. Check if a suitable system Java exists (satisfying strict generation match for req_major)
-        sys_java = self.find_system_java(min_major=req_major, preferred=preferred_java, strict_major=req_major)
+        sys_java = DEFAULT_JAVA_PROVISIONER.find_system_compatible_java(req_major)
         if sys_java:
             return sys_java
 
@@ -771,7 +724,10 @@ class RuntimeProvisioner:
         on_log: Optional[Callable[[str], None]] = None,
         is_cancelled: Optional[Callable[[], bool]] = None,
         lang: str = "tr",
+        accept_loader: Optional[Callable[[str], bool]] = None,
     ) -> Path:
+        """`accept_loader` marks an upgrade the mods asked for: take the newest build, and raise before touching
+        the server when even that one does not satisfy them."""
         def _log(msg: str):
             if on_log:
                 on_log(msg)
@@ -786,6 +742,7 @@ class RuntimeProvisioner:
         from mod_manager import ModrinthAPI
 
         url = ""
+        loader_version = ""
         is_installer = False
 
         if "purpur" in software.lower():
@@ -800,6 +757,7 @@ class RuntimeProvisioner:
                     latest_loader = meta_json[0].get("version")
                 if not latest_loader:
                     latest_loader = "0.15.11"
+                loader_version = latest_loader
             url = f"https://meta.fabricmc.net/v2/versions/loader/{version}/{latest_loader}/1.0.1/server/jar"
         elif "forge" in software.lower() and "neoforge" not in software.lower():
             _log(tx("Fetching Forge version data...", "Forge sürüm verileri alınıyor...", lang))
@@ -807,7 +765,8 @@ class RuntimeProvisioner:
             with urllib.request.urlopen(req_forge, timeout=15) as forge_resp:
                 forge_data = json.loads(forge_resp.read().decode("utf-8"))
                 promos = forge_data.get("promos", {})
-                forge_version = promos.get(f"{version}-recommended") or promos.get(f"{version}-latest")
+                stable, newest = promos.get(f"{version}-recommended"), promos.get(f"{version}-latest")
+                forge_version = loader_version = (newest or stable) if accept_loader else (stable or newest)
                 if not forge_version:
                     raise Exception(tx(f"Forge version not found for {version}.", f"{version} için Forge sürümü bulunamadı.", lang))
                 url = f"https://maven.minecraftforge.net/net/minecraftforge/forge/{version}-{forge_version}/forge-{version}-{forge_version}-installer.jar"
@@ -827,11 +786,15 @@ class RuntimeProvisioner:
                 if not valid_versions:
                     raise Exception(tx(f"NeoForge version not found for {version}.", f"{version} için NeoForge sürümü bulunamadı.", lang))
                 valid_versions.sort(key=lambda x: [int(p) for p in x.split(".") if p.isdigit()])
-                latest = valid_versions[-1]
+                latest = loader_version = valid_versions[-1]
                 url = f"https://maven.neoforged.net/releases/net/neoforged/neoforge/{latest}/neoforge-{latest}-installer.jar"
             is_installer = True
         else:
             raise Exception(tx("Unsupported software.", "Desteklenmeyen yazılım.", lang))
+
+        if accept_loader and not accept_loader(loader_version):
+            raise Exception(tx(f"The newest available build ({loader_version}) is still too old for the mods.",
+                               f"Bulunan en yeni sürüm ({loader_version}) de modlar için yeterli değil.", lang))
 
         _log(tx(f"[INFO] Downloading: {software} {version}", f"[BİLGİ] İndiriliyor: {software} {version}", lang))
         server_dir = os.path.dirname(target_path)
@@ -858,7 +821,7 @@ class RuntimeProvisioner:
                 try:
                     java_exe = self.ensure_java_runtime(version, self.mc_dir, lang=lang)
                 except Exception:
-                    java_exe = self.find_system_java(min_major=17) or "java"
+                    java_exe = next(filter(None, map(DEFAULT_JAVA_PROVISIONER.find_system_compatible_java, (17, 21))), "java")
 
                 from java_provisioner import console_java
                 process = subprocess.Popen(
@@ -904,7 +867,9 @@ class RuntimeProvisioner:
 
                 if process.returncode == 0:
                     _log(tx(f"[INFO] {software} installation completed.", f"[BİLGİ] {software} kurulumu tamamlandı.", lang))
-                    for f in os.listdir(server_dir):
+                    # Only Forge before 1.17 is started as server.jar; a newer run.bat calls its forge-*-shim.jar by name
+                    has_run_bat = os.path.exists(os.path.join(server_dir, "run.bat"))
+                    for f in [] if has_run_bat else os.listdir(server_dir):
                         f_low = f.lower()
                         if (f.startswith("forge-") or f.startswith("neoforge-") or f_low.startswith("forge-") or f_low.startswith("neoforge-")) and f_low.endswith(".jar") and f_low != "installer.jar":
                             try:

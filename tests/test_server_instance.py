@@ -23,7 +23,7 @@ def _archive(path, entries):
 
 
 def _mod(path, tag="x"):
-    _archive(path, {"META-INF/neoforge.mods.toml": f"modId='{tag}'", "a/A.class": tag})
+    _archive(path, {"META-INF/neoforge.mods.toml": f"[[mods]]\nmodId='{tag}'\n", "a/A.class": tag})
 
 
 class ServerInstanceTests(unittest.TestCase):
@@ -123,11 +123,11 @@ class ServerInstanceTests(unittest.TestCase):
         s_mods = os.path.join(self.server_dir, "mods")
         for name in ("create-1.0.jar", "jei.jar", "same.jar"):
             _mod(os.path.join(client, name), "a")
-        _mod(os.path.join(s_mods, "server-only.jar"))
+        _mod(os.path.join(s_mods, "server-only.jar"), "serveronly")
         self.inst.sync_mods_from_client(os.path.dirname(client))
         os.remove(os.path.join(client, "create-1.0.jar"))
         os.remove(os.path.join(client, "jei.jar"))
-        _mod(os.path.join(client, "create-1.1.jar"))
+        _mod(os.path.join(client, "create-1.1.jar"), "create")
         _mod(os.path.join(client, "same.jar"), "b")  # same size, other content
         os.utime(os.path.join(client, "same.jar"), (1, 1))
 
@@ -159,6 +159,22 @@ class ServerInstanceTests(unittest.TestCase):
         shutil.rmtree(s_mods)  # the whole folder lost is not a choice
         self.inst.sync_mods_from_client(client)
         self.assertEqual(sorted(os.listdir(s_mods)), ["bad.jar", "lib-1.jar"])
+
+    def test_sync_drops_untracked_older_versions_matching_client_mod_id(self):
+        """Servers created before vega_synced_mods.json must not accumulate duplicate old+new jars."""
+        client = os.path.join(self.tmp.name, "client")
+        s_mods = os.path.join(self.server_dir, "mods")
+        _mod(os.path.join(client, "mods", "createdeco-2.2.0.jar"), "createdeco")
+        _mod(os.path.join(s_mods, "createdeco-2.1.3.jar"), "createdeco")
+        _mod(os.path.join(s_mods, "server-extra.jar"), "serverextra")
+        _mod(os.path.join(s_mods, "playit-neoforge.jar"), "playit_companion")
+
+        diff = self.inst.sync_mods_from_client(client)
+        self.assertEqual((diff.added, diff.removed), (1, 1))
+        self.assertEqual(
+            sorted(os.listdir(s_mods)),
+            ["createdeco-2.2.0.jar", "playit-neoforge.jar", "server-extra.jar"],
+        )
 
     def test_full_disk_keeps_the_old_properties(self):
         path = os.path.join(self.server_dir, "server.properties")
@@ -294,14 +310,26 @@ class ServerInstanceTests(unittest.TestCase):
         self.assertEqual(back.level_seed, "123")
         self.assertEqual(back.server_port, "25570")
 
-    def test_raw_properties_update(self):
-        _write(os.path.join(self.server_dir, "server.properties"), "# c\nmotd=old\nhardcore=false")
-        result = self.inst.update_raw_properties({"motd": "new", "white-list": "true"})
-        self.assertEqual(result["motd"], "new")
-        self.assertEqual(result["hardcore"], "false")
-        self.assertEqual(result["white-list"], "true")
-        self.assertTrue(self._read("server.properties").startswith("# c\n"))
-        self.assertFalse(os.path.exists(os.path.join(self.server_dir, "server.properties.tmp")))
+    def test_vega_settings_do_not_overwrite_each_other(self):
+        os.makedirs(self.server_dir, exist_ok=True)
+        self.assertEqual((self.inst.read_ram_gb(), self.inst.read_profile_id()), (4, ""))
+        self.inst.write_ram_gb(8)
+        self.inst.write_profile_id("p1")
+        self.inst.write_ram_gb(6)
+        self.assertEqual((self.inst.read_ram_gb(), self.inst.read_profile_id()), (6, "p1"))
+
+    def test_a_short_file_lock_does_not_lose_the_settings(self):
+        os.makedirs(self.server_dir, exist_ok=True)
+        real, calls = os.replace, []
+
+        def locked_once(src, dest):
+            calls.append(dest)
+            if len(calls) == 1:
+                raise PermissionError(5, "locked by antivirus")
+            real(src, dest)
+        with mock.patch("profile_store.os.replace", side_effect=locked_once):
+            self.inst.write_properties(ServerProperties(max_players=42))
+        self.assertEqual((len(calls), self.inst.read_properties().max_players), (2, 42))
 
     # --- players / dashboard counts -----------------------------------------
     def test_player_statuses_online_first_and_op_case_insensitive(self):
@@ -334,7 +362,6 @@ class ServerInstanceTests(unittest.TestCase):
         inst.initialize_directory()
         inst.ensure_boot_ready()
         self.assertEqual(inst.read_properties(), ServerProperties())
-        self.assertEqual(inst.update_raw_properties({"a": 1}), {})
         self.assertEqual(inst.count_content_and_backups(), (0, 0))
 
 

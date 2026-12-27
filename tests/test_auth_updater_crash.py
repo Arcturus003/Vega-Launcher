@@ -228,6 +228,16 @@ class MicrosoftLoginTests(unittest.TestCase):
         with self.assertRaisesRegex(auth_vault.LoginError, "Java Edition"):
             auth_vault.complete_login({"access_token": "ms-tok"})
 
+    def test_skin_upload_request_and_refusal(self):
+        with mock.patch.object(auth_vault.requests, "post", return_value=_Reply(200, {}), create=True) as post:
+            auth_vault.upload_skin("tok", b"png", "slim")
+        self.assertEqual((post.call_args.kwargs["headers"], post.call_args.kwargs["data"], post.call_args.kwargs["files"]),
+                         ({"Authorization": "Bearer tok"}, {"variant": "slim"}, {"file": ("skin.png", b"png", "image/png")}))
+        for reply, text in ((_Reply(400, {"errorMessage": "bad image"}), "bad image"), (_Reply(403), "HTTP 403")):
+            with mock.patch.object(auth_vault.requests, "post", return_value=reply, create=True), \
+                 self.assertRaisesRegex(auth_vault.LoginError, text):
+                auth_vault.upload_skin("tok", b"png", "slim")
+
     def _validate(self):
         http = mock.Mock()
         http.get.return_value = _Reply(401)

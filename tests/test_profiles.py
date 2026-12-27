@@ -77,6 +77,18 @@ class ProfileStoreTests(_TempStore):
         self.assertEqual(self.store.resolve_client_profile_dir("Beta", data)[0], a)
         self.assertEqual(self.store.resolve_client_profile_dir("Loose", data)[0], os.path.join(self.store.profiles_dir, "Loose"))
 
+    def test_server_stays_tied_to_its_profile_not_to_the_name(self):
+        a, b = (os.path.join(self.store.profiles_dir, n) for n in ("Alpha", "Beta"))
+        os.makedirs(a)
+        os.makedirs(b)
+        find = self.store.find_client_profile_for_server
+        self.store.save({"1": {"name": "Alpha", "path": a}}, {}, {}, sync_standard=False)
+        self.assertEqual(find("Alpha_Server")[0], "1")
+        # renamed, and another profile takes the old name
+        self.store.save({"1": {"name": "Old", "path": a}, "2": {"name": "Alpha", "path": b}}, {}, {}, sync_standard=False)
+        self.assertEqual(find("Alpha_Server", "1")[1]["path"], a)
+        self.assertEqual(find("Alpha_Server", "gone"), ("", None))
+
     def test_new_config_has_defaults_and_no_temp_files(self):
         self.assertEqual(self._config()["settings"]["language"], "tr")
         self.store.update_setting("theme", "x")

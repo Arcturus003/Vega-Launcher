@@ -738,6 +738,43 @@ class PackContentTests(_Tmp):
         self.assertEqual(os.listdir(f"{prof}/resourcepacks"), ["537890-6724067.zip"])
         self.assertEqual(mm.relocate_misplaced_packs(prof), [])  # second run: nothing to do
 
+    def test_truncated_curseforge_download_without_hash_is_rejected(self):
+        pack = os.path.join(self.root, "cf_trunc.zip")
+        with zipfile.ZipFile(pack, "w") as z:
+            z.writestr("manifest.json", json.dumps({
+                "minecraft": {"version": "1.21.1"},
+                "files": [{"projectID": 10, "fileID": 1}],
+            }))
+        prof = os.path.join(self.root, "prof_trunc")
+        os.makedirs(prof)
+        with mock.patch.object(mm.requests, "get", side_effect=lambda url, **k: _Response(b"part", length=100, url="https://cf/a.jar")), \
+             mock.patch.object(mm.CurseForgeAPI, "get_files", return_value={}), \
+             mock.patch("mod_manager.CurseForgeAPI.get_file_download_url", return_value="https://cf/a.jar"), \
+             mock.patch.object(mm.CurseForgeAPI, "get_project_label", return_value="BrokenMod"):
+            res = ContentCatalog(transport=_Transport(), loader_installer=_NoLoader(),
+                                 mc_dir=self.root).install_modpack(prof, pack, is_local=True)
+        self.assertFalse(res.ok)
+        self.assertFalse(os.path.exists(os.path.join(prof, "mods", "a.jar")))
+
+    def test_curseforge_api_key_is_not_hardcoded_and_loads_from_env(self):
+        import curseforge_api
+        self.assertFalse(hasattr(curseforge_api, "_DEFAULT_CF_KEY"))
+        with mock.patch.dict(os.environ, {"CURSEFORGE_API_KEY": "test-env-key"}):
+            self.assertEqual(curseforge_api._load_api_key(), "test-env-key")
+
+    def test_mod_update_apply_thread_respects_custom_mc_dir(self):
+        from installed_mods import ModUpdateApplyThread
+        custom_mc = os.path.join(self.root, "custom_mc")
+        mods_dir = os.path.join(self.root, "mods")
+        os.makedirs(mods_dir, exist_ok=True)
+        th = ModUpdateApplyThread(mods_dir, {}, "neoforge", "1.21.1", mc_dir=custom_mc)
+        seen = []
+        with mock.patch("runtime_provisioner.RuntimeProvisioner") as prov_cls, \
+             mock.patch("mod_manager.apply_mod_updates", return_value=([], [], {})):
+            prov_cls.side_effect = lambda **kw: (seen.append(kw.get("mc_dir")), mock.Mock(find_installed_loader_version=mock.Mock(return_value="neoforge-21.1.268")))[1]
+            th.run()
+        self.assertEqual(seen, [custom_mc])
+
 
 if __name__ == "__main__":
     unittest.main()

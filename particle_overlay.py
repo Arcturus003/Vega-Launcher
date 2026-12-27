@@ -323,9 +323,6 @@ class ParticleOverlay(QWidget):
                 p.reset(float(self.width()), float(self.height()), self._active_sequences, c_count, initial=True)
             self.update()
 
-    def get_preset(self) -> str:
-        return self._preset
-
     def set_opacity_percent(self, percent: int):
         """Sets the particle opacity level (0 to 100)."""
         self._opacity_percent = max(0, min(100, int(percent)))

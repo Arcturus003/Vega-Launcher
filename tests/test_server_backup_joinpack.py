@@ -172,10 +172,41 @@ class BackupTests(unittest.TestCase):
         self.assertTrue(os.path.exists(archive))
         self.assertEqual([n for n in os.listdir(self.srv) if n.startswith(".before_restore_")], [])
 
+    def test_restore_skips_backups_entries_and_isolates_rollback_failures(self):
+        evil = os.path.join(self.tmp.name, "with_backups.zip")
+        _write(os.path.join(self.srv, "backups", "keep.zip"), b"original-backup")
+        with zipfile.ZipFile(evil, "w") as z:
+            z.writestr("backups/keep.zip", b"overwritten")
+            z.writestr("world/level.dat", b"restored")
+        BackupManager.restore_archive_safely(evil, self.srv)
+        with open(os.path.join(self.srv, "backups", "keep.zip"), "rb") as f:
+            self.assertEqual(f.read(), b"original-backup")
+
+        # If one folder fails during rollback (e.g. locked), the other folders are still restored.
+        broken = os.path.join(self.tmp.name, "broken.zip")
+        with zipfile.ZipFile(broken, "w") as z:
+            z.writestr("mods/new.jar", b"new")
+            z.writestr("world/level.dat", b"new")
+        real_rename = os.rename
+        state = {"boom": False}
+
+        def flaky_rename(src, dst):
+            if ".before_restore_" in src and dst.endswith("mods") and not state["boom"]:
+                state["boom"] = True
+                raise PermissionError("locked")
+            return real_rename(src, dst)
+
+        with mock.patch("backup_manager.zipfile.ZipFile.extract", side_effect=OSError("disk full")), \
+             mock.patch("backup_manager.os.rename", side_effect=flaky_rename), \
+             self.assertRaises(OSError):
+            BackupManager.restore_archive_safely(broken, self.srv)
+        # world was still restored even though mods rollback hit PermissionError
+        self.assertTrue(os.path.exists(os.path.join(self.srv, "world", "level.dat")))
+
     def test_failed_restore_puts_the_old_files_back(self):
         archive = BackupManager.create_server_archive(self.srv, timestamp="t")
         _write(os.path.join(self.srv, "mods", "added.jar"), b"mine")
-        with mock.patch.object(zipfile.ZipFile, "extractall", side_effect=OSError("disk full")):
+        with mock.patch.object(zipfile.ZipFile, "extract", side_effect=OSError("disk full")):
             with self.assertRaises(OSError):
                 BackupManager.restore_archive_safely(archive, self.srv)
         self.assertEqual(sorted(os.listdir(os.path.join(self.srv, "mods"))), ["added.jar", "create.jar"])

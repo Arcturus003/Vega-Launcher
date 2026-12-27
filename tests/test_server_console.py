@@ -82,6 +82,16 @@ class ConsoleParserTests(unittest.TestCase):
         self.assertNotIn("start_failed", _types(self.p.feed_line("[Server thread/INFO]: <Bob> Failed to start the minecraft server")))
         self.assertNotIn("start_failed", _types(self.p.feed_line("[Server thread/INFO]: [Bob] Failed to start the minecraft server")))
 
+    def test_chat_cannot_fake_a_failed_start_or_a_join(self):
+        self.p.feed_line("[12:00:00] [Server thread/INFO]: Bob_1 joined the game")
+        for chat in ("[12:00:01] [Server thread/INFO]: <Bob_1> x]: ", "[12:00:01 INFO]: Bob_1: x]: "):
+            for said in ("Failed to start the minecraft server", "Incompatible mods found!",
+                         "Saved joined the game", "Bob_1 left the game"):
+                self.assertEqual(self.p.feed_line(chat + said), [], chat + said)
+        self.assertFalse(self.p.is_player_text("[12:00:02] [Server thread/INFO]: Saved the game"))
+        for real, kind in (("Bob_1 left the game", "player_left"), ("Bob_1 (formerly known as Al) joined the game", "player_joined")):
+            self.assertEqual(_types(self.p.feed_line(f"[12:00:03] [Server thread/INFO] [minecraft/MinecraftServer]: {real}")), [kind])
+
     def test_failed_start_names_the_mods_to_blame(self):
         for line in ("[main/ERROR]: Incompatible mods found!",
                      "- Mod 'Cull Less Leaves' (cull-less-leaves) 1.4.2 requires any version before 0.6 of sodium, which is missing!",
@@ -89,6 +99,22 @@ class ConsoleParserTests(unittest.TestCase):
                      "Suppressed: net.minecraftforge.fml.ModLoadingException: Dawn of the Flood (dotf) encountered an error during the common_setup event phase"):
             self.p.feed_line(line)
         self.assertEqual(self.p.failing_mods(), ["Cull Less Leaves", "Dawn of the Flood"])
+
+    def test_outdated_loader_and_neoforge_requires(self):
+        p = ServerConsoleParser()
+        p.feed_line("[20:33:09] [main/FATAL] [ne.ne.fm.ModLoader/CORE]: Error during pre-loading phase: Mod createdeco requires neoforge 21.1.268 or above")
+        p.feed_line("Currently, neoforge is 21.1.267")
+        self.assertEqual(p.outdated_loader(), ("NeoForge", "createdeco", "21.1.268 or above"))
+        self.assertEqual(p.failing_mods(), [])
+
+        p2 = ServerConsoleParser()
+        p2.feed_line("Error during pre-loading phase: Mod createdeco requires create 6.0.7 or above")
+        self.assertIsNone(p2.outdated_loader())
+        self.assertEqual(p2.failing_mods(), ["createdeco"])
+
+        p3 = ServerConsoleParser()
+        p3.feed_line("- Mod 'Sodium' (sodium) 0.6 requires version 0.16.0 or later of fabricloader, which is missing!")
+        self.assertEqual(p3.outdated_loader(), ("Fabric", "Sodium", "version 0.16.0 or later"))
 
     def test_fabric_playit_claim_logged_by_timer_thread(self):
         line = "[14:56:31] [Timer-1/INFO]: https://playit.gg/claim/6d6xhx"
@@ -132,18 +158,18 @@ class _FakeThread:
 class ProcessCoordinatorTests(unittest.TestCase):
     def setUp(self):
         self.c = ServerProcessCoordinator()
-        self.states = []
-        self.c.set_state_callback(self.states.append)
         self.t = _FakeThread()
 
     def test_state_machine_through_clean_stop(self):
         self.c.attach_thread(self.t)
+        self.assertEqual(self.c.state, ServerState.STARTING)
         self.c.handle_stdout_line('Done (3.2s)! For help, type "help"')
+        self.assertEqual(self.c.state, ServerState.RUNNING)
         self.c.stop()
         self.assertTrue(self.t.stopped)
+        self.assertEqual(self.c.state, ServerState.STOPPING)
         self.c.on_process_exited(0)
-        self.assertEqual(self.states, [ServerState.STARTING, ServerState.RUNNING,
-                                       ServerState.STOPPING, ServerState.STOPPED])
+        self.assertEqual(self.c.state, ServerState.STOPPED)
 
     def test_nonzero_exit_without_stop_is_crash(self):
         self.c.attach_thread(self.t)

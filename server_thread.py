@@ -79,6 +79,44 @@ class MinecraftServerThread(QThread):
             return self.java_path
         return "java"
 
+    def _ensure_loader_up_to_date(self) -> None:
+        """Auto-upgrade NeoForge/Forge/Fabric on the same MC version when a synced mod needs a newer loader build."""
+        try:
+            from runtime_provisioner import DEFAULT_PROVISIONER, RuntimeProvisioner
+            from mod_compat import loader_upgrade_needed
+            active = RuntimeProvisioner.active_server_engine(self.server_dir)
+            if not active or active.loader not in ("neoforge", "forge", "fabric") or not active.mc_version or not active.loader_version:
+                return
+            needed = loader_upgrade_needed(
+                os.path.join(self.server_dir, "mods"), active.loader, active.loader_version, side="SERVER"
+            )
+            if not needed or self._stop_requested:
+                return
+            mod_name, spec = needed
+            label = {"neoforge": "NeoForge", "forge": "Forge", "fabric": "Fabric"}[active.loader]
+            self.log_ready.emit(tx(
+                f"[INFO] Mod '{mod_name}' requires a newer {label} ({spec}; installed: {active.loader_version}). Updating server software...",
+                f"[BİLGİ] '{mod_name}' modu daha yeni {label} istiyor ({spec}; kurulu: {active.loader_version}). Sunucu yazılımı otomatik güncelleniyor...",
+                self.lang,
+            ))
+            mods_dir = os.path.join(self.server_dir, "mods")
+            DEFAULT_PROVISIONER.provision_server_runtime(
+                f"{label} (Mod)",
+                active.mc_version,
+                os.path.join(self.server_dir, "server.jar"),
+                on_log=self.log_ready.emit,
+                is_cancelled=lambda: self._stop_requested,
+                lang=self.lang,
+                accept_loader=lambda v: loader_upgrade_needed(mods_dir, active.loader, v, side="SERVER") is None,
+            )
+        except Exception as e:
+            if not self._stop_requested:
+                self.log_ready.emit(tx(
+                    f"[WARNING] Could not auto-update server software: {e}",
+                    f"[UYARI] Sunucu yazılımı otomatik güncellenemedi: {e}",
+                    self.lang,
+                ))
+
     def run(self):
         self.is_running = True
         if self.sync_client_path:
@@ -97,6 +135,8 @@ class MinecraftServerThread(QThread):
                 self.log_ready.emit(
                     tx(f"[ERROR] Profile sync read error: {e}", f"[HATA] Profil senkronizasyon okuma hatası: {e}", self.lang)
                 )
+        if not self._stop_requested:
+            self._ensure_loader_up_to_date()
         from java_provisioner import console_java
         java_exe = console_java(self._resolve_java_executable())
 
@@ -113,7 +153,7 @@ class MinecraftServerThread(QThread):
             except Exception:
                 pass
             self._write_forge_heap_args()
-            cmd = ["cmd.exe", "/c", run_bat, "nogui"]
+            cmd = ["cmd.exe", "/c", r".\run.bat", "nogui"]  # relative to cwd: cmd splits a full path at "&"
         else:
             cmd = [
                 java_exe,
@@ -160,8 +200,17 @@ class MinecraftServerThread(QThread):
                         elif ev.event_type == "player_left" and ev.data:
                             self.player_left.emit(ev.data)
                         elif ev.event_type == "start_failed":
+                            loader_issue = self._parser.outdated_loader()
                             blamed = ", ".join(self._parser.failing_mods())
-                            if blamed:
+                            if loader_issue:
+                                loader_name, mod_name, needed = loader_issue
+                                self.log_ready.emit(tx(
+                                    f"[ERROR] Server software ({loader_name}) is out of date: mod '{mod_name}' requires {loader_name} {needed}. "
+                                    f"Use 'Change Software' to reinstall {loader_name} for this Minecraft version, then start again.",
+                                    f"[HATA] Sunucu yazılımı ({loader_name}) eski kaldı: '{mod_name}' modu {loader_name} {needed} istiyor. "
+                                    f"Çözüm: 'Yazılım Değiştir' ile aynı Minecraft sürümü için {loader_name} motorunu yeniden kurup güncelleyin, ardından tekrar başlatın.",
+                                    self.lang))
+                            elif blamed:
                                 self.log_ready.emit(tx(
                                     f"[ERROR] The server could not start because of: {blamed}. Remove or update these mods in the "
                                     "Mods / Plugins tab (a mod that only works on the client can stay in your game profile), then start again.",

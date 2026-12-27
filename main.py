@@ -341,8 +341,6 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
             pol.setHorizontalPolicy(orig if page is cur else QSizePolicy.Ignored)
             page.setSizePolicy(pol)
         stack.updateGeometry()
-    def center_on_screen(self):
-        self.apply_window_size_setting(initial=True)
 
     def _get_profile_store(self) -> ProfileAndConfigStore:
         store = getattr(self, "profile_store", None)
@@ -773,6 +771,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
 
             self.btn_apply_ram_all.setText(tx("Apply to All Profiles", "Tüm Profillere Uygula"))
             self.btn_acc_login.setText(tx("Sign In / Switch Account", "Giriş Yap / Hesap Değiştir"))
+            self.btn_acc_skin.setText(tx("Change Skin...", "Skin Değiştir..."))
             self.btn_acc_logout.setText(tx("Sign Out", "Oturumu Kapat"))
             self.btn_choose_bg.setText(tx("Choose Image...", "Arka Plan Seç..."))
             self.btn_reset_bg.setText(tx("Default Background", "Varsayılan Arka Plan"))

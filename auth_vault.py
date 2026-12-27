@@ -133,6 +133,20 @@ def complete_login(tokens: dict, lang: Optional[str] = None) -> dict:
     return {**r.json(), "type": "ms", "access_token": mc_token, "refresh_token": tokens.get("refresh_token")}
 
 
+def upload_skin(access_token: str, png: bytes, variant: str, lang: Optional[str] = None) -> None:
+    """Replace the account's skin; variant is "classic" or "slim" (arm width)."""
+    r = _checked(requests.post("https://api.minecraftservices.com/minecraft/profile/skins", timeout=30,
+                               headers={"Authorization": f"Bearer {access_token}"},
+                               data={"variant": variant}, files={"file": ("skin.png", png, "image/png")}))
+    if r.status_code != 200:
+        try:
+            reason = r.json().get("errorMessage")
+        except (ValueError, AttributeError):
+            reason = None
+        reason = reason or f"HTTP {r.status_code}"
+        raise LoginError(tx(f"Minecraft refused the skin ({reason}).", f"Minecraft skini reddetti ({reason}).", lang))
+
+
 class AuthenticationVault:
     """
     Deep module encapsulating credential encryption (Windows DPAPI),

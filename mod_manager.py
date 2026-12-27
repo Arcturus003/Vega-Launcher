@@ -967,6 +967,18 @@ class ContentCatalog:
         completed = [0]
         lock = threading.Lock()
         failed_mods: list[str] = []
+        session_local = threading.local()
+        open_sessions: list = []
+        use_patched_get = "get" in getattr(requests, "__dict__", {})
+
+        def _get_session():
+            sess = getattr(session_local, "session", None)
+            if sess is None:
+                sess = requests.Session()
+                with lock:
+                    open_sessions.append(sess)
+                session_local.session = sess
+            return sess
 
         def _download_single(file_info: dict) -> tuple[bool, str]:
             if _cancelled():
@@ -1004,7 +1016,8 @@ class ContentCatalog:
                 part_path = None
                 try:
                     cf_url = dl_url or downloads[_attempt % len(downloads)]  # retries walk the mirrors
-                    with requests.get(
+                    http_get = requests.get if use_patched_get else _get_session().get
+                    with http_get(
                         cf_url,
                         headers=ModrinthAPI.HEADERS,
                         timeout=20,
@@ -1036,14 +1049,20 @@ class ContentCatalog:
                             hasher = hashlib.new(hash_algo)
 
                         part_path = target_path + ".part"
+                        written = 0
                         with open(part_path, "wb") as f_out:
                             for chunk in fr.iter_content(chunk_size=65536):
                                 if _cancelled():
                                     raise RuntimeError(cancel_item_msg)
                                 if chunk:
                                     f_out.write(chunk)
+                                    written += len(chunk)
                                     if hasher is not None:
                                         hasher.update(chunk)
+
+                        expected_len = fr.headers.get("Content-Length")
+                        if expected_len and not fr.headers.get("Content-Encoding") and written != int(expected_len):
+                            raise IOError(f"Incomplete download for {file_basename}: {written} of {expected_len} bytes")
 
                         if hasher is not None and hasher.hexdigest().lower() != expected_hash:
                             raise ValueError(f"Hash mismatch for {file_basename}")
@@ -1071,11 +1090,18 @@ class ContentCatalog:
             fail_id = (CurseForgeAPI.get_project_label(pid) or f"Project ID: {pid}") if is_cf else file_basename
             return False, fail_id
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=15) as executor:
-            results = list(executor.map(_download_single, files))
-            for ok, msg in results:
-                if not ok:
-                    failed_mods.append(msg)
+        try:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=15) as executor:
+                results = list(executor.map(_download_single, files))
+                for ok, msg in results:
+                    if not ok:
+                        failed_mods.append(msg)
+        finally:
+            for sess in open_sessions:
+                try:
+                    sess.close()
+                except Exception:
+                    pass
 
         return failed_mods
 

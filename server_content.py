@@ -7,6 +7,7 @@ from mod_manager import ModrinthDownloadThread, ModrinthSearchThread
 from runtime_provisioner import RuntimeProvisioner
 from particle_overlay import get_particles_dir
 from server_instance import MOTD_COLORS, MOTD_STYLES, ServerInstance, ServerProperties, format_motd, motd_to_html
+from profile_store import delete_folder
 from backup_manager import BackupManager, GoogleDriveBackupAdapter
 from server_downloader import ServerSoftwareDialog
 from sound_manager import SoundManager
@@ -442,9 +443,9 @@ class ServerContentMixin:
         )
         if reply != QMessageBox.Yes:
             return
-        import shutil
         try:
-            shutil.rmtree(real_target)
+            if not delete_folder(real_target):
+                raise OSError(tx("a file is in use", "bir dosya kullanımda"))
             if os.path.realpath(self.server_dir or "") == real_target:
                 self.server_dir = ""
             self.refresh_server_list()

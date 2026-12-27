@@ -104,7 +104,7 @@ class LaunchPipelineTests(unittest.TestCase):
             self.p.launch("p", {"version": "1.21.1"}, {})
 
 
-from launch_flow import LaunchFlowMixin  # noqa: E402
+from launch_flow import LaunchFlowMixin, ModScanThread  # noqa: E402
 
 
 class _ActionBar:
@@ -142,8 +142,11 @@ class LaunchFlowTests(unittest.TestCase):
         self.java = mock.patch("java_provisioner.DEFAULT_JAVA_PROVISIONER.resolve_java_runtime",
                                return_value=(21, "C:/java/bin/javaw.exe"))
         self.java.start()
+        self.scan = mock.patch.object(ModScanThread, "start", ModScanThread.run)  # answers at once
+        self.scan.start()
 
     def tearDown(self):
+        self.scan.stop()
         self.java.stop()
         self.w.deleteLater()
         self.tmp.cleanup()
@@ -209,6 +212,55 @@ class LaunchFlowTests(unittest.TestCase):
         self._launching()
         self.w._continue_launch("p", {"version": "1.21.1", "loader": "fabric", "path": self.tmp.name})
         self.assertEqual(self.w._do_launch.call_args.args[1], "fabric-loader-0.16.10-1.21.1")
+
+    def test_outdated_loader_triggers_auto_upgrade_before_launch(self):
+        import zipfile
+        _touch(os.path.join(self.mc, "versions", "neoforge-21.1.267", "neoforge-21.1.267.json"))
+        mods = os.path.join(self.tmp.name, "prof", "mods")
+        os.makedirs(mods)
+        with zipfile.ZipFile(os.path.join(mods, "createdeco.jar"), "w") as z:
+            z.writestr("META-INF/neoforge.mods.toml",
+                       '[[mods]]\nmodId="createdeco"\nversion="2.2.0"\n'
+                       '[[dependencies.createdeco]]\nmodId="neoforge"\ntype="required"\nversionRange="[21.1.268,)"\n')
+        self.w._find_installed_engine_version = lambda mc, loader: __import__("runtime_provisioner").RuntimeProvisioner(
+            mc_dir=self.mc).find_installed_loader_version(mc, loader)
+        self._launching()
+        with mock.patch.object(self.w, "_upgrade_loader_and_launch") as upg:
+            self.w._continue_launch("p", {"version": "1.21.1", "loader": "neoforge", "path": os.path.join(self.tmp.name, "prof")})
+        upg.assert_called_once()
+        self.assertEqual(upg.call_args.args[3:6], ("neoforge-21.1.267", "neoforge", ("createdeco", "[21.1.268,)")))
+        self.w._do_launch.assert_not_called()
+
+    def test_mod_scan_runs_off_the_gui_thread(self):
+        import threading
+        import time
+        self.scan.stop()
+        self.addCleanup(self.scan.start)
+        _touch(os.path.join(self.mc, "versions", "1.21.1", "1.21.1.json"))
+        ran_in = []
+        with mock.patch("mod_manager.relocate_misplaced_packs", side_effect=lambda p: ran_in.append(threading.get_ident()) or []):
+            self._launching()
+            self.w._continue_launch("p", {"version": "1.21.1", "path": self.tmp.name})
+            self.w._do_launch.assert_not_called()
+            deadline = time.monotonic() + 10
+            while not self.w._do_launch.called and time.monotonic() < deadline:
+                self.app.processEvents()
+                time.sleep(0.01)
+        self.w._do_launch.assert_called_once()
+        self.assertNotEqual(ran_in, [threading.get_ident()])
+        self.w.mod_scan_thread.wait()
+
+    def test_failed_or_late_mod_scan(self):
+        with mock.patch("mod_manager.relocate_misplaced_packs", side_effect=RuntimeError("disk gone")), \
+             mock.patch("launch_flow.QMessageBox.critical") as told:
+            self._launching()
+            self.w._continue_launch("p", {"version": "1.21.1", "path": self.tmp.name})
+        self.assertIn("disk gone", told.call_args.args[2])
+        self._assert_play_restored()
+        _touch(os.path.join(self.mc, "versions", "1.21.1", "1.21.1.json"))
+        self.w._is_closing = True  # the answer arrives while the window closes
+        self.w._continue_launch("p", {"version": "1.21.1", "path": self.tmp.name})
+        self.w._do_launch.assert_not_called()
 
     def test_missing_loader_engine_offers_install_of_real_loader(self):
         self._launching()

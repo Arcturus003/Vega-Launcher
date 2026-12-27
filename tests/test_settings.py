@@ -7,6 +7,7 @@ from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QThread, Signal  # noqa: E402
+from PySide6.QtGui import QColor, QImage  # noqa: E402
 from PySide6.QtWidgets import QApplication, QProgressDialog, QPushButton  # noqa: E402
 
 import java_provisioner  # noqa: E402
@@ -245,7 +246,7 @@ class SettingsWindowTests(unittest.TestCase):
         expected_parents = [
             (0, [w.combo_lang, w.combo_winsize, w.combo_onlaunch]),
             (1, [w.temurin_container, w.line_java_path, w.spin_default_ram, w.btn_apply_ram_all, w.line_jvm_args]),
-            (2, [w.lbl_acc_status, w.btn_acc_login, w.btn_acc_logout]),
+            (2, [w.lbl_acc_status, w.btn_acc_login, w.btn_acc_skin, w.btn_acc_logout]),
             (3, [w.combo_theme, w.check_particles, w.combo_particle_preset, w.slider_particle_opacity, w.btn_choose_bg, w.btn_reset_bg]),
             (4, [w.check_sounds, w.slider_volume, w.btn_test_sound]),
             (5, [w.btn_f_mc, w.btn_f_prof, w.btn_f_srv, w.btn_clear_cache, w.btn_check_updates]),
@@ -268,6 +269,54 @@ class SettingsWindowTests(unittest.TestCase):
         self.assertIn("#34D399", w.settings_cat_nav.styleSheet())
         w.theme_cards["electric_amethyst"].click()
         self.assertIn("#A855F7", w.settings_cat_nav.styleSheet())
+
+    def test_change_skin(self):
+        w = self.w
+        old_login = w.ms_login
+        self.addCleanup(lambda: (setattr(w, "ms_login", old_login), w._refresh_account_status_label()))
+        path = os.path.join(self.tmp.name, "skin.png")
+        renewed = {"id": "1", "name": "Steve", "type": "ms", "access_token": "new", "refresh_token": "r2"}
+        ok = {"status": "ok", "refreshed_login": renewed, "error_msg": ""}
+        gui_thread, uploads, done_in = threading.get_ident(), [], []
+
+        def change(size, session=ok, press=lambda box: box.defaultButton().click()):
+            skin = QImage(size, 64 if size == 64 else 10, QImage.Format_ARGB32)
+            skin.fill(0)
+            skin.fill(QColor("red")) if size != 64 else skin.setPixelColor(8, 8, QColor("red"))
+            skin.save(path)
+            w.ms_login = {"id": "1", "name": "Steve", "type": "ms", "access_token": "old", "refresh_token": "r1"}
+            with mock.patch("ui_components.SkinPreviewThread.start"), \
+                 mock.patch.object(settings_page.QFileDialog, "getOpenFileName", return_value=(path, "")), \
+                 mock.patch.object(settings_page.QMessageBox, "exec", press), \
+                 mock.patch.object(settings_page.QMessageBox, "warning") as warning, \
+                 mock.patch.object(settings_page.QMessageBox, "information",
+                                   side_effect=lambda *a: done_in.append(threading.get_ident())), \
+                 mock.patch("auth_vault.AuthenticationVault.validate_or_refresh_session", return_value=session), \
+                 mock.patch("auth_vault.upload_skin", side_effect=lambda *a: uploads.append(a)):
+                w._refresh_account_status_label()
+                self.assertFalse(w.btn_acc_skin.isHidden())
+                w._change_skin()
+                for t in [t for t in w._active_threads if isinstance(t, settings_page.SkinUploadThread)]:
+                    self.assertTrue(t.wait(5000))
+                QApplication.processEvents()
+            self.assertTrue(w.btn_acc_skin.isEnabled())
+            return warning.call_count
+
+        self.assertEqual(change(10), 1)  # not a skin
+        self.assertEqual(change(64, press=lambda box: box.escapeButton().click()), 0)  # cancelled
+        self.assertEqual(uploads, [])
+        self.assertEqual(change(64), 0)
+        self.assertEqual([(u[0], u[2]) for u in uploads], [("new", "slim")])  # empty arm column: slim is preselected
+        self.assertEqual(done_in, [gui_thread])
+        self.assertEqual(w.ms_login["refresh_token"], "r2")
+        self.assertEqual(w.nav_bar.user_card._face.toImage().pixelColor(2, 2), QColor("red"))
+        self.assertEqual(change(64, {"status": "need_login", "refreshed_login": None, "error_msg": ""}), 1)
+        self.assertEqual(len(uploads), 1)
+
+        w.ms_login = {"id": "2", "name": "Alex", "type": "offline"}
+        with mock.patch("ui_components.SkinPreviewThread.start"):
+            w._refresh_account_status_label()
+        self.assertTrue(w.btn_acc_skin.isHidden())
 
     def test_java_runtime_status_chips(self):
         w = self.w

@@ -1,16 +1,38 @@
 from __future__ import annotations
 
-import base64
 import os
 import re
 import html
+import sys
 import threading
 from typing import Optional, Sequence
 from net import requests, save_response
 from version_info import __version__
 
-_DEFAULT_CF_KEY = base64.b64decode("JDJhJDEwJHd1QUp1Tlp1dGVkM05PUlZtcGdVQy5tOHNJLnB2MXRPUEtaeUJnTEZHanhGcC9icjBsWkND").decode("ascii")
-API_KEY = os.environ.get("CURSEFORGE_API_KEY", _DEFAULT_CF_KEY)
+
+def _load_api_key() -> str:
+    """Read CurseForge API key from CURSEFORGE_API_KEY env or an untracked local curseforge_key.txt file."""
+    env_key = os.environ.get("CURSEFORGE_API_KEY", "").strip()
+    if env_key:
+        return env_key
+    candidates = [
+        os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), ".vega_launcher", "curseforge_key.txt"),
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "curseforge_key.txt"),
+    ]
+    if getattr(sys, "frozen", False):
+        candidates.append(os.path.join(os.path.dirname(os.path.abspath(sys.executable)), "curseforge_key.txt"))
+    for path in candidates:
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                key = f.read().strip()
+                if key:
+                    return key
+        except OSError:
+            continue
+    return ""
+
+
+API_KEY = _load_api_key()
 BASE_URL = "https://api.curseforge.com/v1"
 GAME_ID = 432  # Minecraft
 

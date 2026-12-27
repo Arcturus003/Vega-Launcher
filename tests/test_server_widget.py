@@ -7,7 +7,7 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import QMessageBox, QApplication  # noqa: E402
 
 import i18n  # noqa: E402
 
@@ -252,6 +252,49 @@ class ServerWidgetTests(unittest.TestCase):
             self.w._on_archive_done()  # an upload may still be running
             self.w.start_server()
             start.assert_called_once()
+
+    def test_first_start_ties_the_server_to_its_profile(self):
+        from server_instance import ServerInstance
+        self.w.refresh_server_list(preferred_name="Alpha")
+        store = mock.Mock()
+        store.find_client_profile_for_server.return_value = ("id1", {"path": self.tmp.name})
+        with mock.patch.object(self.w, "_get_profile_store", return_value=store), mock.patch.object(self.w, "_do_start_server"):
+            self.w.start_server()
+            self.assertEqual(ServerInstance(self.w.server_dir).read_profile_id(), "id1")
+            store.find_client_profile_for_server.return_value = ("", None)  # that profile was deleted
+            self.w.start_server()
+        store.find_client_profile_for_server.assert_called_with("Alpha", "id1")
+        self.assertIsNone(self.w._pending_sync_client_path)
+        self.assertIn("vega_server.json", self._console())
+
+    def test_delete_is_all_or_nothing(self):
+        beta = os.path.join(self.servers, "Beta")
+        os.makedirs(os.path.join(beta, "mods"))
+        self.w.refresh_server_list(preferred_name="Beta")
+        with mock.patch("server_widget.QMessageBox.warning", return_value=QMessageBox.Yes), \
+             mock.patch("server_widget.QMessageBox.critical") as failed:
+            with open(os.path.join(beta, "backups", "b1.zip"), "rb"):  # being uploaded
+                self.w.delete_server()
+            failed.assert_called_once()
+            self.assertTrue(os.path.exists(os.path.join(beta, "server.properties")))
+            self.assertIn("Beta", [self.w.server_selector.itemText(i) for i in range(self.w.server_selector.count())])
+            self.w.delete_server()
+            failed.assert_called_once()
+        self.assertEqual(os.listdir(self.servers), ["Alpha"])
+
+    @unittest.skipUnless(os.name == "nt", "run.bat")
+    def test_run_bat_starts_in_a_folder_with_an_ampersand(self):
+        from server_thread import MinecraftServerThread
+        srv = os.path.join(self.servers, "Tom & Jerry")
+        os.makedirs(srv)
+        with open(os.path.join(srv, "run.bat"), "w", encoding="utf-8") as f:
+            f.write("@echo started %1\n")
+        t = MinecraftServerThread(srv)
+        logs = []
+        t.log_ready.connect(logs.append)
+        with mock.patch.object(t, "_resolve_java_executable", return_value="java"):
+            t.run()
+        self.assertIn("started nogui", logs)
 
     def test_stop_during_mod_sync_never_starts_the_server(self):
         from server_thread import MinecraftServerThread
@@ -975,6 +1018,34 @@ class ServerThreadTests(unittest.TestCase):
             env = t._launch_env(["cmd.exe", "/c", "run.bat", "nogui"])
             self.assertTrue(env["PATH"].startswith(os.path.dirname(java)))
             self.assertIsNone(t._launch_env(["java", "-jar", "server.jar"]))
+
+    def test_auto_upgrades_outdated_neoforge_before_launch(self):
+        from server_thread import MinecraftServerThread
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "mods"))
+            with zipfile.ZipFile(os.path.join(d, "mods", "createdeco.jar"), "w") as z:
+                z.writestr("META-INF/neoforge.mods.toml",
+                           '[[mods]]\nmodId="createdeco"\nversion="2.2.0"\n'
+                           '[[dependencies.createdeco]]\nmodId="neoforge"\ntype="required"\nversionRange="[21.1.268,)"\n')
+            run_bat = os.path.join(d, "run.bat")
+            with open(run_bat, "w", encoding="utf-8") as f:
+                f.write("java @user_jvm_args.txt @libraries/net/neoforged/neoforge/21.1.267/win_args.txt %*\n")
+
+            t = MinecraftServerThread(d, lang="tr")
+            logs = []
+            t.log_ready.connect(logs.append)
+            with mock.patch("runtime_provisioner.DEFAULT_PROVISIONER.provision_server_runtime") as prov:
+                t._ensure_loader_up_to_date()
+            prov.assert_called_once()
+            self.assertEqual(prov.call_args.args[:2], ("NeoForge (Mod)", "1.21.1"))
+            self.assertTrue(any("createdeco" in ln and "21.1.267" in ln for ln in logs))
+
+            # Once already at 21.1.268, no upgrade is triggered
+            with open(run_bat, "w", encoding="utf-8") as f:
+                f.write("java @user_jvm_args.txt @libraries/net/neoforged/neoforge/21.1.268/win_args.txt %*\n")
+            with mock.patch("runtime_provisioner.DEFAULT_PROVISIONER.provision_server_runtime") as prov:
+                t._ensure_loader_up_to_date()
+            prov.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -11,6 +11,8 @@ from itertools import groupby
 from pathlib import Path
 from typing import Optional
 
+from profile_store import replace_file
+
 
 DEFAULT_SERVER_PROPERTIES = (
     "#Minecraft server properties\n"
@@ -252,16 +254,34 @@ class ServerInstance:
 
     DEFAULT_RAM_GB = 4
 
-    def read_ram_gb(self) -> int:
+    def _read_vega_settings(self) -> dict:
         try:
             with open(os.path.join(self.server_dir, "vega_server.json"), encoding="utf-8") as f:
-                return int(json.load(f)["ram_gb"])
-        except (OSError, ValueError, KeyError, TypeError):
+                data = json.load(f)
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def _write_vega_setting(self, key: str, value) -> None:
+        path = os.path.join(self.server_dir, "vega_server.json")
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump({**self._read_vega_settings(), key: value}, f)
+        replace_file(path + ".tmp", path)
+
+    def read_ram_gb(self) -> int:
+        try:
+            return int(self._read_vega_settings()["ram_gb"])
+        except (ValueError, KeyError, TypeError):
             return self.DEFAULT_RAM_GB
 
     def write_ram_gb(self, ram_gb: int) -> None:
-        with open(os.path.join(self.server_dir, "vega_server.json"), "w", encoding="utf-8") as f:
-            json.dump({"ram_gb": ram_gb}, f)
+        self._write_vega_setting("ram_gb", ram_gb)
+
+    def read_profile_id(self) -> str:
+        return str(self._read_vega_settings().get("profile_id") or "")
+
+    def write_profile_id(self, profile_id: str) -> None:
+        self._write_vega_setting("profile_id", profile_id)
 
     @property
     def icon_path(self) -> str:
@@ -419,6 +439,32 @@ class ServerInstance:
                     removed += 1
                 except OSError:
                     still_there.add(f_name)  # locked: try again next time
+            # Also drop older versions of mods now coming from the client (e.g. servers created before vega_synced_mods.json).
+            extra_server = [
+                f for f in (server_mods - client_mods - server_bad - synced)
+                if f.lower().endswith(".jar") and "playit" not in f.lower()
+            ]
+            if extra_server:
+                from mod_metadata import read_mod_id
+                extra_ids = {f: mid for f in extra_server if (mid := read_mod_id(os.path.join(s_mods, f)))}
+                if extra_ids:
+                    wanted = set(extra_ids.values())
+                    active_ids = set()
+                    for f in (client_mods - client_skip - removed_here):
+                        if not f.lower().endswith(".jar"):
+                            continue
+                        mid = read_mod_id(os.path.join(c_mods, f))
+                        if mid in wanted:
+                            active_ids.add(mid)
+                            if len(active_ids) == len(wanted):
+                                break
+                    for f_name, mid in extra_ids.items():
+                        if mid in active_ids:
+                            try:
+                                os.remove(os.path.join(s_mods, f_name))
+                                removed += 1
+                            except OSError:
+                                pass
         else:
             still_there = synced & server_mods  # an emptied client folder is more likely a broken profile
 
@@ -570,60 +616,7 @@ class ServerInstance:
         tmp_path = f"{props_file}.tmp"
         with open(tmp_path, "w", encoding="utf-8") as f:
             f.writelines(updated_lines)
-        os.replace(tmp_path, props_file)
-
-    def read_raw_properties(self) -> dict[str, str]:
-        """Read all raw key-value pairs from server.properties into a dictionary."""
-        props: dict[str, str] = {}
-        if not self.server_dir:
-            return props
-        prop_path = os.path.join(self.server_dir, "server.properties")
-        if not os.path.isfile(prop_path):
-            return props
-        try:
-            with open(prop_path, "r", encoding="utf-8", errors="replace") as f:
-                for raw_line in f:
-                    line = raw_line.strip()
-                    if not line or line.startswith("#") or "=" not in line:
-                        continue
-                    k, v = line.split("=", 1)
-                    props[k.strip()] = v.strip()
-        except Exception:
-            pass
-        return props
-
-    def update_raw_properties(self, updates: dict[str, Any]) -> dict[str, str]:
-        """Atomically update arbitrary key-value settings in server.properties."""
-        if not self.server_dir:
-            return {}
-        prop_path = os.path.join(self.server_dir, "server.properties")
-        lines: list[str] = []
-        existing_keys: set[str] = set()
-        if os.path.isfile(prop_path):
-            with open(prop_path, "r", encoding="utf-8", errors="replace") as f:
-                for raw_line in f:
-                    stripped = raw_line.strip()
-                    if stripped and not stripped.startswith("#") and "=" in stripped:
-                        k, _ = stripped.split("=", 1)
-                        key = k.strip()
-                        if key in updates:
-                            lines.append(f"{key}={updates[key]}\n")
-                            existing_keys.add(key)
-                        else:
-                            lines.append(raw_line if raw_line.endswith("\n") else raw_line + "\n")
-                    else:
-                        lines.append(raw_line if raw_line.endswith("\n") else raw_line + "\n")
-
-        for k, v in updates.items():
-            if k not in existing_keys:
-                lines.append(f"{k}={v}\n")
-
-        os.makedirs(os.path.dirname(os.path.abspath(prop_path)), exist_ok=True)
-        tmp_path = f"{prop_path}.tmp"
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            f.writelines(lines)
-        os.replace(tmp_path, prop_path)
-        return self.read_raw_properties()
+        replace_file(tmp_path, props_file)
 
     def list_known_players(self) -> set[str]:
         known: set[str] = set()

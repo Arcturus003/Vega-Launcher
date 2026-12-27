@@ -174,19 +174,22 @@ class GoogleDriveBackupAdapter:
                         creds = Credentials.from_authorized_user_info(token_info, self.SCOPES)
                         if needs_rebind_token(token_content) and sys.platform == "win32":
                             try:
-                                self._write_protected_token(token_path, decrypted_json)
-                            except Exception:
-                                pass
+                                if not self._write_protected_token(token_path, decrypted_json):
+                                    print("[BackupManager] Warning: could not re-encrypt Google Drive token with DPAPI.")
+                            except Exception as e:
+                                print(f"[BackupManager] Warning: token rebind failed: {e}")
                     else:
                         creds = Credentials.from_authorized_user_file(token_path, self.SCOPES)
                         if creds and creds.valid and sys.platform == "win32":
                             try:
-                                self._write_protected_token(token_path, token_content)
-                            except Exception:
-                                pass
+                                if not self._write_protected_token(token_path, token_content):
+                                    print("[BackupManager] Warning: could not migrate Google Drive token to DPAPI.")
+                            except Exception as e:
+                                print(f"[BackupManager] Warning: token migration failed: {e}")
                 except Exception:
                     creds = None
 
+            token_save_note = ""
             if not creds or not creds.valid:
                 login_msg = tx("Sign in with your Google account (opening browser)...", "Google hesabınızla giriş yapın (tarayıcı açılıyor)...", lang)
                 flow_err = None
@@ -218,9 +221,20 @@ class GoogleDriveBackupAdapter:
 
                 try:
                     token_str = creds.to_json()
-                    self._write_protected_token(token_path, token_str)
+                    if not self._write_protected_token(token_path, token_str):
+                        print("[BackupManager] Warning: Google Drive token could not be protected with DPAPI; sign-in will be required again.")
+                        token_save_note = tx(
+                            " (Note: session could not be saved securely; you may need to sign in again next time)",
+                            " (Not: oturum güvenli kaydedilemedi; bir sonraki yedekte tekrar giriş gerekebilir)",
+                            lang,
+                        )
                 except Exception as e:
-                    print(f"Error saving protected token: {e}")
+                    print(f"[BackupManager] Error saving protected token: {e}")
+                    token_save_note = tx(
+                        " (Note: session could not be saved; you may need to sign in again next time)",
+                        " (Not: oturum kaydedilemedi; bir sonraki yedekte tekrar giriş gerekebilir)",
+                        lang,
+                    )
 
             service = build("drive", "v3", credentials=creds)
 
@@ -265,7 +279,7 @@ class GoogleDriveBackupAdapter:
 
             if on_progress:
                 on_progress(100)
-            return CloudUploadResult(True, "")
+            return CloudUploadResult(True, token_save_note)
         except Exception as e:
             return CloudUploadResult(
                 False,
@@ -454,13 +468,17 @@ class BackupManager:
     def restore_archive_safely(zip_path: str, target_dir: str) -> None:
         """Replace what the archive contains: newer region files and mods must not survive next to the old ones.
         The current files are set aside first and come back if anything fails."""
+        from copy_assets import rmtree_readonly
         os.makedirs(target_dir, exist_ok=True)
         with zipfile.ZipFile(zip_path, "r") as zipf:
             tops = set()
-            for name in zipf.namelist():
-                parts = [p for p in re.split(r"[\\/]", os.path.splitdrive(name)[1]) if p not in ("", ".", "..")]
-                if parts and parts[0].lower() != "backups":  # never move the folder that holds the archive
-                    tops.add(parts[0])
+            members = []
+            for info in zipf.infolist():
+                parts = [p for p in re.split(r"[\\/]", os.path.splitdrive(info.filename)[1]) if p not in ("", ".", "..")]
+                if not parts or parts[0].lower() == "backups":  # never touch the folder that holds the archive
+                    continue
+                tops.add(parts[0])
+                members.append(info)
             aside = tempfile.mkdtemp(prefix=".before_restore_", dir=target_dir)
             moved, done = [], []
             try:
@@ -471,19 +489,30 @@ class BackupManager:
                         moved.append(top)
                     done.append(top)
                 # ZipFile.extract already strips "..", drive letters and absolute paths (no ZipSlip).
-                zipf.extractall(target_dir)
+                for info in members:
+                    zipf.extract(info, target_dir)
             except BaseException:
+                # Restore every directory independently so one locked file never strands the rest in `aside`.
                 for top in done:
                     new = os.path.join(target_dir, top)
-                    if os.path.isdir(new):
-                        shutil.rmtree(new, ignore_errors=True)
-                    elif os.path.lexists(new):
-                        os.remove(new)
-                    if top in moved:
-                        os.rename(os.path.join(aside, top), new)
-                os.rmdir(aside)  # empty now; if something could not go back, it is still in there
+                    try:
+                        if os.path.isdir(new):
+                            rmtree_readonly(new)
+                        elif os.path.lexists(new):
+                            os.remove(new)
+                        if top in moved:
+                            os.rename(os.path.join(aside, top), new)
+                    except OSError:
+                        pass
+                try:
+                    os.rmdir(aside)  # succeeds only when empty; anything un-restored remains preserved inside
+                except OSError:
+                    pass
                 raise
-        shutil.rmtree(aside, ignore_errors=True)
+        try:
+            rmtree_readonly(aside)
+        except OSError:
+            pass
 
     @staticmethod
     def create_world_archive(base_zip_without_ext: str, world_dir: str) -> str:

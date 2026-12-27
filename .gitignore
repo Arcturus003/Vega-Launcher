@@ -36,6 +36,7 @@ create_archive.py
 # Secrets and Credentials (CRITICAL)
 token.json
 credentials.json
+curseforge_key.txt
 launcher_config.json
 
 # Extra secrets

@@ -3,7 +3,7 @@ from __future__ import annotations
 import time
 from contextlib import contextmanager
 from enum import Enum
-from typing import Any, Callable, Generator, Optional
+from typing import Any, Generator, Optional
 
 from server_console_parser import ServerConsoleParser, ConsoleEvent
 
@@ -28,7 +28,6 @@ class ServerProcessCoordinator:
         self._state: ServerState = ServerState.STOPPED
         self._server_dir: Optional[str] = None
         self._thread: Any = None
-        self._on_state_change: Optional[Callable[[ServerState], None]] = None
         self.online_players: set[str] = set()
         self.detected_tunnel: Optional[str] = None
         self.playit_ip: Optional[str] = None
@@ -39,17 +38,8 @@ class ServerProcessCoordinator:
     def state(self) -> ServerState:
         return self._state
 
-    def set_state_callback(self, cb: Callable[[ServerState], None]) -> None:
-        self._on_state_change = cb
-
     def _set_state(self, new_state: ServerState) -> None:
-        if self._state != new_state:
-            self._state = new_state
-            if self._on_state_change:
-                try:
-                    self._on_state_change(new_state)
-                except Exception:
-                    pass
+        self._state = new_state
 
     def attach_thread(self, server_thread: Any) -> None:
         """Attach a MinecraftServerThread instance to coordinate."""
