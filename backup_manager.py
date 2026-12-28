@@ -1,4 +1,5 @@
 import datetime
+import glob
 import json
 import os
 import re
@@ -16,7 +17,7 @@ protect_token = AuthenticationVault.encrypt_secret
 unprotect_token = AuthenticationVault.decrypt_secret
 needs_rebind_token = AuthenticationVault.needs_rebind
 _GOOGLE_DRIVE_DEPS_LOADED = False
-
+RESTORE_JOURNAL = ".vega_restore.json"  # inside .before_restore_*: the restore has not finished
 
 
 def _ensure_google_drive():
@@ -465,6 +466,48 @@ class BackupManager:
             )
 
     @staticmethod
+    def _undo_restore(target_dir: str, aside: str) -> None:
+        """Put the files set aside in `aside` back. Does nothing without the journal: then no restore was under way."""
+        from copy_assets import rmtree_readonly
+        journal = os.path.join(aside, RESTORE_JOURNAL)
+        try:
+            with open(journal, encoding="utf-8") as f:
+                added = json.load(f)  # what the archive brought and the server did not have before
+        except (OSError, ValueError):
+            return
+        if any(t in ("", ".", "..") or os.path.basename(t) != t for t in added):
+            return  # not ours: a server folder can come from someone else, and these get deleted
+        # Restore every entry independently so one locked file never strands the rest in `aside`.
+        complete = True
+        for top in added + [n for n in os.listdir(aside) if n != RESTORE_JOURNAL]:
+            new, old = os.path.join(target_dir, top), os.path.join(aside, top)
+            try:
+                if os.path.isdir(new):
+                    rmtree_readonly(new)
+                elif os.path.lexists(new):
+                    os.remove(new)
+                if top not in added:
+                    os.rename(old, new)
+            except OSError:
+                complete = False
+        if complete:  # otherwise the journal stays and the next start tries again
+            try:
+                os.remove(journal)
+                os.rmdir(aside)
+            except OSError:
+                pass
+
+    @staticmethod
+    def recover_interrupted_restores(servers_dir: str) -> None:
+        """Undo restores cut short by a power cut or a killed launcher. Only call while no restore can be running."""
+        for journal in glob.glob(os.path.join(glob.escape(servers_dir), "*", ".before_restore_*", RESTORE_JOURNAL)):
+            aside = os.path.dirname(journal)
+            try:
+                BackupManager._undo_restore(os.path.dirname(aside), aside)
+            except OSError as e:
+                print(f"[Backup] Could not undo the interrupted restore in {aside}: {e}")
+
+    @staticmethod
     def restore_archive_safely(zip_path: str, target_dir: str) -> None:
         """Replace what the archive contains: newer region files and mods must not survive next to the old ones.
         The current files are set aside first and come back if anything fails."""
@@ -480,34 +523,22 @@ class BackupManager:
                 tops.add(parts[0])
                 members.append(info)
             aside = tempfile.mkdtemp(prefix=".before_restore_", dir=target_dir)
-            moved, done = [], []
+            journal = os.path.join(aside, RESTORE_JOURNAL)
             try:
+                with open(journal, "w", encoding="utf-8") as f:
+                    json.dump([t for t in tops if not os.path.lexists(os.path.join(target_dir, t))], f)
+                    f.flush()
+                    os.fsync(f.fileno())  # must be on disk before the first file moves
                 for top in tops:
                     current = os.path.join(target_dir, top)
                     if os.path.lexists(current):
                         os.rename(current, os.path.join(aside, top))
-                        moved.append(top)
-                    done.append(top)
                 # ZipFile.extract already strips "..", drive letters and absolute paths (no ZipSlip).
                 for info in members:
                     zipf.extract(info, target_dir)
+                os.remove(journal)  # from here on the restore counts as finished
             except BaseException:
-                # Restore every directory independently so one locked file never strands the rest in `aside`.
-                for top in done:
-                    new = os.path.join(target_dir, top)
-                    try:
-                        if os.path.isdir(new):
-                            rmtree_readonly(new)
-                        elif os.path.lexists(new):
-                            os.remove(new)
-                        if top in moved:
-                            os.rename(os.path.join(aside, top), new)
-                    except OSError:
-                        pass
-                try:
-                    os.rmdir(aside)  # succeeds only when empty; anything un-restored remains preserved inside
-                except OSError:
-                    pass
+                BackupManager._undo_restore(target_dir, aside)
                 raise
         try:
             rmtree_readonly(aside)

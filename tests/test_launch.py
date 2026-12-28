@@ -129,6 +129,7 @@ class _Host(LaunchFlowMixin, QMainWindow):
         self.save_config = mock.Mock()
         self.install_engine_for_profile = mock.Mock()
         self._do_launch = mock.Mock()
+        self._download_busy = mock.Mock(return_value=False)
 
 
 class LaunchFlowTests(unittest.TestCase):
@@ -282,6 +283,30 @@ class LaunchFlowTests(unittest.TestCase):
         self.java.start()
         self._assert_play_restored()
         self.w._do_launch.assert_not_called()
+
+    def test_java_a_fabric_mod_asks_for_is_used(self):
+        import zipfile
+        engine = "fabric-loader-0.16.10-1.20.4"
+        _touch(os.path.join(self.mc, "versions", engine, f"{engine}.json"))
+        mods = os.path.join(self.tmp.name, "mods")
+        os.makedirs(mods)
+        with zipfile.ZipFile(os.path.join(mods, "m.jar"), "w") as z:
+            z.writestr("fabric.mod.json", '{"id": "m", "depends": {"java": ">=21"}}')
+        self.java.stop()
+        with mock.patch("java_provisioner.DEFAULT_JAVA_PROVISIONER.resolve_java_runtime", return_value=(21, "j21")) as resolve:
+            self._launching()
+            self.w._continue_launch("p", {"version": engine, "loader": "fabric", "path": self.tmp.name})
+        self.java.start()
+        self.assertEqual(resolve.call_args.kwargs["min_major"], 21)
+        self.w._do_launch.assert_called_once()
+
+    def test_play_waits_for_a_running_pack_install(self):
+        self.w.get_selected_profile = lambda: ("p", {"path": "x"})
+        self.w._download_busy.return_value = True
+        self.w._continue_launch = mock.Mock()
+        self.w.on_play()
+        self.w._continue_launch.assert_not_called()
+        self._assert_play_restored()
 
     def test_play_waits_for_a_running_mod_update(self):
         self.w.get_selected_profile = lambda: ("p", {"path": "x"})

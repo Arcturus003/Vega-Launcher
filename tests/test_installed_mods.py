@@ -82,6 +82,20 @@ class ResourcePackOptionsTests(unittest.TestCase):
         self.assertEqual(os.listdir(self.tmp.name), ["options.txt"])
 
 
+    def test_before_1_13_packs_have_bare_names(self):
+        with open(self.options, "w", encoding="utf-8") as f:
+            f.write('resourcePacks:["Faithful.zip"]\n')
+        self.assertEqual(im.read_enabled_resource_packs(self.options, legacy=True), {"Faithful.zip"})
+        im.set_resource_pack_enabled(self.options, "Other.zip", True, legacy=True)
+        im.set_resource_pack_enabled(self.options, "Faithful.zip", False, legacy=True)
+        with open(self.options, encoding="utf-8") as f:
+            self.assertEqual(f.read(), 'resourcePacks:["Other.zip"]\n')
+        panel = mock.Mock(pdata={"game_version": "1.12.2"})
+        for version, legacy in (("1.12.2", True), ("1.13", False), ("26.1", False), ("", False)):
+            panel._profile_target.return_value = ("", version)
+            self.assertEqual(im.InstalledModsPanel._legacy_resource_packs(panel), legacy, version)
+
+
 class ShaderConfigTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

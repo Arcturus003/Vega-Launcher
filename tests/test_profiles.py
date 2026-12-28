@@ -413,6 +413,20 @@ class PlaytimeTests(unittest.TestCase):
         self.assertIsNone(playtime_tracker.find_loader_error("Done (3.2s)!"))
 
 
+class LogWatchTests(unittest.TestCase):
+    def test_reads_only_new_text_and_joins_a_split_marker(self):
+        with tempfile.TemporaryDirectory() as d:
+            log = os.path.join(d, "latest.log")
+            _write(log, "x" * 5000 + "Incompatible mo")
+            t = playtime_tracker.PlaytimeTrackerThread(None, 1, log_path=log)
+            self.assertIsNone(t._check_log(0))
+            with open(log, "a", encoding="utf-8") as f:
+                f.write("ds found!")
+            self.assertEqual(t._check_log(0), "Incompatible mods found!")
+            _write(log, "Mod resolution failed")  # a new, shorter log
+            self.assertEqual(t._check_log(0), "Mod resolution failed")
+
+
 class _Blocking(QThread):
     progress = Signal(int, int, str)
     finished_import = Signal(bool, object, str)

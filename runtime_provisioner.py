@@ -617,7 +617,8 @@ class RuntimeProvisioner:
             if candidate_dir:
                 try:
                     mojang_exe = rt.get_executable_path(component, candidate_dir)
-                    if mojang_exe and os.path.isfile(mojang_exe):
+                    # it must run: a cut download leaves a broken java.exe behind
+                    if mojang_exe and os.path.isfile(mojang_exe) and DEFAULT_JAVA_PROVISIONER.is_java_compatible(mojang_exe, req_major):
                         return mojang_exe
                 except Exception:
                     pass
@@ -825,6 +826,20 @@ class RuntimeProvisioner:
 
             save_response(response, download_path, _on_written)
 
+        # A Forge/NeoForge run.bat left from the previous engine would still win over the new one
+        old_scripts = []
+        for script in ("run.bat", "run.sh"):
+            old = os.path.join(server_dir, script)
+            if os.path.exists(old):
+                try:
+                    os.replace(old, old + ".old")
+                    old_scripts.append(old)
+                    _log(tx(f"[INFO] Old {script} renamed to {script}.old (previous engine).",
+                            f"[BİLGİ] Eski {script}, {script}.old olarak yeniden adlandırıldı (önceki motor).", lang))
+                except OSError as e:
+                    _log(tx(f"[WARNING] Could not rename old {script}: {e}",
+                            f"[UYARI] Eski {script} yeniden adlandırılamadı: {e}", lang))
+
         if is_installer:
             _log(tx(f"[INFO] Installing {software}, please wait...", f"[BİLGİ] {software} kuruluyor, lütfen bekleyin...", lang))
             _prog(-1)  # installer run has no measurable progress
@@ -883,7 +898,7 @@ class RuntimeProvisioner:
                     has_run_bat = os.path.exists(os.path.join(server_dir, "run.bat"))
                     for f in [] if has_run_bat else os.listdir(server_dir):
                         f_low = f.lower()
-                        if (f.startswith("forge-") or f.startswith("neoforge-") or f_low.startswith("forge-") or f_low.startswith("neoforge-")) and f_low.endswith(".jar") and f_low != "installer.jar":
+                        if (f.startswith("forge-") or f.startswith("neoforge-") or f_low.startswith("forge-") or f_low.startswith("neoforge-")) and f_low.endswith(".jar") and not f_low.endswith("-shim.jar"):  # a shim is the previous engine's
                             try:
                                 os.replace(os.path.join(server_dir, f), os.path.join(server_dir, "server.jar"))
                                 break
@@ -893,6 +908,13 @@ class RuntimeProvisioner:
                     raise Exception(
                         tx(f"{software} installation failed (Code: {process.returncode}).", f"{software} kurulumu başarısız oldu (Kod: {process.returncode}).", lang)
                     )
+            except BaseException:
+                for old in old_scripts:  # the previous engine must still start after a failed or cancelled install
+                    try:
+                        os.replace(old + ".old", old)
+                    except OSError:
+                        pass
+                raise
             finally:
                 if os.path.exists(installer_path):
                     try:
@@ -901,19 +923,6 @@ class RuntimeProvisioner:
                         pass
 
         # Otomatik Playit.gg İndirme
-        if not any(k in software.lower() for k in ("forge", "neoforge")):
-            # A Forge/NeoForge run.bat left from the previous engine would still win over the new server.jar
-            for script in ("run.bat", "run.sh"):
-                old = os.path.join(server_dir, script)
-                if os.path.exists(old):
-                    try:
-                        os.replace(old, old + ".old")
-                        _log(tx(f"[INFO] Old {script} renamed to {script}.old (previous engine).",
-                                f"[BİLGİ] Eski {script}, {script}.old olarak yeniden adlandırıldı (önceki motor).", lang))
-                    except OSError as e:
-                        _log(tx(f"[WARNING] Could not rename old {script}: {e}",
-                                f"[UYARI] Eski {script} yeniden adlandırılamadı: {e}", lang))
-
         _log(tx("Downloading Playit.gg plugin/mod...", "Playit.gg altyapısı indiriliyor...", lang))
         try:
             playit_url = ""

@@ -304,6 +304,18 @@ class DependencyTests(_Tmp):
         self.assertEqual([d["project_id"] for d in deps if d["dependency_type"] == "required"], ["7"])
 
 
+class LatestFileTests(unittest.TestCase):
+    def test_release_wins_over_a_newer_beta(self):
+        def v(vid, kind):
+            return {"id": vid, "version_type": kind, "files": [{"filename": vid, "url": "u"}]}
+        for api in (mm.ModrinthAPI, mm.CurseForgeAPI):
+            for versions, want in (([v("b", "beta"), v("r", "release")], "r"), ([v("b", "beta")], "b")):
+                with mock.patch.object(api, "get_project_versions", return_value=versions):
+                    self.assertEqual(api.get_latest_version_file("p")["version_id"], want)
+            with mock.patch.object(api, "get_project_versions", return_value=None):
+                self.assertIsNone(api.get_latest_version_file("p"))
+
+
 _real_get_files = mm.CurseForgeAPI.get_files  # ModpackTests.setUp patches it
 
 

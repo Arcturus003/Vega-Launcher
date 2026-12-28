@@ -369,8 +369,9 @@ def _parse_resource_packs_value(raw_val: str) -> list[str]:
     return []
 
 
-def read_enabled_resource_packs(options_path: str) -> set[str]:
-    """Read enabled 'file/<name>' entries from Minecraft's options.txt resourcePacks:[...] line."""
+def read_enabled_resource_packs(options_path: str, legacy: bool = False) -> set[str]:
+    """Read enabled packs from Minecraft's options.txt resourcePacks:[...] line: 'file/<name>',
+    or the bare name before 1.13 (`legacy`)."""
     if not options_path or not os.path.isfile(options_path):
         return set()
     try:
@@ -378,18 +379,20 @@ def read_enabled_resource_packs(options_path: str) -> set[str]:
             for line in f:
                 if line.startswith("resourcePacks:"):
                     packs = _parse_resource_packs_value(line.split(":", 1)[1])
+                    if legacy:
+                        return set(packs)
                     return {p[5:] for p in packs if p.startswith("file/")}
     except OSError:
         pass
     return set()
 
 
-def set_resource_pack_enabled(options_path: str, pack_name: str, enabled: bool) -> list[str]:
-    """Atomically add/remove 'file/<pack_name>' in options.txt without touching other lines."""
+def set_resource_pack_enabled(options_path: str, pack_name: str, enabled: bool, legacy: bool = False) -> list[str]:
+    """Atomically add/remove 'file/<pack_name>' (`legacy`: the bare name, before 1.13) in options.txt without touching other lines."""
     import json
     import tempfile
 
-    token = f"file/{pack_name}"
+    token = pack_name if legacy else f"file/{pack_name}"
     lines: list[str] = []
     if os.path.isfile(options_path):
         with open(options_path, "r", encoding="utf-8", errors="replace") as f:
@@ -406,7 +409,7 @@ def set_resource_pack_enabled(options_path: str, pack_name: str, enabled: bool) 
             break
 
     if found_idx == -1:
-        packs = ["vanilla"]
+        packs = [] if legacy else ["vanilla"]
 
     if enabled:
         if token not in packs:
@@ -1189,7 +1192,8 @@ class ResourcePackItemWidget(_PackItemWidget):
         }
 
     def _switch(self, root, on):
-        set_resource_pack_enabled(os.path.join(root, "options.txt"), self.name, on)
+        set_resource_pack_enabled(os.path.join(root, "options.txt"), self.name, on,
+                                  self.parent_panel._legacy_resource_packs())
 
     def _refresh_list(self):
         self.parent_panel.refresh_resource_packs()
@@ -2358,6 +2362,11 @@ class InstalledModsPanel(QWidget):
         self._filter_mods()  # one pass: search + chip filter, counts; schedules the visible rows
         self._start_mod_workers(self._pending_mods, gen)
 
+    def _legacy_resource_packs(self) -> bool:
+        """Minecraft before 1.13 writes pack names to options.txt without "file/"."""
+        from mc_versions import parse_mc_semver
+        return bool(self.pdata) and (0, 0, 0) < parse_mc_semver(self._profile_target()[1]) < (1, 13, 0)
+
     def _scan_resource_packs(self):
         root = self._get_profile_root()
         if not root:
@@ -2407,7 +2416,7 @@ class InstalledModsPanel(QWidget):
             item.setFlags(Qt.NoItemFlags)
             self.rp_list.addItem(item)
             return
-        enabled_set = read_enabled_resource_packs(options_path)
+        enabled_set = read_enabled_resource_packs(options_path, self._legacy_resource_packs())
         for name, path, size_text in entries:
             item = QListWidgetItem(self.rp_list)
             item.setSizeHint(QSize(100, _MOD_ROW_HEIGHT))

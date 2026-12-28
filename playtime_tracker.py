@@ -30,6 +30,8 @@ class PlaytimeTrackerThread(QThread):
         self.pid = str(pid)
         self.log_path = log_path
         self.exit_code = 0
+        self._log_pos = 0  # what _check_log has already read
+        self._log_tail = b""
         self._is_running = True
 
     def stop(self):
@@ -40,8 +42,15 @@ class PlaytimeTrackerThread(QThread):
         try:
             if os.path.getmtime(self.log_path) < start_time - 2:
                 return None  # still the previous run's log
-            with open(self.log_path, encoding="utf-8", errors="ignore") as f:
-                return find_loader_error(f.read(2_000_000))
+            with open(self.log_path, "rb") as f:
+                if f.seek(0, os.SEEK_END) < self._log_pos:  # the game started a new log
+                    self._log_pos, self._log_tail = 0, b""
+                f.seek(self._log_pos)
+                new = f.read(2_000_000)
+            self._log_pos += len(new)
+            text = self._log_tail + new
+            self._log_tail = text[-100:]  # a marker may be only half written
+            return find_loader_error(text.decode("utf-8", "ignore"))
         except OSError:
             return None
 

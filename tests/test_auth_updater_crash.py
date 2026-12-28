@@ -255,6 +255,15 @@ class MicrosoftLoginTests(unittest.TestCase):
 
 
 class UpdaterTests(unittest.TestCase):
+    def test_only_old_downloads_are_deleted(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch("app_updater.tempfile.gettempdir", return_value=d):
+            for name in ("vega_update_old", "vega_update_new", "other"):
+                os.makedirs(os.path.join(d, name))
+            for name in ("vega_update_old", "other"):
+                os.utime(os.path.join(d, name), (1, 1))
+            app_updater.remove_old_downloads()
+            self.assertEqual(sorted(os.listdir(d)), ["other", "vega_update_new"])
+
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])

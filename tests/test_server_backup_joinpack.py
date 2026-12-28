@@ -203,6 +203,41 @@ class BackupTests(unittest.TestCase):
         # world was still restored even though mods rollback hit PermissionError
         self.assertTrue(os.path.exists(os.path.join(self.srv, "world", "level.dat")))
 
+    def test_killed_restore_is_undone_at_the_next_start(self):
+        archive = os.path.join(self.tmp.name, "b.zip")
+        with zipfile.ZipFile(archive, "w") as z:
+            for name in ("world/a", "world/b", "newdir/c"):
+                z.writestr(name, "backup")
+        before = sorted(os.listdir(self.srv))
+        real_extract, calls = zipfile.ZipFile.extract, []
+
+        def extract(z, info, path):
+            calls.append(info)
+            if len(calls) == 3:
+                raise SystemExit  # with the rollback switched off this is what a power cut leaves
+            return real_extract(z, info, path)
+        with mock.patch.object(zipfile.ZipFile, "extract", extract), \
+                mock.patch.object(BackupManager, "_undo_restore"), self.assertRaises(SystemExit):
+            BackupManager.restore_archive_safely(archive, self.srv)
+        _write(os.path.join(self.srv, "newdir", "c"))
+        self.assertFalse(os.path.exists(os.path.join(self.srv, "world", "level.dat")))
+        BackupManager.recover_interrupted_restores(os.path.dirname(self.srv))
+        self.assertEqual(os.listdir(os.path.join(self.srv, "world")), ["level.dat"])
+        self.assertEqual(sorted(os.listdir(self.srv)), before)
+
+    def test_recovery_leaves_finished_restores_and_foreign_journals_alone(self):
+        archive = os.path.join(self.tmp.name, "b.zip")
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("world/new.dat", "backup")
+        with mock.patch("copy_assets.rmtree_readonly", side_effect=OSError("locked")):  # the old files stay behind
+            BackupManager.restore_archive_safely(archive, self.srv)
+        victim = os.path.join(self.tmp.name, "victim.txt")
+        _write(victim)
+        _write(os.path.join(self.srv, ".before_restore_x", ".vega_restore.json"), b'["../victim.txt"]')
+        BackupManager.recover_interrupted_restores(os.path.dirname(self.srv))
+        self.assertEqual(os.listdir(os.path.join(self.srv, "world")), ["new.dat"])
+        self.assertTrue(os.path.exists(victim))
+
     def test_failed_restore_puts_the_old_files_back(self):
         archive = BackupManager.create_server_archive(self.srv, timestamp="t")
         _write(os.path.join(self.srv, "mods", "added.jar"), b"mine")

@@ -224,7 +224,8 @@ const
   C_GREEN = $81B910;   C_GREEN_BG = $222A06;
   C_AMBER = $0B9EF5;   C_AMBER_LINE = $0A2A3B;
   C_RED = $1C1CB9;     C_RED_T = $7171F8;   C_GHOST_LINE = $422D2A;
-  APP_MUTEX = 'Global\VegaLauncher_SingleInstance_Mutex';
+  // Global: 3.0.3 ve oncesi
+  APP_MUTEX = 'Local\VegaLauncher_SingleInstance_Mutex,Global\VegaLauncher_SingleInstance_Mutex';
   UNINSTALL_KEY = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#MyAppId}_is1';
   RELEASES_URL = 'https://github.com/Arcturus003/Vega-Launcher/releases';
   WM_CLOSE = $0010;

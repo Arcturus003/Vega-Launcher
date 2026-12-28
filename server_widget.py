@@ -5,6 +5,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QCombo
                                QApplication, QFrame, QProgressDialog, QSizePolicy)
 from PySide6.QtCore import Qt, QFileSystemWatcher, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
+from backup_manager import BackupManager
 from profile_store import INSTALLING_MARKER, ProfileAndConfigStore, delete_folder
 from server_instance import (
     ServerInstance,
@@ -134,6 +135,7 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
         self.process_coordinator = ServerProcessCoordinator(parser=self.console_parser)
         self.servers_dir = os.path.join(get_base_dir(), "servers")
         os.makedirs(self.servers_dir, exist_ok=True)
+        BackupManager.recover_interrupted_restores(self.servers_dir)
         self.profiles_dir = os.path.join(get_base_dir(), "profiles")
         os.makedirs(self.profiles_dir, exist_ok=True)
 

@@ -12,6 +12,8 @@ import traceback
 import re
 import time
 
+WINDOW_TITLE = f"Vega Launcher — by {__author__}"
+
 # Görev çubuğunda (Taskbar) ve Görev Yöneticisi'nde doğru ikon/isimle çıkması için
 try:
     ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Arcturus.VegaLauncher.1.0")
@@ -69,7 +71,7 @@ from content_browser import (
 class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
     def __init__(self, data_dir=None):
         super().__init__()
-        self.setWindowTitle(f"Vega Launcher — by {__author__}")
+        self.setWindowTitle(WINDOW_TITLE)
         self.resize(1440, 810)
         if getattr(sys, 'frozen', False):
             self.base_dir = os.path.dirname(sys.executable)
@@ -2227,7 +2229,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
             try:
                 self._single_instance_server.close()
                 from PySide6.QtNetwork import QLocalServer
-                QLocalServer.removeServer("vega_launcher_single_instance_ipc")
+                QLocalServer.removeServer(SINGLE_INSTANCE_SERVER)
             except Exception:
                 pass
 
@@ -2298,7 +2300,11 @@ def activate_window(window):
         pass
 
 
-def cleanup_single_instance(server_name="vega_launcher_single_instance_ipc"):
+# Pipe names are shared by all Windows users, and every user runs their own launcher
+SINGLE_INSTANCE_SERVER = "vega_launcher_single_instance_ipc_" + os.environ.get("USERNAME", "")
+
+
+def cleanup_single_instance(server_name=SINGLE_INSTANCE_SERVER):
     """Removes the local server socket/named pipe."""
     try:
         from PySide6.QtNetwork import QLocalServer
@@ -2307,7 +2313,7 @@ def cleanup_single_instance(server_name="vega_launcher_single_instance_ipc"):
         pass
 
 
-def setup_single_instance(window, server_name="vega_launcher_single_instance_ipc"):
+def setup_single_instance(window, server_name=SINGLE_INSTANCE_SERVER):
     """
 
     Sets up a QLocalServer to listen for subsequent launcher launches.
@@ -2359,8 +2365,7 @@ if __name__ == "__main__":
     app.setApplicationName('Vega Launcher')
     app.setOrganizationName('Arcturus')
 
-    SINGLE_INSTANCE_MUTEX = "Global\\VegaLauncher_SingleInstance_Mutex"
-    SINGLE_INSTANCE_SERVER = "vega_launcher_single_instance_ipc"
+    SINGLE_INSTANCE_MUTEX = "Local\\VegaLauncher_SingleInstance_Mutex"  # setup.iss checks the same name
     mutex_handle = None
 
     if os.environ.get("VEGA_ALLOW_MULTIPLE") != "1":
@@ -2395,7 +2400,7 @@ if __name__ == "__main__":
                 try:
                     import ctypes
                     user32 = ctypes.windll.user32
-                    hwnd = user32.FindWindowW(None, "Vega Launcher")
+                    hwnd = user32.FindWindowW(None, WINDOW_TITLE)
                     if hwnd:
                         user32.ShowWindow(hwnd, 9)  # SW_RESTORE
                         user32.SetForegroundWindow(hwnd)

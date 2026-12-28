@@ -17,7 +17,7 @@ from version_info import __version__
 
 class ModScanThread(QThread):
     """Opens every jar of the profile twice (30+ s for a big pack on a cold disk), so never on the GUI thread."""
-    scan_finished = Signal(object, object, str)  # moved packs, (mod, required loader) or None, error
+    scan_finished = Signal(object, object, int, str)  # moved packs, (mod, required loader) or None, Java the mods need or 0, error
 
     def __init__(self, profile_dir, loader="", loader_version=""):
         super().__init__()
@@ -27,12 +27,14 @@ class ModScanThread(QThread):
         try:
             from mod_compat import loader_upgrade_needed
             from mod_manager import relocate_misplaced_packs
+            from mod_metadata import mods_min_java
             moved = relocate_misplaced_packs(self.profile_dir)  # repairs profiles installed before the fix
             needed = loader_upgrade_needed(os.path.join(self.profile_dir, "mods"), self.loader, self.loader_version, side="CLIENT")
+            min_java = mods_min_java(os.path.join(self.profile_dir, "mods")) if self.loader in ("fabric", "quilt") else 0
         except Exception:
-            self.scan_finished.emit([], None, traceback.format_exc())
+            self.scan_finished.emit([], None, 0, traceback.format_exc())
         else:
-            self.scan_finished.emit(moved, needed, "")
+            self.scan_finished.emit(moved, needed, min_java, "")
 
 
 class LaunchFlowMixin:
@@ -89,6 +91,10 @@ class LaunchFlowMixin:
                 QMessageBox.information(self, tx("Info", "Bilgi"),
                                         tx("The mods of this profile are being updated. Please wait.",
                                            "Bu profilin modları güncelleniyor. Lütfen bekleyin."))
+                return
+
+            if self._download_busy():  # a pack update moves mods/ away; the desktop shortcut gets past its window
+                self._is_launching = False
                 return
 
             if hasattr(self, 'action_bar'):
@@ -191,12 +197,51 @@ class LaunchFlowMixin:
                 else:
                     needs_engine = True
 
+            eff_loader = cur_ver = ""
+            if not needs_engine and self.launch_pipeline.is_loader_version(version) and self.launch_pipeline.is_engine_installed(version):
+                from mod_compat import platform_versions
+                eff_loader = loader if loader in ("fabric", "forge", "neoforge", "quilt", "optifine") else self.launch_pipeline.detect_loader_type(version)
+                cur_ver = next((v for v in platform_versions(eff_loader, version).values() if v), "")
+
+            if hasattr(self, 'action_bar'):
+                self.action_bar.play_btn.setEnabled(False)
+                self.action_bar.play_btn.setText(tx("Checking mods...", "Modlar denetleniyor..."))
+            self.mod_scan_thread = ModScanThread(pdata["path"], eff_loader, cur_ver)
+            self._active_threads = [t for t in self._active_threads if t.isRunning()]
+            self._active_threads.append(self.mod_scan_thread)
+            self.mod_scan_thread.scan_finished.connect(
+                lambda moved, needed, min_java, error: self._launch_after_scan(
+                    pid, pdata, version, eff_loader, needs_engine, moved, needed, min_java, error))
+            self.mod_scan_thread.start()
+        except Exception as e:
+            self._launch_failed(e)
+
+    def _launch_failed(self, e):
+        self._reset_play_button(error_sound=True)
+        QMessageBox.critical(
+            self,
+            tx("Critical Error", "Kritik Hata"),
+            tx(f"Error during on_play:\n{str(e)}\n\n{traceback.format_exc()}", f"on_play sırasında hata:\n{str(e)}\n\n{traceback.format_exc()}")
+        )
+
+    def _launch_after_scan(self, pid, pdata, version, eff_loader, needs_engine, moved, needed, min_java, error):
+        if getattr(self, "_is_closing", False):
+            return  # closeEvent still delivers events; the game must not start behind it
+        lang = (getattr(self, "settings", {}) or {}).get("language", "tr")
+        mc_dir = self.mc_dir
+        try:
+            if error:
+                raise RuntimeError(error)
+            if moved:
+                self.statusBar().showMessage(tx(f"Moved {len(moved)} shader/resource pack(s) out of the mods folder.",
+                                                f"{len(moved)} shader/kaynak paketi mods klasöründen kendi klasörüne taşındı."), 5000)
             from java_provisioner import DEFAULT_JAVA_PROVISIONER
             user_java = (getattr(self, "settings", {}) or {}).get("java_path", "").strip() or None
             req_major, resolved_java = DEFAULT_JAVA_PROVISIONER.resolve_java_runtime(
                 mc_version=version,
                 mc_dir=mc_dir,
                 custom_java=user_java,
+                min_major=min_java,
             )
 
             if not resolved_java:
@@ -218,44 +263,6 @@ class LaunchFlowMixin:
                 self._download_temurin_and_continue(pid, pdata, req_major)
                 return
 
-            eff_loader = cur_ver = ""
-            if not needs_engine and self.launch_pipeline.is_loader_version(version) and self.launch_pipeline.is_engine_installed(version):
-                from mod_compat import platform_versions
-                eff_loader = loader if loader in ("fabric", "forge", "neoforge", "quilt", "optifine") else self.launch_pipeline.detect_loader_type(version)
-                cur_ver = next((v for v in platform_versions(eff_loader, version).values() if v), "")
-
-            if hasattr(self, 'action_bar'):
-                self.action_bar.play_btn.setEnabled(False)
-                self.action_bar.play_btn.setText(tx("Checking mods...", "Modlar denetleniyor..."))
-            self.mod_scan_thread = ModScanThread(pdata["path"], eff_loader, cur_ver)
-            self._active_threads = [t for t in self._active_threads if t.isRunning()]
-            self._active_threads.append(self.mod_scan_thread)
-            self.mod_scan_thread.scan_finished.connect(
-                lambda moved, needed, error: self._launch_after_scan(
-                    pid, pdata, version, eff_loader, needs_engine, resolved_java, moved, needed, error))
-            self.mod_scan_thread.start()
-        except Exception as e:
-            self._launch_failed(e)
-
-    def _launch_failed(self, e):
-        self._reset_play_button(error_sound=True)
-        QMessageBox.critical(
-            self,
-            tx("Critical Error", "Kritik Hata"),
-            tx(f"Error during on_play:\n{str(e)}\n\n{traceback.format_exc()}", f"on_play sırasında hata:\n{str(e)}\n\n{traceback.format_exc()}")
-        )
-
-    def _launch_after_scan(self, pid, pdata, version, eff_loader, needs_engine, resolved_java, moved, needed, error):
-        if getattr(self, "_is_closing", False):
-            return  # closeEvent still delivers events; the game must not start behind it
-        lang = (getattr(self, "settings", {}) or {}).get("language", "tr")
-        mc_dir = self.mc_dir
-        try:
-            if error:
-                raise RuntimeError(error)
-            if moved:
-                self.statusBar().showMessage(tx(f"Moved {len(moved)} shader/resource pack(s) out of the mods folder.",
-                                                f"{len(moved)} shader/kaynak paketi mods klasöründen kendi klasörüne taşındı."), 5000)
             def_ram = int((getattr(self, "settings", {}) or {}).get("default_ram", 4096) or 4096)
             ram_mb = int(pdata.get("ram", def_ram) or def_ram)
             options = self.launch_pipeline.build_launch_options(

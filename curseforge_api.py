@@ -324,7 +324,8 @@ class CurseForgeAPI:
         versions = cls.get_project_versions(project_id, game_version=game_version, loader=loader)
         if not versions:
             return None
-        v = versions[0]
+        from mod_manager import pick_pack_version  # mod_manager imports this module
+        v = pick_pack_version(versions)
         files = v.get("files", [])
         if not files:
             return None

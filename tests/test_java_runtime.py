@@ -1,3 +1,4 @@
+import contextlib
 import io
 import os
 import tempfile
@@ -339,27 +340,49 @@ class ForgeServerUpgradeTests(unittest.TestCase):
         self.assertIn("1.18.2-40.3.12-installer", self._installer_url(accept_loader=lambda v: v == "40.3.12"))
         self.assertIsNone(self._installer_url(accept_loader=lambda v: False))
 
-    def _install(self, mc, forge, *creates):
+    def _install(self, mc, forge, *creates, before=(), code=0):
         """File names in the server folder after an install whose Forge installer writes `creates`."""
         promos = ('{"promos": {"%s-latest": "%s"}}' % (mc, forge)).encode()
 
         def installer(cmd, cwd, **_):
             for name in creates:
                 _touch(os.path.join(cwd, name))
-            return mock.Mock(stdout=io.StringIO(""), returncode=0)
+            return mock.Mock(stdout=io.StringIO(""), returncode=code)
         with tempfile.TemporaryDirectory() as d, \
                 mock.patch("urllib.request.urlopen", side_effect=[io.BytesIO(promos), OSError("no playit")]), \
                 mock.patch.object(runtime_provisioner.requests, "get", return_value=mock.MagicMock(headers={}), create=True), \
                 mock.patch("runtime_provisioner.save_response"), \
                 mock.patch.object(RuntimeProvisioner, "ensure_java_runtime", return_value="java"), \
                 mock.patch("runtime_provisioner.subprocess.Popen", side_effect=installer):
-            RuntimeProvisioner().provision_server_runtime("Forge (Mod)", mc, os.path.join(d, "server.jar"))
+            for name in before:
+                _touch(os.path.join(d, name))
+            with self.assertRaises(Exception) if code else contextlib.nullcontext():
+                RuntimeProvisioner().provision_server_runtime("Forge (Mod)", mc, os.path.join(d, "server.jar"))
             return sorted(n for n in os.listdir(d) if os.path.isfile(os.path.join(d, n)))
 
     def test_jar_that_run_bat_calls_keeps_its_name(self):
         shim = "forge-1.20.4-49.2.13-shim.jar"
         self.assertEqual(self._install("1.20.4", "49.2.13", "run.bat", shim), [shim, "run.bat"])
         self.assertEqual(self._install("1.16.5", "36.2.42", "forge-1.16.5-36.2.42.jar"), ["server.jar"])  # no run.bat
+
+    def test_switching_to_old_forge_drops_the_new_ones_run_bat(self):
+        old = ("run.bat", "run.sh", "forge-1.20.4-49.2.13-shim.jar")
+        jar = "forge-1.7.10-10.13.4.1614.jar"  # sorts after the shim
+        self.assertEqual(self._install("1.7.10", "10.13.4.1614", jar, before=old),
+                         ["forge-1.20.4-49.2.13-shim.jar", "run.bat.old", "run.sh.old", "server.jar"])
+        self.assertEqual(self._install("1.7.10", "10.13.4.1614", before=old, code=1), sorted(old))  # failed: still starts
+
+    def test_broken_mojang_java_is_not_used(self):
+        import minecraft_launcher_lib.runtime as rt
+        with tempfile.TemporaryDirectory() as d:
+            exe = os.path.join(d, "java.exe")
+            _touch(exe)
+            for major, want in ((None, "system"), (17, exe)):
+                with mock.patch.object(rt, "get_executable_path", return_value=exe), \
+                        mock.patch("java_provisioner.get_java_major_version", return_value=major), \
+                        mock.patch.object(runtime_provisioner.DEFAULT_JAVA_PROVISIONER, "find_portable_temurin", return_value=None), \
+                        mock.patch.object(runtime_provisioner.DEFAULT_JAVA_PROVISIONER, "find_system_compatible_java", return_value="system"):
+                    self.assertEqual(RuntimeProvisioner(mc_dir=d).ensure_java_runtime("1.20.1", d), want)
 
 
 class ServerRuntimeDetectionTests(unittest.TestCase):

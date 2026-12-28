@@ -581,12 +581,13 @@ class ModrinthAPI:
     @staticmethod
     def get_latest_version_file(project_id, game_version=None, loader=None):
         versions = ModrinthAPI.get_project_versions(project_id, game_version, loader)
-        files = versions[0].get("files") if versions else None
+        version = pick_pack_version(versions) or {}
+        files = version.get("files")
         if not files:
             return None
         res = dict(next((f for f in files if f.get("primary")), files[0]))
-        res["version_id"] = versions[0].get("id")
-        res["dependencies"] = versions[0].get("dependencies") or []
+        res["version_id"] = version.get("id")
+        res["dependencies"] = version.get("dependencies") or []
         return res
 
     @staticmethod
