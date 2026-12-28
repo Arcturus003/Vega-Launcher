@@ -1,5 +1,5 @@
 ﻿; MyAppVersion version_info.py icindeki __version__ ile AYNI olmalidir (bkz. RELEASING.md)
-#define MyAppVersion "3.0.3"
+#define MyAppVersion "3.1.0"
 ; Onizleme derlemeleri bunlari /D ile degistirir; gercek kurulumda dokunma.
 #ifndef MyAppId
   #define MyAppId "Vega Launcher"
@@ -61,8 +61,8 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [CustomMessages]
 ; Her surumde guncelle: guncelleme ekranindaki "Bu surumde" notlari (%n = yeni satir)
-turkish.WhatsNew=· Microsoft girişi tarayıcıda kodla yapılıyor%n· Modpack kurma ve güncelleme daha güvenli%n· Sunucu açıklaması ve simgesi düzenlenebiliyor
-english.WhatsNew=· Microsoft sign-in uses a code in your browser%n· Safer modpack installs and updates%n· Server description and icon can be edited
+turkish.WhatsNew=· OptiFine oyun motoru olarak kurulabiliyor%n· Modlarda önce kararlı sürüm seçiliyor%n· Eski Forge sunucuları ve yedek geri yükleme düzeltildi
+english.WhatsNew=· OptiFine can be installed as a game engine%n· Mods prefer stable releases over betas%n· Fixed older Forge servers and backup restore
 
 turkish.WindowTitle=Vega Launcher Kurulumu
 english.WindowTitle=Vega Launcher Setup
