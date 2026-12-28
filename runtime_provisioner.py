@@ -420,7 +420,7 @@ class RuntimeProvisioner:
     @staticmethod
     def active_server_engine(server_dir: str | Path) -> Optional[RuntimeSpec]:
         """The engine that really starts, read from run.bat or server.jar; libraries/ can still hold the one used
-        before a software switch. None when neither file names it (e.g. Forge before 1.17)."""
+        before a software switch. None when neither file names it."""
         run_bat = os.path.join(str(server_dir), "run.bat")
         if os.path.exists(run_bat):
             try:
@@ -439,9 +439,25 @@ class RuntimeProvisioner:
         jar = os.path.join(str(server_dir), "server.jar")
         loader = RuntimeProvisioner._loader_inside_server_jar(jar)
         if not loader:
-            return None
+            return RuntimeProvisioner._old_forge_inside_server_jar(jar)
         return RuntimeSpec(mc_version=RuntimeProvisioner._version_inside_server_jar(jar), loader=loader,
                            loader_version=RuntimeProvisioner._fabric_loader_inside_server_jar(jar), is_server=True)
+
+    @staticmethod
+    def _old_forge_inside_server_jar(jar_path: str) -> Optional[RuntimeSpec]:
+        """Forge before 1.17 names its Minecraft version only in the manifest, as the vanilla jar it starts."""
+        import zipfile
+        try:
+            with zipfile.ZipFile(jar_path) as z:
+                manifest = re.sub(r"\r?\n ", "", z.read("META-INF/MANIFEST.MF").decode("utf-8", "replace"))  # wrapped lines
+        except (OSError, zipfile.BadZipFile, KeyError):
+            return None
+        if not re.search(r"(?m)^Main-Class: (?:net\.minecraftforge|cpw\.mods)\.", manifest):
+            return None
+        mc = re.search(r"minecraft_server\.(\d+(?:\.\d+)+)\.jar|/net/minecraft/server/(\d+(?:\.\d+)+)", manifest)
+        forge = re.search(r"--fml\.forgeVersion (\S+)", manifest)
+        return RuntimeSpec(mc_version=mc.group(1) or mc.group(2), loader="forge",
+                           loader_version=forge.group(1) if forge else None, is_server=True) if mc else None
 
     @staticmethod
     def _fabric_loader_inside_server_jar(jar_path: str) -> Optional[str]:

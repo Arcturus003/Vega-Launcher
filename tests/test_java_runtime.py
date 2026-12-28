@@ -435,6 +435,21 @@ class ServerRuntimeDetectionTests(unittest.TestCase):
         spec = RuntimeProvisioner.detect_server_runtime(d)
         self.assertEqual((spec.mc_version, spec.loader), ("1.21.4", "purpur"))  # loader drives the Modrinth filter
 
+    def test_switched_to_old_forge_reads_the_jar_manifest(self):
+        # Live: Forge 1.20.1 -> 1.16.5 took 1.20.1 from the old libraries/, got Java 17 and crashed
+        for mc, main, rest, forge in (
+                ("1.16.5", "net.minecraftforge.server.ServerMain", "libraries/net/minecraft/server/1.16.5-2021\r\n 0115.111550/x.jar"
+                 "\r\nServerLaunchArgs: --fml.forgeVersion 36.2.34 --x", "36.2.34"),
+                ("1.12.2", "net.minecraftforge.fml.relauncher.ServerLaunchWrapper", "a.jar minecraft_ser\r\n ver.1.12.2.jar", None),
+                ("1.7.10", "cpw.mods.fml.relauncher.ServerLaunchWrapper", "minecraft_server.1.7.10.jar", None)):
+            d = self._server(("net", "minecraft", "server", "1.20.1"), ("net", "minecraftforge", "forge", "1.20.1-47.4.0"))
+            os.remove(os.path.join(d, "run.bat"))
+            with zipfile.ZipFile(os.path.join(d, "server.jar"), "w") as z:
+                z.writestr("META-INF/MANIFEST.MF", f"Manifest-Version: 1.0\r\nMain-Class: {main}\r\nClass-Path: {rest}\r\n")
+            spec = RuntimeProvisioner.active_server_engine(d)
+            self.assertEqual((spec.mc_version, spec.loader, spec.loader_version), (mc, "forge", forge))
+            self.assertEqual(RuntimeProvisioner.detect_server_runtime(d).mc_version, mc)
+
     def test_minecraft_server_library_folder_names_are_compared_as_versions(self):
         d = self._server(("net", "minecraft", "server", "1.21.9"), ("net", "minecraft", "server", "1.21.10"))
         self.assertEqual(RuntimeProvisioner.detect_server_runtime(d).mc_version, "1.21.10")  # not the string max
