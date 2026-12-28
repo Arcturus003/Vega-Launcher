@@ -179,9 +179,14 @@ class WindowTests(unittest.TestCase):
         desk = os.path.join(self.tmp.name, "OneDrive", "Desktop")
         os.makedirs(desk, exist_ok=True)
         with mock.patch.object(self.main.QStandardPaths, "writableLocation", return_value=desk), \
-             mock.patch.object(self.main.QMessageBox, "information"), mock.patch.object(self.main.QMessageBox, "warning"):
+             mock.patch.object(self.main.QMessageBox, "information"), mock.patch.object(self.main.QMessageBox, "warning"), \
+             mock.patch.object(self.main.QMessageBox, "critical") as failed:
             self.w.create_profile_shortcut()
-        self.assertEqual(os.listdir(desk), ["IŞIK.lnk"])
+            # letters outside the Windows code page: no Windows language covers both names
+            with mock.patch.dict(self.w.profiles["IŞIK"], {"name": "日本"}):
+                self.w.create_profile_shortcut()
+        failed.assert_not_called()
+        self.assertEqual(sorted(os.listdir(desk)), ["IŞIK.lnk", "日本.lnk"])
 
     def test_profile_refresh_does_not_open_the_mods_drawer_on_other_pages(self):
         w = self.w

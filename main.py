@@ -881,6 +881,8 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
 
         safe_name = re.sub(r'[\\/*?:"<>|]', "_", pname).strip() or "Minecraft Profile"
         shortcut_path = os.path.join(desktop_dir, f"{safe_name}.lnk")
+        # WScript.Shell cannot save under a name with letters outside the Windows code page, so rename afterwards
+        temp_path = os.path.join(desktop_dir, f"vega-{uuid.uuid4().hex}.lnk")
 
         is_frozen = getattr(sys, "frozen", False)
         base_dir = os.path.dirname(sys.executable if is_frozen else os.path.abspath(__file__))
@@ -909,7 +911,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
             try:
                 import win32com.client
                 shell = win32com.client.Dispatch("WScript.Shell")
-                shortcut = shell.CreateShortcut(shortcut_path)
+                shortcut = shell.CreateShortcut(temp_path)
                 shortcut.TargetPath = target_path
                 shortcut.Arguments = arguments
                 shortcut.Description = f"{safe_name} - Vega Launcher"
@@ -920,14 +922,14 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
             except Exception:
                 created = False
 
-            # Method 2: Native PowerShell COM call (no temp file on disk, fully handles unicode)
+            # Method 2: Native PowerShell COM call (no script file on disk)
             if not created:
                 try:
                     import base64
                     _ps = lambda s: str(s).replace("'", "''")
                     ps_script = (
                         "$ws = New-Object -ComObject WScript.Shell\n"
-                        f"$s = $ws.CreateShortcut('{_ps(shortcut_path)}')\n"
+                        f"$s = $ws.CreateShortcut('{_ps(temp_path)}')\n"
                         f"$s.TargetPath = '{_ps(target_path)}'\n"
                         f"$s.Arguments = '{_ps(arguments)}'\n"
                         f"$s.Description = '{_ps(safe_name)} - Vega Launcher'\n"
@@ -945,8 +947,9 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
                 except Exception:
                     created = False
 
-            if not created or not os.path.exists(shortcut_path):
+            if not created or not os.path.exists(temp_path):
                 raise RuntimeError("Shortcut file was not generated.")
+            os.replace(temp_path, shortcut_path)
 
             try:
                 import ctypes
