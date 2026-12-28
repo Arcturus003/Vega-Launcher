@@ -304,6 +304,35 @@ class DependencyTests(_Tmp):
         self.assertEqual([d["project_id"] for d in deps if d["dependency_type"] == "required"], ["7"])
 
 
+class LatestFileTests(unittest.TestCase):
+    def test_update_check_prefers_releases_and_never_goes_back(self):
+        def v(name, kind, day):
+            return {"version_number": name, "version_type": kind, "date_published": f"2026-01-0{day}", "loaders": ["fabric"],
+                    "game_versions": ["1.21.1"], "files": [{"url": "u", "filename": name, "hashes": {"sha1": name}}]}
+        old, release, beta = v("1.0", "release", 1), v("1.1", "release", 2), v("1.2", "beta", 3)
+        for current, newest_release, want in ((old, release, "1.1"), (release, release, None), (v("1.2-a", "alpha", 3), release, None),
+                                              (v("1.1-b", "beta", 1), release, "1.1"), (v("0.9", "beta", 1), None, "1.2")):
+            with tempfile.TemporaryDirectory() as d, mock.patch.object(mm, "_sha1_file", return_value=current["version_number"]):
+                open(os.path.join(d, "m.jar"), "w").close()
+                h = current["version_number"]
+                api = mock.Mock()
+                api.check_version_updates.side_effect = lambda hashes, version_types=None, **_: (
+                    {h: beta} if not version_types else {h: newest_release} if newest_release else {})
+                api.get_versions_by_hashes.return_value = {h: current}
+                got = mm.find_mod_update_files(d, ["m.jar"], "fabric", "1.21.1", api=api)
+            self.assertEqual(got.get("m.jar", {}).get("version"), want, h)
+
+    def test_release_wins_over_a_newer_beta(self):
+        def v(vid, kind):
+            return {"id": vid, "version_type": kind, "files": [{"filename": vid, "url": "u"}]}
+        for api in (mm.ModrinthAPI, mm.CurseForgeAPI):
+            for versions, want in (([v("b", "beta"), v("r", "release")], "r"), ([v("b", "beta")], "b")):
+                with mock.patch.object(api, "get_project_versions", return_value=versions):
+                    self.assertEqual(api.get_latest_version_file("p")["version_id"], want)
+            with mock.patch.object(api, "get_project_versions", return_value=None):
+                self.assertIsNone(api.get_latest_version_file("p"))
+
+
 _real_get_files = mm.CurseForgeAPI.get_files  # ModpackTests.setUp patches it
 
 
@@ -606,7 +635,9 @@ class ModpackTests(_Tmp):
             return reply
         with mock.patch.object(mm.CurseForgeAPI, "_get", side_effect=get):
             hits = mm.CurseForgeAPI.search_projects("", "modpack", limit=72)
+            last = mm.CurseForgeAPI.search_projects("", "modpack", limit=24, offset=9984)
         self.assertEqual([h["id"] for h in hits], [str(i) for i in range(72)])
+        self.assertEqual((last[0]["id"], len(last)), ("9984", 16))  # the API refuses to go past 10000
 
     def test_every_loader_is_read_from_both_pack_formats(self):
         for name, key in (("fabric", "fabric-loader"), ("quilt", "quilt-loader"), ("neoforge", "neoforge"), ("forge", "forge"), ("", "")):
@@ -737,6 +768,43 @@ class PackContentTests(_Tmp):
         self.assertEqual(os.listdir(f"{prof}/shaderpacks"), ["385587-8884656.zip"])
         self.assertEqual(os.listdir(f"{prof}/resourcepacks"), ["537890-6724067.zip"])
         self.assertEqual(mm.relocate_misplaced_packs(prof), [])  # second run: nothing to do
+
+    def test_truncated_curseforge_download_without_hash_is_rejected(self):
+        pack = os.path.join(self.root, "cf_trunc.zip")
+        with zipfile.ZipFile(pack, "w") as z:
+            z.writestr("manifest.json", json.dumps({
+                "minecraft": {"version": "1.21.1"},
+                "files": [{"projectID": 10, "fileID": 1}],
+            }))
+        prof = os.path.join(self.root, "prof_trunc")
+        os.makedirs(prof)
+        with mock.patch.object(mm.requests, "get", side_effect=lambda url, **k: _Response(b"part", length=100, url="https://cf/a.jar")), \
+             mock.patch.object(mm.CurseForgeAPI, "get_files", return_value={}), \
+             mock.patch("mod_manager.CurseForgeAPI.get_file_download_url", return_value="https://cf/a.jar"), \
+             mock.patch.object(mm.CurseForgeAPI, "get_project_label", return_value="BrokenMod"):
+            res = ContentCatalog(transport=_Transport(), loader_installer=_NoLoader(),
+                                 mc_dir=self.root).install_modpack(prof, pack, is_local=True)
+        self.assertFalse(res.ok)
+        self.assertFalse(os.path.exists(os.path.join(prof, "mods", "a.jar")))
+
+    def test_curseforge_api_key_is_not_hardcoded_and_loads_from_env(self):
+        import curseforge_api
+        self.assertFalse(hasattr(curseforge_api, "_DEFAULT_CF_KEY"))
+        with mock.patch.dict(os.environ, {"CURSEFORGE_API_KEY": "test-env-key"}):
+            self.assertEqual(curseforge_api._load_api_key(), "test-env-key")
+
+    def test_mod_update_apply_thread_respects_custom_mc_dir(self):
+        from installed_mods import ModUpdateApplyThread
+        custom_mc = os.path.join(self.root, "custom_mc")
+        mods_dir = os.path.join(self.root, "mods")
+        os.makedirs(mods_dir, exist_ok=True)
+        th = ModUpdateApplyThread(mods_dir, {}, "neoforge", "1.21.1", mc_dir=custom_mc)
+        seen = []
+        with mock.patch("runtime_provisioner.RuntimeProvisioner") as prov_cls, \
+             mock.patch("mod_manager.apply_mod_updates", return_value=([], [], {})):
+            prov_cls.side_effect = lambda **kw: (seen.append(kw.get("mc_dir")), mock.Mock(find_installed_loader_version=mock.Mock(return_value="neoforge-21.1.268")))[1]
+            th.run()
+        self.assertEqual(seen, [custom_mc])
 
 
 if __name__ == "__main__":

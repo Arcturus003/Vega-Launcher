@@ -1,6 +1,7 @@
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QPushButton, 
                                QLabel, QComboBox, QProgressBar, QMessageBox)
-from runtime_provisioner import RuntimeProvisioner, RuntimeSpec, RuntimeInstallThread
+from mc_versions import extract_base_version, get_supported_loaders, is_loader_supported_for_version
+from runtime_provisioner import RuntimeSpec, RuntimeInstallThread
 from i18n import tx
 
 class EngineInstallDialog(QDialog):
@@ -64,7 +65,7 @@ class EngineInstallDialog(QDialog):
         desc.setStyleSheet("color: #CCC;")
         layout.addWidget(desc)
         
-        supported = RuntimeProvisioner.get_supported_loaders(self.base_mc_version) or ["Forge"]
+        supported = get_supported_loaders(self.base_mc_version) or ["Forge"]
 
         self.engine_combo = QComboBox()
         for ldr in supported:
@@ -112,6 +113,8 @@ class EngineInstallDialog(QDialog):
                 self.hint_lbl.setText(tx("Next-gen modern Forge engine for 1.20.2+.", "1.20.2+ için modern mimarili yeni nesil Forge motoru."))
             elif ldr == "quilt":
                 self.hint_lbl.setText(tx("Runs Quilt mods and most Fabric mods.", "Quilt modlarını ve çoğu Fabric modunu çalıştırır."))
+            elif ldr == "optifine":
+                self.hint_lbl.setText(tx("Higher FPS and shaders; does not load .jar mods.", "Daha yüksek FPS ve shader desteği; .jar modları çalıştırmaz."))
             else:
                 self.hint_lbl.setText("")
 
@@ -164,11 +167,11 @@ class EngineInstallDialog(QDialog):
         super().reject()
 
     def extract_base_version(self, ver_str):
-        return RuntimeProvisioner.extract_base_version(ver_str)
+        return extract_base_version(ver_str)
 
     def start_install(self):
         engine = self.engine_combo.currentText()
-        if not RuntimeProvisioner.is_loader_supported_for_version(engine, self.base_mc_version):
+        if not is_loader_supported_for_version(engine, self.base_mc_version):
             QMessageBox.warning(
                 self,
                 tx("Warning", "Uyarı"),

@@ -1,3 +1,4 @@
+import faulthandler
 import os
 import sys
 import unittest
@@ -8,6 +9,8 @@ if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 if __name__ == "__main__":
+    # A test stuck on a dialog or thread prints where it hangs and fails, instead of running until CI gives up
+    faulthandler.dump_traceback_later(600, exit=True)
     loader = unittest.TestLoader()
     suite = loader.discover("tests")
     runner = unittest.TextTestRunner(verbosity=1)

@@ -107,9 +107,9 @@ class GameLaunchPipeline:
         return is_version_installed(self.mc_dir, version)
 
     def is_loader_version(self, version: str) -> bool:
-        """Return True if the version string represents a mod loader (Fabric, Forge, NeoForge, Quilt)."""
+        """Return True if the version string represents an engine (Fabric, Forge, NeoForge, Quilt, OptiFine)."""
         vl = (version or "").lower()
-        return any(k in vl for k in ("fabric-loader", "forge", "neoforge", "quilt"))
+        return any(k in vl for k in ("fabric-loader", "forge", "neoforge", "quilt", "optifine"))
 
     def detect_loader_type(self, version: str) -> str:
         """Extract the loader type from a version string."""
@@ -122,6 +122,8 @@ class GameLaunchPipeline:
             return "quilt"
         if "fabric" in vl:
             return "fabric"
+        if "optifine" in vl:
+            return "optifine"
         return "vanilla"
 
     def launch(

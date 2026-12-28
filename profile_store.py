@@ -49,6 +49,18 @@ def safe_folder_name(name: Any, fallback: str = "Profile") -> str:
     return clean
 
 
+def replace_file(src: str, dest: str, max_retries: int = 5) -> None:
+    """os.replace that waits out a short lock: Windows refuses it while an antivirus or indexer reads `dest`."""
+    for attempt in range(max_retries):
+        try:
+            os.replace(src, dest)
+            return
+        except PermissionError:
+            if attempt == max_retries - 1:
+                raise
+            time.sleep(0.1 * (2 ** attempt))
+
+
 def delete_folder(path: str) -> bool:
     """Delete a folder completely, or leave it untouched and return False when a program (the running game) uses it."""
     trash = f"{path}.vega-deleted-{uuid.uuid4().hex[:8]}"
@@ -87,26 +99,6 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "sound_enabled": True,
     "sound_volume": 70,
 }
-
-
-LAUNCHER_MUTEX = "Global\\VegaLauncher_SingleInstance_Mutex"
-LAUNCHER_RUNNING_ERROR = (
-    "Error: Vega Launcher is open and would overwrite this change on its next save. "
-    "Close the launcher and try again."
-)
-
-
-def launcher_is_running() -> bool:
-    """True when the GUI holds its single-instance mutex (it keeps config in memory and rewrites it whole)."""
-    if sys.platform != "win32":
-        return False
-    import ctypes
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    handle = kernel32.OpenMutexW(0x00100000, False, LAUNCHER_MUTEX)  # SYNCHRONIZE
-    if not handle:
-        return ctypes.get_last_error() == 5  # ERROR_ACCESS_DENIED: exists, owned by another session
-    kernel32.CloseHandle(handle)
-    return True
 
 
 class ProfileAndConfigStore:
@@ -444,15 +436,7 @@ class ProfileAndConfigStore:
                 json.dump(data, f, indent=4)
                 f.flush()
                 os.fsync(f.fileno())  # a crash after the rename must not leave an empty config
-            for attempt in range(max_retries):
-                try:
-                    os.replace(tmp_file, file_path)
-                    break
-                except PermissionError:
-                    if attempt < max_retries - 1:
-                        time.sleep(0.1 * (2 ** attempt))
-                    else:
-                        raise
+            replace_file(tmp_file, file_path, max_retries)
         finally:
             if os.path.exists(tmp_file):
                 try:
@@ -541,24 +525,25 @@ class ProfileAndConfigStore:
 
         return client_dir, matched_pdata
 
-    def find_client_profile_for_server(self, server_name: str) -> Optional[dict]:
+    def find_client_profile_for_server(self, server_name: str, profile_id: str = "") -> tuple[str, Optional[dict]]:
         """
-        If `server_name` matches `<profile_name>_Server`, returns the corresponding
-        client profile dictionary when its directory exists on disk.
+        (id, profile) of the client profile a server takes its mods from, when its directory exists on disk.
+        `profile_id` is the profile the server is already tied to; only an untied server is matched by its name
+        (`<profile_name>_Server`), because another profile may get that name later.
         """
         data = self.read_raw_config()
         profiles = data.get("profiles", {})
         if not isinstance(profiles, dict):
-            return None
-        for p in profiles.values():
+            return "", None
+        for pid, p in profiles.items():
             if not isinstance(p, dict):
                 continue
             p_name = p.get("name", "")
-            if p_name and server_name == f"{p_name}_Server":
+            if pid == profile_id if profile_id else (p_name and server_name == f"{p_name}_Server"):
                 client_path = p.get("path", "")
                 if client_path and os.path.exists(client_path):
-                    return p
-        return None
+                    return pid, p
+        return "", None
 
     @staticmethod
     def validate_profile_invariants(pdata: dict) -> tuple[bool, str]:

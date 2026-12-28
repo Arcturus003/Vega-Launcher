@@ -42,13 +42,18 @@ def clear_readonly(root):
 
 def copy_assets(src_dir=None):
     src_dir = os.path.abspath(src_dir or os.getcwd())
-    dest_dir1 = os.path.join(src_dir, "build_out", "main")
-    dest_dir2 = os.path.join(src_dir, "build_out", "main", "_internal")
-    assets = ["style.qss", "bg.jpg", "enderman_icon.ico", "assets", "credentials.json"]
+    dest_root = os.path.join(src_dir, "build_out", "main")
+    dest_internal = os.path.join(src_dir, "build_out", "main", "_internal")
+    # Static UI/media assets live once at the exe root (all resolvers check exe_dir first);
+    # runtime secrets (tiny) are mirrored to _internal as well for modules using __file__ paths.
+    targets = [
+        (dest_root, ("style.qss", "bg.jpg", "enderman_icon.ico", "assets", "credentials.json", "curseforge_key.txt")),
+        (dest_internal, ("credentials.json", "curseforge_key.txt")),
+    ]
 
-    for dest_dir in (dest_dir1, dest_dir2):
+    for dest_dir, items in targets:
         os.makedirs(dest_dir, exist_ok=True)
-        for item in assets:
+        for item in items:
             s = os.path.join(src_dir, item)
             d = os.path.join(dest_dir, item)
             if not os.path.exists(s):

@@ -1,16 +1,38 @@
 from __future__ import annotations
 
-import base64
 import os
 import re
 import html
+import sys
 import threading
 from typing import Optional, Sequence
 from net import requests, save_response
 from version_info import __version__
 
-_DEFAULT_CF_KEY = base64.b64decode("JDJhJDEwJHd1QUp1Tlp1dGVkM05PUlZtcGdVQy5tOHNJLnB2MXRPUEtaeUJnTEZHanhGcC9icjBsWkND").decode("ascii")
-API_KEY = os.environ.get("CURSEFORGE_API_KEY", _DEFAULT_CF_KEY)
+
+def _load_api_key() -> str:
+    """Read CurseForge API key from CURSEFORGE_API_KEY env or an untracked local curseforge_key.txt file."""
+    env_key = os.environ.get("CURSEFORGE_API_KEY", "").strip()
+    if env_key:
+        return env_key
+    candidates = [
+        os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), ".vega_launcher", "curseforge_key.txt"),
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "curseforge_key.txt"),
+    ]
+    if getattr(sys, "frozen", False):
+        candidates.append(os.path.join(os.path.dirname(os.path.abspath(sys.executable)), "curseforge_key.txt"))
+    for path in candidates:
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                key = f.read().strip()
+                if key:
+                    return key
+        except OSError:
+            continue
+    return ""
+
+
+API_KEY = _load_api_key()
 BASE_URL = "https://api.curseforge.com/v1"
 GAME_ID = 432  # Minecraft
 
@@ -51,6 +73,13 @@ CATEGORY_MAPS = {
 }
 
 
+class SearchHits(list):
+    """One page of search results; `total` counts the hits on every page."""
+    def __init__(self, hits=(), total=0):
+        super().__init__(hits)
+        self.total = total
+
+
 class CurseForgeAPI:
     """
     CurseForge Core / Eternal API client duck-typed to match ModrinthAPI interface
@@ -86,7 +115,8 @@ class CurseForgeAPI:
         version: Optional[str] = None,
         loader: Optional[str | Sequence[str]] = None,
         category: Optional[str] = None,
-    ) -> Optional[list[dict]]:
+        offset: int = 0,
+    ) -> Optional[SearchHits]:
         url = f"{BASE_URL}/mods/search"
         class_id = CLASS_IDS.get(project_type, 6)
         sort_field = SORT_FIELDS.get(index, 1)
@@ -116,11 +146,15 @@ class CurseForgeAPI:
 
         try:
             data = []
-            for start in range(0, limit, 50):  # one request returns at most 50
-                size = min(50, limit - start)
+            total = 0
+            end = min(offset + limit, 10000)  # the API refuses anything past its 10000th result
+            for start in range(offset, end, 50):  # one request returns at most 50
+                size = min(50, end - start)
                 r = cls._get(url, params={**params, "index": start, "pageSize": size}, timeout=12)
                 r.raise_for_status()
-                page = r.json().get("data", [])
+                body = r.json()
+                page = body.get("data", [])
+                total = (body.get("pagination") or {}).get("totalCount") or 0
                 data += page
                 if len(page) < size:
                     break
@@ -132,7 +166,7 @@ class CurseForgeAPI:
         if q and index == "relevance":  # sorted by popularity: the pack typed by name must not sit below bigger ones
             data.sort(key=lambda m: not str(m.get("name") or "").lower().startswith(q))
 
-        results = []
+        results = SearchHits(total=total)
         for m in data:
             mid = str(m["id"])
             authors = m.get("authors") or []
@@ -302,7 +336,8 @@ class CurseForgeAPI:
         versions = cls.get_project_versions(project_id, game_version=game_version, loader=loader)
         if not versions:
             return None
-        v = versions[0]
+        from mod_manager import pick_pack_version  # mod_manager imports this module
+        v = pick_pack_version(versions)
         files = v.get("files", [])
         if not files:
             return None

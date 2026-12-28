@@ -30,13 +30,13 @@ class TestCopyAssetsReadOnly(unittest.TestCase):
                 # Second copy must overwrite without PermissionError
                 copy_assets_mod.copy_assets(tmp)
 
-                for root in (
-                    os.path.join(tmp, "build_out", "main"),
-                    os.path.join(tmp, "build_out", "main", "_internal"),
-                ):
-                    copied = os.path.join(root, "assets", "icons", "a.txt")
-                    self.assertTrue(os.path.exists(copied))
-                    self.assertTrue(os.stat(copied).st_mode & stat.S_IWRITE)
+                main_root = os.path.join(tmp, "build_out", "main")
+                internal_root = os.path.join(main_root, "_internal")
+                copied = os.path.join(main_root, "assets", "icons", "a.txt")
+                self.assertTrue(os.path.exists(copied))
+                self.assertTrue(os.stat(copied).st_mode & stat.S_IWRITE)
+                self.assertFalse(os.path.exists(os.path.join(internal_root, "assets")))
+                for root in (main_root, internal_root):
                     self.assertTrue(os.path.exists(os.path.join(root, "credentials.json")))
 
                 copy_assets_mod.rmtree_readonly(os.path.join(tmp, "build_out", "main"))

@@ -4,9 +4,11 @@ from PySide6.QtWidgets import QComboBox, QDialog, QFileDialog, QGridLayout, QHBo
 from PySide6.QtCore import QEventLoop, QPoint, QThread, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
 from mod_manager import ModrinthDownloadThread, ModrinthSearchThread
+from mc_versions import is_loader_supported_for_version
 from runtime_provisioner import RuntimeProvisioner
 from particle_overlay import get_particles_dir
 from server_instance import MOTD_COLORS, MOTD_STYLES, ServerInstance, ServerProperties, format_motd, motd_to_html
+from profile_store import delete_folder
 from backup_manager import BackupManager, GoogleDriveBackupAdapter
 from server_downloader import ServerSoftwareDialog
 from sound_manager import SoundManager
@@ -342,7 +344,7 @@ class ServerContentMixin:
                 self.log(tx(f"[INFO] Using Minecraft {mods_version} from the profile's mods instead of {profile_version}.",
                             f"[BİLGİ] Profil kaydındaki {profile_version} yerine modlardaki {mods_version} kullanılıyor."))
 
-        if detected_loader and not RuntimeProvisioner.is_loader_supported_for_version(detected_loader, auto_version):
+        if detected_loader and not is_loader_supported_for_version(detected_loader, auto_version):
             msg = tx(f"{detected_loader} does not support Minecraft {auto_version}. Fix the profile's version (Edit Profile) and try again.",
                      f"{detected_loader}, Minecraft {auto_version} sürümünü desteklemiyor. Profilin sürümünü (Profili Düzenle) düzeltip tekrar deneyin.")
             self.log(tx(f"[ERROR] {msg}", f"[HATA] {msg}"))
@@ -442,9 +444,9 @@ class ServerContentMixin:
         )
         if reply != QMessageBox.Yes:
             return
-        import shutil
         try:
-            shutil.rmtree(real_target)
+            if not delete_folder(real_target):
+                raise OSError(tx("a file is in use", "bir dosya kullanımda"))
             if os.path.realpath(self.server_dir or "") == real_target:
                 self.server_dir = ""
             self.refresh_server_list()

@@ -1,4 +1,5 @@
 import datetime
+import glob
 import json
 import os
 import re
@@ -16,7 +17,7 @@ protect_token = AuthenticationVault.encrypt_secret
 unprotect_token = AuthenticationVault.decrypt_secret
 needs_rebind_token = AuthenticationVault.needs_rebind
 _GOOGLE_DRIVE_DEPS_LOADED = False
-
+RESTORE_JOURNAL = ".vega_restore.json"  # inside .before_restore_*: the restore has not finished
 
 
 def _ensure_google_drive():
@@ -174,19 +175,22 @@ class GoogleDriveBackupAdapter:
                         creds = Credentials.from_authorized_user_info(token_info, self.SCOPES)
                         if needs_rebind_token(token_content) and sys.platform == "win32":
                             try:
-                                self._write_protected_token(token_path, decrypted_json)
-                            except Exception:
-                                pass
+                                if not self._write_protected_token(token_path, decrypted_json):
+                                    print("[BackupManager] Warning: could not re-encrypt Google Drive token with DPAPI.")
+                            except Exception as e:
+                                print(f"[BackupManager] Warning: token rebind failed: {e}")
                     else:
                         creds = Credentials.from_authorized_user_file(token_path, self.SCOPES)
                         if creds and creds.valid and sys.platform == "win32":
                             try:
-                                self._write_protected_token(token_path, token_content)
-                            except Exception:
-                                pass
+                                if not self._write_protected_token(token_path, token_content):
+                                    print("[BackupManager] Warning: could not migrate Google Drive token to DPAPI.")
+                            except Exception as e:
+                                print(f"[BackupManager] Warning: token migration failed: {e}")
                 except Exception:
                     creds = None
 
+            token_save_note = ""
             if not creds or not creds.valid:
                 login_msg = tx("Sign in with your Google account (opening browser)...", "Google hesabınızla giriş yapın (tarayıcı açılıyor)...", lang)
                 flow_err = None
@@ -218,9 +222,20 @@ class GoogleDriveBackupAdapter:
 
                 try:
                     token_str = creds.to_json()
-                    self._write_protected_token(token_path, token_str)
+                    if not self._write_protected_token(token_path, token_str):
+                        print("[BackupManager] Warning: Google Drive token could not be protected with DPAPI; sign-in will be required again.")
+                        token_save_note = tx(
+                            " (Note: session could not be saved securely; you may need to sign in again next time)",
+                            " (Not: oturum güvenli kaydedilemedi; bir sonraki yedekte tekrar giriş gerekebilir)",
+                            lang,
+                        )
                 except Exception as e:
-                    print(f"Error saving protected token: {e}")
+                    print(f"[BackupManager] Error saving protected token: {e}")
+                    token_save_note = tx(
+                        " (Note: session could not be saved; you may need to sign in again next time)",
+                        " (Not: oturum kaydedilemedi; bir sonraki yedekte tekrar giriş gerekebilir)",
+                        lang,
+                    )
 
             service = build("drive", "v3", credentials=creds)
 
@@ -265,7 +280,7 @@ class GoogleDriveBackupAdapter:
 
             if on_progress:
                 on_progress(100)
-            return CloudUploadResult(True, "")
+            return CloudUploadResult(True, token_save_note)
         except Exception as e:
             return CloudUploadResult(
                 False,
@@ -451,39 +466,84 @@ class BackupManager:
             )
 
     @staticmethod
+    def _undo_restore(target_dir: str, aside: str) -> None:
+        """Put the files set aside in `aside` back. Does nothing without the journal: then no restore was under way."""
+        from copy_assets import rmtree_readonly
+        journal = os.path.join(aside, RESTORE_JOURNAL)
+        try:
+            with open(journal, encoding="utf-8") as f:
+                added = json.load(f)  # what the archive brought and the server did not have before
+        except (OSError, ValueError):
+            return
+        if any(t in ("", ".", "..") or os.path.basename(t) != t for t in added):
+            return  # not ours: a server folder can come from someone else, and these get deleted
+        # Restore every entry independently so one locked file never strands the rest in `aside`.
+        complete = True
+        for top in added + [n for n in os.listdir(aside) if n != RESTORE_JOURNAL]:
+            new, old = os.path.join(target_dir, top), os.path.join(aside, top)
+            try:
+                if os.path.isdir(new):
+                    rmtree_readonly(new)
+                elif os.path.lexists(new):
+                    os.remove(new)
+                if top not in added:
+                    os.rename(old, new)
+            except OSError:
+                complete = False
+        if complete:  # otherwise the journal stays and the next start tries again
+            try:
+                os.remove(journal)
+                os.rmdir(aside)
+            except OSError:
+                pass
+
+    @staticmethod
+    def recover_interrupted_restores(servers_dir: str) -> None:
+        """Undo restores cut short by a power cut or a killed launcher. Only call while no restore can be running."""
+        for journal in glob.glob(os.path.join(glob.escape(servers_dir), "*", ".before_restore_*", RESTORE_JOURNAL)):
+            aside = os.path.dirname(journal)
+            try:
+                BackupManager._undo_restore(os.path.dirname(aside), aside)
+            except OSError as e:
+                print(f"[Backup] Could not undo the interrupted restore in {aside}: {e}")
+
+    @staticmethod
     def restore_archive_safely(zip_path: str, target_dir: str) -> None:
         """Replace what the archive contains: newer region files and mods must not survive next to the old ones.
         The current files are set aside first and come back if anything fails."""
+        from copy_assets import rmtree_readonly
         os.makedirs(target_dir, exist_ok=True)
         with zipfile.ZipFile(zip_path, "r") as zipf:
             tops = set()
-            for name in zipf.namelist():
-                parts = [p for p in re.split(r"[\\/]", os.path.splitdrive(name)[1]) if p not in ("", ".", "..")]
-                if parts and parts[0].lower() != "backups":  # never move the folder that holds the archive
-                    tops.add(parts[0])
+            members = []
+            for info in zipf.infolist():
+                parts = [p for p in re.split(r"[\\/]", os.path.splitdrive(info.filename)[1]) if p not in ("", ".", "..")]
+                if not parts or parts[0].lower() == "backups":  # never touch the folder that holds the archive
+                    continue
+                tops.add(parts[0])
+                members.append(info)
             aside = tempfile.mkdtemp(prefix=".before_restore_", dir=target_dir)
-            moved, done = [], []
+            journal = os.path.join(aside, RESTORE_JOURNAL)
             try:
+                with open(journal, "w", encoding="utf-8") as f:
+                    json.dump([t for t in tops if not os.path.lexists(os.path.join(target_dir, t))], f)
+                    f.flush()
+                    os.fsync(f.fileno())  # must be on disk before the first file moves
                 for top in tops:
                     current = os.path.join(target_dir, top)
                     if os.path.lexists(current):
                         os.rename(current, os.path.join(aside, top))
-                        moved.append(top)
-                    done.append(top)
                 # ZipFile.extract already strips "..", drive letters and absolute paths (no ZipSlip).
-                zipf.extractall(target_dir)
+                for info in members:
+                    zipf.extract(info, target_dir)
+                os.remove(journal)  # from here on the restore counts as finished
             except BaseException:
-                for top in done:
-                    new = os.path.join(target_dir, top)
-                    if os.path.isdir(new):
-                        shutil.rmtree(new, ignore_errors=True)
-                    elif os.path.lexists(new):
-                        os.remove(new)
-                    if top in moved:
-                        os.rename(os.path.join(aside, top), new)
-                os.rmdir(aside)  # empty now; if something could not go back, it is still in there
+                BackupManager._undo_restore(target_dir, aside)
                 raise
-        shutil.rmtree(aside, ignore_errors=True)
+        try:
+            rmtree_readonly(aside)
+        except OSError:
+            pass
 
     @staticmethod
     def create_world_archive(base_zip_without_ext: str, world_dir: str) -> str:

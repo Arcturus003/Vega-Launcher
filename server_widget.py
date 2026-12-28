@@ -1,12 +1,12 @@
 import os
-import shutil
 import time
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QComboBox,
                                QPushButton, QButtonGroup, QStackedWidget, QMessageBox,
                                QApplication, QFrame, QProgressDialog, QSizePolicy)
 from PySide6.QtCore import Qt, QFileSystemWatcher, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
-from profile_store import ProfileAndConfigStore
+from backup_manager import BackupManager
+from profile_store import INSTALLING_MARKER, ProfileAndConfigStore, delete_folder
 from server_instance import (
     ServerInstance,
 )
@@ -135,6 +135,7 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
         self.process_coordinator = ServerProcessCoordinator(parser=self.console_parser)
         self.servers_dir = os.path.join(get_base_dir(), "servers")
         os.makedirs(self.servers_dir, exist_ok=True)
+        BackupManager.recover_interrupted_restores(self.servers_dir)
         self.profiles_dir = os.path.join(get_base_dir(), "profiles")
         os.makedirs(self.profiles_dir, exist_ok=True)
 
@@ -738,22 +739,27 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
                 QMessageBox.Yes | QMessageBox.No
             )
             if reply == QMessageBox.Yes:
-                try:
-                    shutil.rmtree(real_target)
-                    try:
-                        SoundManager.get_instance().play_break()
-                    except Exception:
-                        pass
-                    self.refresh_server_list()
-                except Exception as e:
+                watched = self._fs_watcher.directories() + self._fs_watcher.files()
+                if watched:
+                    self._fs_watcher.removePaths(watched)  # our own open handles would block the rename
+                if not delete_folder(real_target):
+                    self._sync_fs_watcher()
                     QMessageBox.critical(
                         self,
                         tx("Error", "Hata"),
                         tx(
-                            f"Deletion failed. One of the files may be in use by another program.\n\nDetails: {str(e)}",
-                            f"Silme işlemi başarısız oldu. Dosyalardan biri başka bir program tarafından kullanılıyor olabilir.\n\nDetay: {str(e)}",
+                            "The server was not deleted and nothing was lost: one of its files is in use (a backup may still be uploading, "
+                            "or another program has it open). Try again in a moment.",
+                            "Sunucu silinmedi, hiçbir şey kaybolmadı: dosyalarından biri kullanımda (bir yedek hâlâ yükleniyor "
+                            "veya başka bir program dosyayı açık tutuyor olabilir). Biraz sonra tekrar deneyin.",
                         ),
                     )
+                    return
+                try:
+                    SoundManager.get_instance().play_break()
+                except Exception:
+                    pass
+                self.refresh_server_list()
 
     def _get_config_path(self):
         for target in (self.window(), self.parent()):
@@ -802,7 +808,8 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
         self.server_selector.clear()
         if os.path.exists(self.servers_dir):
             for folder in os.listdir(self.servers_dir):
-                if os.path.isdir(os.path.join(self.servers_dir, folder)):
+                full = os.path.join(self.servers_dir, folder)
+                if os.path.isdir(full) and not os.path.exists(os.path.join(full, INSTALLING_MARKER)):  # leftover of a delete
                     self.server_selector.addItem(folder)
         self.server_selector.blockSignals(False)
         if self.server_selector.count() > 0:

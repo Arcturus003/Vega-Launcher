@@ -6,11 +6,14 @@ calistirilir -> uygulama kapanir. Setup bittikten sonra setup.iss [Run]
 bolumu uygulamayi yeniden baslatir.
 Cevrimdisi / rate-limit / herhangi bir hata durumunda sessizce hicbir sey yapmaz.
 """
+import glob
 import os
 import re
+import shutil
 import sys
 import json
 import tempfile
+import time
 import urllib.request
 
 from PySide6.QtCore import QObject, QThread, Signal, Qt
@@ -68,6 +71,7 @@ class UpdateCheckThread(QThread):
         self.asset_digest = ""
 
     def run(self):
+        remove_old_downloads()
         try:
             req = urllib.request.Request(LATEST_URL, headers={
                 "User-Agent": USER_AGENT, "Accept": "application/vnd.github+json"})
@@ -94,6 +98,16 @@ class UpdateCheckThread(QThread):
         except Exception as e:  # offline, 403 rate limit, JSON hatasi...
             print(f"[Updater] Guncelleme kontrolu atlandi: {e}")
             self.check_failed.emit(str(e))
+
+
+def remove_old_downloads():
+    """Delete installers left by earlier updates. A day old, so one that is still being used is not touched."""
+    for path in glob.glob(os.path.join(glob.escape(tempfile.gettempdir()), "vega_update_*")):
+        try:
+            if time.time() - os.path.getmtime(path) > 86400:
+                shutil.rmtree(path, ignore_errors=True)
+        except OSError:
+            pass
 
 
 class UpdateDownloadThread(QThread):
@@ -143,7 +157,6 @@ class UpdateDownloadThread(QThread):
             self.download_finished.emit(True, dest)
         except Exception as e:
             try:
-                import shutil
                 shutil.rmtree(temp_dir, ignore_errors=True)
             except Exception:
                 pass

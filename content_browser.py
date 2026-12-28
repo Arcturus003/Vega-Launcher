@@ -193,8 +193,8 @@ def _extract_profile_meta(pdata: dict, win=None) -> tuple[Optional[str], Optiona
     if not mc_ver:
         raw_v = pdata.get("game_version") or pdata.get("version") or ""
         try:
-            from runtime_provisioner import RuntimeProvisioner
-            mc_ver = RuntimeProvisioner.extract_base_version(raw_v, default=None)
+            from mc_versions import extract_base_version
+            mc_ver = extract_base_version(raw_v, default=None)
         except Exception:
             mc_ver = None
         if not mc_ver and raw_v:
@@ -1503,7 +1503,7 @@ class ModrinthBrowser(QWidget):
         for c in range(self.columns):
             self.grid_layout.setColumnStretch(c, 1)
 
-        # grid + "Show more" live in one scroll page so the button sits after the last card row
+        # grid + page numbers live in one scroll page so the numbers sit after the last card row
         scroll_page = QWidget(self.scroll)
         scroll_page.setObjectName("GridPage")
         scroll_page.setStyleSheet("#GridPage { background: transparent; }")
@@ -1512,20 +1512,15 @@ class ModrinthBrowser(QWidget):
         page_lay.setSpacing(12)
         self.grid_container.setParent(scroll_page)
         page_lay.addWidget(self.grid_container)
-        self.btn_load_more = QPushButton(tx("Show more", "Daha Fazla Göster", self.lang), scroll_page)
-        self.btn_load_more.setObjectName("LoadMoreBtn")
-        self.btn_load_more.setCursor(Qt.PointingHandCursor)
-        self.btn_load_more.setFixedHeight(36)
-        self.btn_load_more.setStyleSheet(
-            "QPushButton#LoadMoreBtn { background: #171A2B; color: #E2E8F0; border: 1px solid rgba(255,255,255,0.10);"
-            " border-radius: 8px; padding: 0 18px; font-family: 'Segoe UI', sans-serif; font-size: 13px; font-weight: 600; }"
-            " QPushButton#LoadMoreBtn:hover { border-color: rgba(255,255,255,0.22); color: #FFFFFF; }")
-        self.btn_load_more.clicked.connect(lambda checked=False: self.load_more())
-        self.btn_load_more.hide()
-        page_lay.addWidget(self.btn_load_more, 0, Qt.AlignHCenter)
+        self.page_bar = QWidget(scroll_page)
+        self.page_bar_row = QHBoxLayout(self.page_bar)
+        self.page_bar_row.setContentsMargins(0, 0, 0, 0)
+        self.page_bar_row.setSpacing(6)
+        self.page_bar.hide()
+        page_lay.addWidget(self.page_bar, 0, Qt.AlignHCenter)
         page_lay.addStretch(1)
-        self._result_limit = self.PAGE_SIZE
-        self._keep_limit = False
+        self._page = 0
+        self._total_hits = 0
         self.scroll.setWidget(scroll_page)
         layout.addWidget(self.scroll, 1)
 
@@ -1598,6 +1593,7 @@ class ModrinthBrowser(QWidget):
         self._active_theme = theme_key
         self._apply_theme_styles()
         self._style_featured_dots()
+        self._render_page_bar()
         for card in getattr(self, "cards", []):
             if hasattr(card, "set_theme"):
                 card.set_theme(theme_key)
@@ -2155,8 +2151,6 @@ class ModrinthBrowser(QWidget):
         self.version_combo.blockSignals(False)
 
         self.loader_combo.blockSignals(True)
-        if hasattr(self, "btn_load_more"):
-            self.btn_load_more.setText(tx("Show more", "Daha Fazla Göster", lang))
         self.loader_combo.setItemText(0, tx("Loader: Auto", "Yükleyici: Otomatik", lang))
         self.loader_combo.setItemText(1, tx("Loader: All", "Yükleyici: Tümü", lang))
         loader_names = {"forge": "Forge", "neoforge": "NeoForge", "fabric": "Fabric", "quilt": "Quilt"}
@@ -2167,6 +2161,7 @@ class ModrinthBrowser(QWidget):
                 self.loader_combo.setItemText(i, tx(f"Loader: {l_disp}", f"Yükleyici: {l_disp}", lang))
         self.loader_combo.blockSignals(False)
 
+        self._render_page_bar()
         for card in getattr(self, "cards", []):
             if hasattr(card, "set_language"):
                 card.set_language(lang)
@@ -2232,8 +2227,8 @@ class ModrinthBrowser(QWidget):
             version = window.active_profile_version
             if not version:
                 return None
-            from runtime_provisioner import RuntimeProvisioner
-            extracted = RuntimeProvisioner.extract_base_version(version, default=None)
+            from mc_versions import extract_base_version
+            extracted = extract_base_version(version, default=None)
             if extracted:
                 return extracted
             match = re.search(r"(?<![\d\.])(1\.(?:[7-9]|\d{2})(?:\.\d+)?)(?![\d\.])", str(version))
@@ -2243,20 +2238,51 @@ class ModrinthBrowser(QWidget):
         return None
 
     PAGE_SIZE = 24
-    MAX_RESULTS = 96  # one Modrinth request tops out at 100 hits
 
-    def _take_result_limit(self):
-        """Any new query/filter starts at one page; only load_more() keeps the grown limit."""
-        if not getattr(self, "_keep_limit", False):
-            self._result_limit = self.PAGE_SIZE
-        self._keep_limit = False
-        return self._result_limit
+    def _render_page_bar(self):
+        """‹ 1 … 4 5 [6] 7 8 … 20 › under the grid; hidden when everything fits on one page."""
+        while self.page_bar_row.count():
+            w = self.page_bar_row.takeAt(0).widget()
+            w.hide()
+            w.deleteLater()
+        last = (self._total_hits - 1) // self.PAGE_SIZE
+        self.page_bar.setVisible(last > 0)
+        if last <= 0:
+            return
+        qss = _themed_qss(
+            "QPushButton { background: #111322; color: #94A3B8; border: 1px solid rgba(255, 255, 255, 0.07);"
+            " border-radius: 8px; padding: 0 8px; font-family: 'Segoe UI', sans-serif; font-size: 13px; font-weight: 600; }"
+            "QPushButton:hover, QPushButton:focus { border-color: rgba(139, 92, 246, 0.45); color: #F1F5F9; }"
+            "QPushButton:checked { background: #171A2B; color: #F1F5F9; border-color: #A855F7; }"
+            "QPushButton:disabled { color: #3B4256; }",
+            _resolve_theme_key(self),
+        )
 
-    def load_more(self):
-        self._result_limit = min(self.MAX_RESULTS, getattr(self, "_result_limit", self.PAGE_SIZE) + self.PAGE_SIZE)
-        self._keep_limit = True
-        self._restore_scroll = self.scroll.verticalScrollBar().value()
-        self.search()
+        def add(text, page, name):
+            btn = QPushButton(text, self.page_bar)
+            btn.setStyleSheet(qss)
+            btn.setFixedHeight(34)
+            btn.setMinimumWidth(36)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setAccessibleName(name)
+            btn.setEnabled(0 <= page <= last)
+            btn.clicked.connect(lambda checked=False: self.search(page))
+            self.page_bar_row.addWidget(btn)
+            return btn
+
+        lang = self.lang
+        add("‹", self._page - 1, tx("Previous page", "Önceki sayfa", lang))
+        previous = -1
+        for page in sorted({0, last, *range(max(0, self._page - 2), min(last, self._page + 2) + 1)}):
+            if page > previous + 1:
+                gap = QLabel("…", self.page_bar)
+                gap.setStyleSheet("color: #64748B; background: transparent; border: none;")
+                self.page_bar_row.addWidget(gap)
+            btn = add(str(page + 1), page, tx(f"Page {page + 1}", f"Sayfa {page + 1}", lang))
+            btn.setCheckable(True)
+            btn.setChecked(page == self._page)
+            previous = page
+        add("›", self._page + 1, tx("Next page", "Sonraki sayfa", lang))
 
     def _populate_from_cache(self, cache_key):
         hit = _MODRINTH_CACHE.get(cache_key)
@@ -2268,15 +2294,19 @@ class ModrinthBrowser(QWidget):
         self.populate(hit[1])
         return True
 
-    def search(self):
+    def search(self, page=0):
+        """Any new query/filter starts at the first page; only the page numbers pass another one."""
+        self._page = page
+        if page == 0:
+            self._total_hits = 0
+        self.scroll.verticalScrollBar().setValue(0)
         query = self.search_input.text().strip()
         source = getattr(self, "current_source", "modrinth")
         catalog = DEFAULT_CURSEFORGE_CATALOG if source == "curseforge" else DEFAULT_CATALOG
         version = self.get_active_version()
         loader = self.get_active_loader()
         sort_index = self.sort_combo.currentData() if hasattr(self, "sort_combo") else "relevance"
-        limit = self._take_result_limit()
-        cache_key = (source, self.project_type, query, sort_index, version, loader, self.current_category, limit)
+        cache_key = (source, self.project_type, query, sort_index, version, loader, self.current_category, page)
         if self._populate_from_cache(cache_key):
             return
 
@@ -2291,7 +2321,8 @@ class ModrinthBrowser(QWidget):
 
         self._search_threads = [t for t in self._search_threads if t.isRunning()]
 
-        thread = ModrinthSearchThread(query, self.project_type, sort_index, limit, version, loader, self.current_category, catalog=catalog)
+        thread = ModrinthSearchThread(query, self.project_type, sort_index, self.PAGE_SIZE, version, loader, self.current_category,
+                                      catalog=catalog, offset=page * self.PAGE_SIZE)
         thread._cache_key = cache_key
         self._search_epoch = getattr(self, "_search_epoch", 0) + 1
         thread._search_epoch = self._search_epoch
@@ -2318,6 +2349,7 @@ class ModrinthBrowser(QWidget):
             error_lbl.setAlignment(Qt.AlignCenter)
             error_lbl.setStyleSheet("font-family: 'Segoe UI', sans-serif; color: #F87171; font-size: 13px; font-weight: 600; margin-top: 40px; background: transparent; border: none;")
             self.grid_layout.addWidget(error_lbl, 0, 0, 1, self.columns)
+            self._render_page_bar()  # a failed page can be retried, or left for another one
             return
 
         cache_key = getattr(sender, "_cache_key", None)
@@ -2332,8 +2364,7 @@ class ModrinthBrowser(QWidget):
 
     def clear_grid(self):
         self._populate_token = getattr(self, "_populate_token", 0) + 1
-        if hasattr(self, "btn_load_more"):
-            self.btn_load_more.hide()
+        self.page_bar.hide()
         had_selection = self.selected_card is not None
         if self.selected_card:
             self.selected_card.set_selected(False)
@@ -2360,14 +2391,8 @@ class ModrinthBrowser(QWidget):
         self._shown_cols = cols
         self._apply_column_stretch(cols)
 
-        more = len(results) >= getattr(self, "_result_limit", self.PAGE_SIZE) and \
-            getattr(self, "_result_limit", self.PAGE_SIZE) < self.MAX_RESULTS
-        if hasattr(self, "btn_load_more"):
-            self.btn_load_more.setVisible(bool(results) and more)
-        restore = getattr(self, "_restore_scroll", None)
-        self._restore_scroll = None
-        if restore is not None:  # "show more" re-renders the grid; keep the reader where they were
-            QTimer.singleShot(60, lambda v=restore: self.scroll.verticalScrollBar().setValue(v))
+        self._total_hits = getattr(results, "total", len(results))
+        self._render_page_bar()
 
         if not results:
             return

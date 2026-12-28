@@ -12,6 +12,8 @@ import traceback
 import re
 import time
 
+WINDOW_TITLE = f"Vega Launcher — by {__author__}"
+
 # Görev çubuğunda (Taskbar) ve Görev Yöneticisi'nde doğru ikon/isimle çıkması için
 try:
     ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Arcturus.VegaLauncher.1.0")
@@ -41,12 +43,13 @@ from installed_mods import InstalledModsPanel, _thread_alive, mod_list_theme_qss
 from card_widget import CardWidget
 from settings_page import SettingsPageMixin
 from launch_flow import LaunchFlowMixin
-from runtime_provisioner import RuntimeProvisioner, RuntimeSpec, RuntimeInstallThread
+from runtime_provisioner import RuntimeSpec, RuntimeInstallThread
 from profile_store import ProfileAndConfigStore, DEFAULT_SETTINGS, ProfileSessionManager
 from server_widget import ServerWidget
 from sound_manager import SoundManager
 from particle_overlay import ParticleOverlay
 from launch_pipeline import GameLaunchPipeline
+from mc_versions import extract_base_version, is_loader_supported_for_version, loader_title
 from auth_vault import DEFAULT_AUTH_VAULT
 import theme_manager
 
@@ -68,7 +71,7 @@ from content_browser import (
 class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
     def __init__(self, data_dir=None):
         super().__init__()
-        self.setWindowTitle(f"Vega Launcher — by {__author__}")
+        self.setWindowTitle(WINDOW_TITLE)
         self.resize(1440, 810)
         if getattr(sys, 'frozen', False):
             self.base_dir = os.path.dirname(sys.executable)
@@ -341,8 +344,6 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
             pol.setHorizontalPolicy(orig if page is cur else QSizePolicy.Ignored)
             page.setSizePolicy(pol)
         stack.updateGeometry()
-    def center_on_screen(self):
-        self.apply_window_size_setting(initial=True)
 
     def _get_profile_store(self) -> ProfileAndConfigStore:
         store = getattr(self, "profile_store", None)
@@ -773,6 +774,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
 
             self.btn_apply_ram_all.setText(tx("Apply to All Profiles", "Tüm Profillere Uygula"))
             self.btn_acc_login.setText(tx("Sign In / Switch Account", "Giriş Yap / Hesap Değiştir"))
+            self.btn_acc_skin.setText(tx("Change Skin...", "Skin Değiştir..."))
             self.btn_acc_logout.setText(tx("Sign Out", "Oturumu Kapat"))
             self.btn_choose_bg.setText(tx("Choose Image...", "Arka Plan Seç..."))
             self.btn_reset_bg.setText(tx("Default Background", "Varsayılan Arka Plan"))
@@ -879,6 +881,8 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
 
         safe_name = re.sub(r'[\\/*?:"<>|]', "_", pname).strip() or "Minecraft Profile"
         shortcut_path = os.path.join(desktop_dir, f"{safe_name}.lnk")
+        # WScript.Shell cannot save under a name with letters outside the Windows code page, so rename afterwards
+        temp_path = os.path.join(desktop_dir, f"vega-{uuid.uuid4().hex}.lnk")
 
         is_frozen = getattr(sys, "frozen", False)
         base_dir = os.path.dirname(sys.executable if is_frozen else os.path.abspath(__file__))
@@ -907,7 +911,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
             try:
                 import win32com.client
                 shell = win32com.client.Dispatch("WScript.Shell")
-                shortcut = shell.CreateShortcut(shortcut_path)
+                shortcut = shell.CreateShortcut(temp_path)
                 shortcut.TargetPath = target_path
                 shortcut.Arguments = arguments
                 shortcut.Description = f"{safe_name} - Vega Launcher"
@@ -918,14 +922,14 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
             except Exception:
                 created = False
 
-            # Method 2: Native PowerShell COM call (no temp file on disk, fully handles unicode)
+            # Method 2: Native PowerShell COM call (no script file on disk)
             if not created:
                 try:
                     import base64
                     _ps = lambda s: str(s).replace("'", "''")
                     ps_script = (
                         "$ws = New-Object -ComObject WScript.Shell\n"
-                        f"$s = $ws.CreateShortcut('{_ps(shortcut_path)}')\n"
+                        f"$s = $ws.CreateShortcut('{_ps(temp_path)}')\n"
                         f"$s.TargetPath = '{_ps(target_path)}'\n"
                         f"$s.Arguments = '{_ps(arguments)}'\n"
                         f"$s.Description = '{_ps(safe_name)} - Vega Launcher'\n"
@@ -943,8 +947,9 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
                 except Exception:
                     created = False
 
-            if not created or not os.path.exists(shortcut_path):
+            if not created or not os.path.exists(temp_path):
                 raise RuntimeError("Shortcut file was not generated.")
+            os.replace(temp_path, shortcut_path)
 
             try:
                 import ctypes
@@ -1209,10 +1214,9 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
             return
         self._active_selected_profile_id = pid if pdata else None
         if pdata:
-            from runtime_provisioner import RuntimeProvisioner
             self.active_profile_version = (
                 pdata.get('game_version')
-                or RuntimeProvisioner.extract_base_version(pdata.get('version'), default=None)
+                or extract_base_version(pdata.get('version'), default=None)
                 or pdata.get('version')
             )
             self.active_profile_loader = self.get_active_profile_loader(pdata)
@@ -1236,7 +1240,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
                     self.hero_icon_lbl.setText(disp_icon)
                 disp_v = str(pdata['version']).replace("fabric-loader-", "fabric-")
                 self.hero_badge_ver.setText(f"v {disp_v}")
-                self.hero_badge_loader.setText(self.active_profile_loader.capitalize() if self.active_profile_loader else "Vanilla")
+                self.hero_badge_loader.setText(loader_title(self.active_profile_loader) if self.active_profile_loader else "Vanilla")
                 self.hero_badge_ram.setText(f"{pdata.get('ram', 4096)} MB")
                 if playtime > 0:
                     self.hero_badge_play.setText(tx(f"{hours}h {mins}m", f"{hours}s {mins}dk"))
@@ -1392,9 +1396,9 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
     def install_engine_for_profile(self, profile_id, mc_version, loader="fabric", loader_version=None):
         lang = (getattr(self, "settings", {}) or {}).get("language", "tr")
         loader = (loader or "fabric").lower().strip()
-        mc_version = RuntimeProvisioner.extract_base_version(mc_version, default=mc_version)
-        if not RuntimeProvisioner.is_loader_supported_for_version(loader, mc_version):
-            loader_disp = "NeoForge" if loader == "neoforge" else loader.capitalize()
+        mc_version = extract_base_version(mc_version, default=mc_version)
+        if not is_loader_supported_for_version(loader, mc_version):
+            loader_disp = loader_title(loader)
             QMessageBox.warning(
                 self,
                 tx("Incompatible Engine", "Uyumsuz Motor"),
@@ -1416,15 +1420,15 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
             if hasattr(self, "sound_mgr") and self.sound_mgr:
                 self.sound_mgr.play_levelup()
             self.statusBar().showMessage(
-                tx(f"{loader.capitalize()} engine ready ({existing})", f"{loader.capitalize()} motoru hazır ({existing})"),
+                tx(f"{loader_title(loader)} engine ready ({existing})", f"{loader_title(loader)} motoru hazır ({existing})"),
                 4000
             )
             return
 
-        loader_title = loader.capitalize() if loader != "neoforge" else "NeoForge"
+        engine_name = loader_title(loader)
 
         progress_dlg = QProgressDialog(
-            tx(f"Downloading and installing {loader_title} {mc_version} engine...", f"{loader_title} {mc_version} oyun motoru indiriliyor ve kuruluyor..."),
+            tx(f"Downloading and installing {engine_name} {mc_version} engine...", f"{engine_name} {mc_version} oyun motoru indiriliyor ve kuruluyor..."),
             tx("Cancel", "İptal"),
             0,
             100,
@@ -1467,7 +1471,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
                         self.profile_list.setCurrentItem(item)
                         self.on_profile_selected()
                 self.statusBar().showMessage(
-                    tx(f"{loader_title} {result} ready!", f"{loader_title} {result} hazır!"),
+                    tx(f"{engine_name} {result} ready!", f"{engine_name} {result} hazır!"),
                     5000
                 )
                 QMessageBox.information(
@@ -1507,7 +1511,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
 
             raw_version = data['version']
             loader_type = (data.get('loader') or 'fabric').lower()
-            base_mc_version = RuntimeProvisioner.extract_base_version(raw_version, default=raw_version)
+            base_mc_version = extract_base_version(raw_version, default=raw_version)
 
             if data.get("imported_path"):
                 profile_path = data["imported_path"]
@@ -2227,7 +2231,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
             try:
                 self._single_instance_server.close()
                 from PySide6.QtNetwork import QLocalServer
-                QLocalServer.removeServer("vega_launcher_single_instance_ipc")
+                QLocalServer.removeServer(SINGLE_INSTANCE_SERVER)
             except Exception:
                 pass
 
@@ -2298,7 +2302,11 @@ def activate_window(window):
         pass
 
 
-def cleanup_single_instance(server_name="vega_launcher_single_instance_ipc"):
+# Pipe names are shared by all Windows users, and every user runs their own launcher
+SINGLE_INSTANCE_SERVER = "vega_launcher_single_instance_ipc_" + os.environ.get("USERNAME", "")
+
+
+def cleanup_single_instance(server_name=SINGLE_INSTANCE_SERVER):
     """Removes the local server socket/named pipe."""
     try:
         from PySide6.QtNetwork import QLocalServer
@@ -2307,7 +2315,7 @@ def cleanup_single_instance(server_name="vega_launcher_single_instance_ipc"):
         pass
 
 
-def setup_single_instance(window, server_name="vega_launcher_single_instance_ipc"):
+def setup_single_instance(window, server_name=SINGLE_INSTANCE_SERVER):
     """
 
     Sets up a QLocalServer to listen for subsequent launcher launches.
@@ -2359,8 +2367,7 @@ if __name__ == "__main__":
     app.setApplicationName('Vega Launcher')
     app.setOrganizationName('Arcturus')
 
-    SINGLE_INSTANCE_MUTEX = "Global\\VegaLauncher_SingleInstance_Mutex"
-    SINGLE_INSTANCE_SERVER = "vega_launcher_single_instance_ipc"
+    SINGLE_INSTANCE_MUTEX = "Local\\VegaLauncher_SingleInstance_Mutex"  # setup.iss checks the same name
     mutex_handle = None
 
     if os.environ.get("VEGA_ALLOW_MULTIPLE") != "1":
@@ -2395,7 +2402,7 @@ if __name__ == "__main__":
                 try:
                     import ctypes
                     user32 = ctypes.windll.user32
-                    hwnd = user32.FindWindowW(None, "Vega Launcher")
+                    hwnd = user32.FindWindowW(None, WINDOW_TITLE)
                     if hwnd:
                         user32.ShowWindow(hwnd, 9)  # SW_RESTORE
                         user32.SetForegroundWindow(hwnd)

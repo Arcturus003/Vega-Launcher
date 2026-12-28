@@ -53,9 +53,18 @@ class ServerLifecycleMixin:
         try:
             store = self._get_profile_store()
             server_name = os.path.basename(self.server_dir)
-            matched_profile = store.find_client_profile_for_server(server_name)
+            inst = self._get_server_instance()
+            tied_id = inst.read_profile_id()
+            profile_id, matched_profile = store.find_client_profile_for_server(server_name, tied_id)
             if matched_profile:
                 self._pending_sync_client_path = matched_profile.get("path", "") or None
+                if not tied_id:
+                    inst.write_profile_id(profile_id)
+            elif tied_id:
+                self.log(tx("[WARNING] The profile this server was made from no longer exists, so its mods are not synced. "
+                            "To tie the server to a profile by name again, delete vega_server.json in the server folder.",
+                            "[UYARI] Bu sunucunun bağlı olduğu profil artık yok, bu yüzden modlar eşitlenmiyor. "
+                            "Sunucuyu yeniden adıyla bir profile bağlamak için sunucu klasöründeki vega_server.json dosyasını silin."))
         except Exception as e:
             self.log(tx(f"[ERROR] Profile sync read error: {e}", f"[HATA] Profil senkronizasyon okuma hatası: {e}"))
 

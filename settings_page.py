@@ -5,10 +5,10 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFil
                                QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
                                QProgressDialog, QPushButton, QScrollArea, QSizePolicy, QSlider,
                                QSpinBox, QStackedWidget, QVBoxLayout, QWidget)
-from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtCore import QBuffer, QRect, QRectF, Qt
+from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
 
-from auth_window import MicrosoftLoginDialog
+from auth_window import MicrosoftLoginDialog, SkinUploadThread
 from ui_components import safe_open_path
 import theme_manager
 import i18n
@@ -26,6 +26,15 @@ class _AutoHeightStack(QStackedWidget):
     def minimumSizeHint(self):
         cur = self.currentWidget()
         return cur.minimumSizeHint() if cur is not None else super().minimumSizeHint()
+
+
+def _skin_face(skin: QImage) -> QImage:
+    """The face with the hat layer, 64x64 like the downloaded faces."""
+    face = skin.copy(8, 8, 8, 8).convertToFormat(QImage.Format_ARGB32)
+    painter = QPainter(face)
+    painter.drawImage(0, 0, skin, 40, 8, 8, 8)
+    painter.end()
+    return face.scaled(64, 64)
 
 
 def _format_ram_gb(mb: int) -> str:
@@ -831,11 +840,16 @@ class SettingsPageMixin:
         self.btn_acc_login.setCursor(Qt.PointingHandCursor)
         self.btn_acc_login.clicked.connect(lambda checked=False: self._settings_login_microsoft())
 
+        self.btn_acc_skin = QPushButton("Skin Değiştir...")
+        self.btn_acc_skin.setCursor(Qt.PointingHandCursor)
+        self.btn_acc_skin.clicked.connect(lambda checked=False: self._change_skin())
+
         self.btn_acc_logout = QPushButton("Oturumu Kapat")
         self.btn_acc_logout.setObjectName("BtnAccLogout")
         self.btn_acc_logout.setCursor(Qt.PointingHandCursor)
         self.btn_acc_logout.clicked.connect(lambda checked=False: self._settings_logout_microsoft())
         acc_btn_row.addWidget(self.btn_acc_login, 1)
+        acc_btn_row.addWidget(self.btn_acc_skin)
         acc_btn_row.addWidget(self.btn_acc_logout)
         _add_field(lay_acc, None, acc_btn_row)
 
@@ -1286,6 +1300,7 @@ class SettingsPageMixin:
             self.nav_bar.update_user(acc_name, bool(acc_name), acc_type)
         if not hasattr(self, "lbl_acc_status"):
             return
+        self.btn_acc_skin.setVisible(bool(acc_name) and acc_type != "offline")  # offline names have no skin at Mojang
         lang = (getattr(self, "settings", {}) or {}).get("language", "tr")
         if acc_name:
             type_label = " (Offline)" if (lang == "en" and acc_type == "offline") else (" (Çevrimdışı)" if acc_type == "offline" else " (Microsoft)")
@@ -1460,6 +1475,66 @@ class SettingsPageMixin:
             tx("Info", "Bilgi"),
             tx("Signed out of Microsoft account.", "Microsoft oturumu kapatıldı.")
         )
+
+    def _change_skin(self):
+        title = tx("Change Skin", "Skin Değiştir")
+        path, _ = QFileDialog.getOpenFileName(self, title, "", tx("Minecraft skin (*.png)", "Minecraft skini (*.png)"))
+        if not path:
+            return
+        try:
+            with open(path, "rb") as f:
+                png = f.read()
+        except OSError as e:
+            QMessageBox.warning(self, title, str(e))
+            return
+        skin = QImage.fromData(png, "PNG")
+        if (skin.width(), skin.height()) not in ((64, 64), (64, 32)):
+            QMessageBox.warning(self, title, tx("This is not a Minecraft skin. Choose a 64x64 or 64x32 PNG file.",
+                                                "Bu bir Minecraft skini değil. 64x64 veya 64x32 boyutunda bir PNG seçin."))
+            return
+
+        face = _skin_face(skin)
+        name = self.ms_login.get("name")
+        box = QMessageBox(self)
+        box.setWindowTitle(title)
+        box.setIconPixmap(QPixmap.fromImage(face))
+        box.setText(tx(f"This replaces the current skin of {name} for everyone. Which arm model does the new skin use?",
+                       f"{name} hesabının mevcut skini herkes için değişecek. Yeni skin hangi kol modelini kullanıyor?"))
+        classic = box.addButton(tx("Classic (wide arms)", "Klasik (geniş kol)"), QMessageBox.AcceptRole)
+        slim = box.addButton(tx("Slim (thin arms)", "İnce kol"), QMessageBox.AcceptRole)
+        box.setEscapeButton(box.addButton(tx("Cancel", "İptal"), QMessageBox.RejectRole))
+        # slim skins leave the 4th column of the arm's back empty
+        box.setDefaultButton(slim if skin.height() == 64 and skin.pixelColor(54, 20).alpha() == 0 else classic)
+        box.exec()
+        if box.clickedButton() not in (classic, slim):
+            return
+
+        account_id = self.ms_login.get("id")
+        self.btn_acc_skin.setEnabled(False)
+        self.statusBar().showMessage(tx("Uploading skin...", "Skin yükleniyor..."))
+        thread = SkinUploadThread(self.ms_login, png, "slim" if box.clickedButton() is slim else "classic",
+                                  i18n.current(), parent=self)
+        thread.upload_finished.connect(lambda error, renewed: self._on_skin_uploaded(error, renewed, account_id, name, face))
+        self._active_threads = [t for t in self._active_threads if t.isRunning()]
+        self._active_threads.append(thread)
+        thread.start()
+
+    def _on_skin_uploaded(self, error, renewed, account_id, name, face):
+        self.btn_acc_skin.setEnabled(True)
+        self.statusBar().clearMessage()
+        if renewed and self.ms_login.get("id") == account_id:  # the user may have switched accounts meanwhile
+            self.ms_login.update(renewed)
+            self.save_config()
+        title = tx("Change Skin", "Skin Değiştir")
+        if error:
+            QMessageBox.warning(self, title, error)
+            return
+        buf = QBuffer()
+        buf.open(QBuffer.WriteOnly)
+        face.save(buf, "PNG")
+        self.nav_bar.user_card._on_face_loaded(name, bytes(buf.data()))
+        QMessageBox.information(self, title, tx("Skin changed. Restart Minecraft if it is open.",
+                                                "Skin değiştirildi. Minecraft açıksa yeniden başlatın."))
 
     def _choose_custom_bg(self):
         from PySide6.QtWidgets import QFileDialog

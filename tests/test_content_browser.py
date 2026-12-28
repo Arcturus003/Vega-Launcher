@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (  # noqa: E402
 import card_widget as cw  # noqa: E402
 import content_browser as cb  # noqa: E402
 import i18n  # noqa: E402
+from curseforge_api import SearchHits  # noqa: E402
 
 
 class _FakeSearchThread(QObject):
@@ -28,10 +29,11 @@ class _FakeSearchThread(QObject):
     finished = Signal()
     created = []
 
-    def __init__(self, query, project_type, sort_index, limit, version, loader, category, catalog=None):
+    def __init__(self, query, project_type, sort_index, limit, version, loader, category, catalog=None, offset=0):
         super().__init__()
         self.args = (query, project_type, sort_index, limit, version, loader, category)
         self.catalog = catalog
+        self.offset = offset
         self._running = False
         _FakeSearchThread.created.append(self)
 
@@ -244,34 +246,49 @@ class ContentBrowserStyleAndBehaviorTests(unittest.TestCase):
         self.assertEqual(two.count("\n"), 1)
         self.assertTrue(two.endswith("…"))
 
-    def test_show_more_grows_limit_and_new_query_resets(self):
+    def test_page_numbers_load_that_page_and_new_query_resets(self):
         cb._MODRINTH_CACHE.clear()
         with mock.patch.object(cb.ModrinthBrowser, "search"):
             browser = cb.ModrinthBrowser("mod")
-        hits = lambda n: [{"project_id": f"p{i}", "title": f"Mod {i}"} for i in range(n)]
+
+        def answer(results):
+            th = _FakeSearchThread.created[-1]
+            th.search_finished.emit(results)
+            return th
+
+        def bar():
+            row = browser.page_bar_row
+            return [row.itemAt(i).widget() for i in range(row.count())]
+
+        def labels():
+            return [w.text() for w in bar()]
+
+        def hits(n, total):
+            return SearchHits([{"project_id": f"p{i}", "title": f"Mod {i}"} for i in range(n)], total)
+
         with mock.patch.object(cb, "ModrinthSearchThread", _FakeSearchThread), \
              mock.patch.object(cb.ModrinthBrowser, "_get_installed_tokens", return_value=set()):
-            _FakeSearchThread.created.clear()
             browser.search_input.setText("sodium")
             browser.search()
-            th = _FakeSearchThread.created[-1]
-            self.assertEqual(th.args[3], 24)
-            browser._search_thread = th
-            th._search_epoch = browser._search_epoch
-            th.search_finished.connect(browser.on_search_finished)
-            th.search_finished.emit(hits(24))
-            self.assertFalse(browser.btn_load_more.isHidden())
-            browser.btn_load_more.click()
-            self.assertEqual(_FakeSearchThread.created[-1].args[3], 48)
+            self.assertEqual(answer(hits(24, 24 * 9 + 1)).offset, 0)  # 10 pages
+            self.assertEqual(labels(), ["‹", "1", "2", "3", "…", "10", "›"])
+            self.assertFalse(bar()[0].isEnabled())
+            bar()[5].click()
+            self.assertEqual(answer(None).offset, 216)
+            self.assertFalse(browser.page_bar.isHidden())  # a failed page can be retried
+            bar()[-2].click()
+            answer(hits(1, 217))
+            self.assertEqual(labels(), ["‹", "1", "…", "8", "9", "10", "›"])
+            self.assertFalse(bar()[-1].isEnabled())
+            self.assertEqual([w.text() for w in bar() if getattr(w, "isChecked", bool)()], ["10"])
+            asked = len(_FakeSearchThread.created)
+            bar()[1].click()  # already seen: comes from the cache
+            self.assertEqual((len(_FakeSearchThread.created), browser._page), (asked, 0))
+            bar()[2].click()
             browser.search_input.setText("iris")
             browser.search()
-            self.assertEqual(_FakeSearchThread.created[-1].args[3], 24)
-            th = _FakeSearchThread.created[-1]
-            browser._search_thread = th
-            th._search_epoch = browser._search_epoch
-            th.search_finished.connect(browser.on_search_finished)
-            th.search_finished.emit(hits(5))  # fewer than a page -> nothing more to load
-            self.assertTrue(browser.btn_load_more.isHidden())
+            self.assertEqual(answer(hits(5, 5)).offset, 0)
+            self.assertTrue(browser.page_bar.isHidden())
         browser.deleteLater()
 
     def test_open_in_browser_url(self):

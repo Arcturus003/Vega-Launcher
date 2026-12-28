@@ -134,6 +134,35 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(mc.read_mod_info(path, "fabric").deps,
                          [("sodium", "required", ["0.6.x"]), ("optifine", "incompatible", ["*"])])
 
+    def test_loader_upgrade_needed(self):
+        _toml(os.path.join(self.mods, "createdeco.jar"), "createdeco", "2.2.0", [("neoforge", "required", "[21.1.268,)")])
+        self.assertEqual(mc.loader_upgrade_needed(self.mods, "neoforge", "21.1.267", side="SERVER"), ("createdeco", "[21.1.268,)"))
+        self.assertIsNone(mc.loader_upgrade_needed(self.mods, "neoforge", "21.1.268", side="SERVER"))
+
+        # Upper-bound-only cap cannot be fixed by upgrading
+        cap_dir = os.path.join(self.web, "cap")
+        os.makedirs(cap_dir)
+        _toml(os.path.join(cap_dir, "old.jar"), "oldmod", "1.0", [("neoforge", "required", "(,21.1.200)")])
+        self.assertIsNone(mc.loader_upgrade_needed(cap_dir, "neoforge", "21.1.267", side="SERVER"))
+
+        # Side filtering: CLIENT-only requirement does not trigger a server upgrade
+        side_dir = os.path.join(self.web, "side")
+        os.makedirs(side_dir)
+        with zipfile.ZipFile(os.path.join(side_dir, "hud.jar"), "w") as z:
+            z.writestr("META-INF/neoforge.mods.toml",
+                       '[[mods]]\nmodId="hud"\nversion="1"\n'
+                       '[[dependencies.hud]]\nmodId="neoforge"\ntype="required"\nversionRange="[21.1.268,)"\nside="CLIENT"\n')
+        self.assertIsNone(mc.loader_upgrade_needed(side_dir, "neoforge", "21.1.267", side="SERVER"))
+        self.assertEqual(mc.loader_upgrade_needed(side_dir, "neoforge", "21.1.267", side="CLIENT"), ("hud", "[21.1.268,)"))
+
+        # Fabric loader check
+        fab_dir = os.path.join(self.web, "fab")
+        os.makedirs(fab_dir)
+        with zipfile.ZipFile(os.path.join(fab_dir, "iris.jar"), "w") as z:
+            z.writestr("fabric.mod.json", json.dumps({"id": "iris", "version": "1.8", "depends": {"fabricloader": ">=0.16.0"}}))
+        self.assertEqual(mc.loader_upgrade_needed(fab_dir, "fabric", "0.15.11"), ("iris", ">=0.16.0"))
+        self.assertIsNone(mc.loader_upgrade_needed(fab_dir, "fabric", "0.16.10"))
+
 
 if __name__ == "__main__":
     unittest.main()

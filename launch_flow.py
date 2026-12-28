@@ -4,15 +4,38 @@ import time
 import traceback
 
 from PySide6.QtWidgets import QDialog, QMessageBox, QProgressDialog
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QThread, QTimer, Signal
 
 from auth_window import MicrosoftLoginDialog
-from runtime_provisioner import RuntimeProvisioner, RuntimeSpec, RuntimeInstallThread
+from mc_versions import extract_base_version
+from runtime_provisioner import RuntimeSpec, RuntimeInstallThread
 from playtime_tracker import PlaytimeTrackerThread
 from profile_dialogs import TokenValidationThread
 import i18n
 from i18n import tx
 from version_info import __version__
+
+
+class ModScanThread(QThread):
+    """Opens every jar of the profile twice (30+ s for a big pack on a cold disk), so never on the GUI thread."""
+    scan_finished = Signal(object, object, int, str)  # moved packs, (mod, required loader) or None, Java the mods need or 0, error
+
+    def __init__(self, profile_dir, loader="", loader_version=""):
+        super().__init__()
+        self.profile_dir, self.loader, self.loader_version = profile_dir, loader, loader_version
+
+    def run(self):
+        try:
+            from mod_compat import loader_upgrade_needed
+            from mod_manager import relocate_misplaced_packs
+            from mod_metadata import mods_min_java
+            moved = relocate_misplaced_packs(self.profile_dir)  # repairs profiles installed before the fix
+            needed = loader_upgrade_needed(os.path.join(self.profile_dir, "mods"), self.loader, self.loader_version, side="CLIENT")
+            min_java = mods_min_java(os.path.join(self.profile_dir, "mods")) if self.loader in ("fabric", "quilt") else 0
+        except Exception:
+            self.scan_finished.emit([], None, 0, traceback.format_exc())
+        else:
+            self.scan_finished.emit(moved, needed, min_java, "")
 
 
 class LaunchFlowMixin:
@@ -69,6 +92,10 @@ class LaunchFlowMixin:
                 QMessageBox.information(self, tx("Info", "Bilgi"),
                                         tx("The mods of this profile are being updated. Please wait.",
                                            "Bu profilin modları güncelleniyor. Lütfen bekleyin."))
+                return
+
+            if self._download_busy():  # a pack update moves mods/ away; the desktop shortcut gets past its window
+                self._is_launching = False
                 return
 
             if hasattr(self, 'action_bar'):
@@ -155,7 +182,6 @@ class LaunchFlowMixin:
                 self.statusBar().showMessage(tx(f"Login check failed: {res['error_msg']}", f"Giriş doğrulanamadı: {res['error_msg']}"))
 
     def _continue_launch(self, pid, pdata):
-        lang = (getattr(self, "settings", {}) or {}).get("language", "tr")
         try:
             mc_dir = self.mc_dir
             os.makedirs(mc_dir, exist_ok=True)
@@ -164,7 +190,7 @@ class LaunchFlowMixin:
             # started vanilla Minecraft without the profile's mods.
             loader = (pdata.get("loader") or "").lower()
             needs_engine = False
-            if loader in ("fabric", "forge", "neoforge", "quilt") and not self.launch_pipeline.is_loader_version(version):
+            if loader in ("fabric", "forge", "neoforge", "quilt", "optifine") and not self.launch_pipeline.is_loader_version(version):
                 engine = self._find_installed_engine_version(version, loader)
                 if engine:
                     version = engine
@@ -172,12 +198,51 @@ class LaunchFlowMixin:
                 else:
                     needs_engine = True
 
+            eff_loader = cur_ver = ""
+            if not needs_engine and self.launch_pipeline.is_loader_version(version) and self.launch_pipeline.is_engine_installed(version):
+                from mod_compat import platform_versions
+                eff_loader = loader if loader in ("fabric", "forge", "neoforge", "quilt", "optifine") else self.launch_pipeline.detect_loader_type(version)
+                cur_ver = next((v for v in platform_versions(eff_loader, version).values() if v), "")
+
+            if hasattr(self, 'action_bar'):
+                self.action_bar.play_btn.setEnabled(False)
+                self.action_bar.play_btn.setText(tx("Checking mods...", "Modlar denetleniyor..."))
+            self.mod_scan_thread = ModScanThread(pdata["path"], eff_loader, cur_ver)
+            self._active_threads = [t for t in self._active_threads if t.isRunning()]
+            self._active_threads.append(self.mod_scan_thread)
+            self.mod_scan_thread.scan_finished.connect(
+                lambda moved, needed, min_java, error: self._launch_after_scan(
+                    pid, pdata, version, eff_loader, needs_engine, moved, needed, min_java, error))
+            self.mod_scan_thread.start()
+        except Exception as e:
+            self._launch_failed(e)
+
+    def _launch_failed(self, e):
+        self._reset_play_button(error_sound=True)
+        QMessageBox.critical(
+            self,
+            tx("Critical Error", "Kritik Hata"),
+            tx(f"Error during on_play:\n{str(e)}\n\n{traceback.format_exc()}", f"on_play sırasında hata:\n{str(e)}\n\n{traceback.format_exc()}")
+        )
+
+    def _launch_after_scan(self, pid, pdata, version, eff_loader, needs_engine, moved, needed, min_java, error):
+        if getattr(self, "_is_closing", False):
+            return  # closeEvent still delivers events; the game must not start behind it
+        lang = (getattr(self, "settings", {}) or {}).get("language", "tr")
+        mc_dir = self.mc_dir
+        try:
+            if error:
+                raise RuntimeError(error)
+            if moved:
+                self.statusBar().showMessage(tx(f"Moved {len(moved)} shader/resource pack(s) out of the mods folder.",
+                                                f"{len(moved)} shader/kaynak paketi mods klasöründen kendi klasörüne taşındı."), 5000)
             from java_provisioner import DEFAULT_JAVA_PROVISIONER
             user_java = (getattr(self, "settings", {}) or {}).get("java_path", "").strip() or None
             req_major, resolved_java = DEFAULT_JAVA_PROVISIONER.resolve_java_runtime(
                 mc_version=version,
                 mc_dir=mc_dir,
                 custom_java=user_java,
+                min_major=min_java,
             )
 
             if not resolved_java:
@@ -199,11 +264,6 @@ class LaunchFlowMixin:
                 self._download_temurin_and_continue(pid, pdata, req_major)
                 return
 
-            from mod_manager import relocate_misplaced_packs
-            moved = relocate_misplaced_packs(pdata["path"])  # repairs profiles installed before the fix
-            if moved:
-                self.statusBar().showMessage(tx(f"Moved {len(moved)} shader/resource pack(s) out of the mods folder.",
-                                                f"{len(moved)} shader/kaynak paketi mods klasöründen kendi klasörüne taşındı."), 5000)
             def_ram = int((getattr(self, "settings", {}) or {}).get("default_ram", 4096) or 4096)
             ram_mb = int(pdata.get("ram", def_ram) or def_ram)
             options = self.launch_pipeline.build_launch_options(
@@ -233,7 +293,7 @@ class LaunchFlowMixin:
                         # "vanilla" on a profile whose version is a loader id must not reinstall plain vanilla
                         saved_loader = (pdata.get("loader") or "").lower()
                         loader_type = saved_loader if saved_loader not in ("", "vanilla") else self.launch_pipeline.detect_loader_type(version)
-                        base_ver = pdata.get("game_version") or RuntimeProvisioner.extract_base_version(version, default=version)
+                        base_ver = pdata.get("game_version") or extract_base_version(version, default=version)
                         self.install_engine_for_profile(pid, base_ver, loader_type)
                     if hasattr(self, 'action_bar'):
                         self.action_bar.play_btn.setEnabled(True)
@@ -298,14 +358,76 @@ class LaunchFlowMixin:
                 self.vanilla_thread.start()
                 self.progress_dlg.exec()
             else:
+                if needed:
+                    self._upgrade_loader_and_launch(pid, pdata, options, version, eff_loader, needed, mc_dir, lang)
+                    return
                 self._do_launch(options, version, mc_dir, pid, pdata)
         except Exception as e:
-            self._reset_play_button(error_sound=True)
-            QMessageBox.critical(
-                self,
-                tx("Critical Error", "Kritik Hata"),
-                tx(f"Error during on_play:\n{str(e)}\n\n{traceback.format_exc()}", f"on_play sırasında hata:\n{str(e)}\n\n{traceback.format_exc()}")
-            )
+            self._launch_failed(e)
+
+    def _upgrade_loader_and_launch(self, pid, pdata, options, version, eff_loader, needed, mc_dir, lang):
+        """Install the latest build of `eff_loader` for this MC version when a mod requires a newer one, then launch."""
+        mod_name, spec = needed
+        base_ver = pdata.get("game_version") or extract_base_version(version, default=version)
+        label = "NeoForge" if eff_loader == "neoforge" else eff_loader.capitalize()
+        self.loader_upgrade_thread = RuntimeInstallThread(
+            RuntimeSpec(mc_version=base_ver, loader=eff_loader), mc_dir=mc_dir, lang=lang
+        )
+        self._active_threads = [t for t in getattr(self, "_active_threads", []) if t.isRunning()]
+        self._active_threads.append(self.loader_upgrade_thread)
+
+        if hasattr(self, "action_bar"):
+            self.action_bar.play_btn.setEnabled(False)
+            self.action_bar.play_btn.setText(tx("Updating...", "Güncelleniyor..."))
+            self.action_bar.progress.setVisible(True)
+            self.action_bar.progress.setRange(0, 100)
+            self.action_bar.progress.setValue(0)
+            self.loader_upgrade_thread.progress_val.connect(self.action_bar.progress.setValue)
+
+        self.progress_dlg = QProgressDialog(
+            tx(
+                f"Mod '{mod_name}' requires a newer {label} ({spec}). Updating {label} for {base_ver}...",
+                f"'{mod_name}' modu daha yeni {label} istiyor ({spec}). {base_ver} için {label} güncelleniyor...",
+            ),
+            tx("Cancel", "İptal"),
+            0,
+            100,
+            self,
+        )
+        self.progress_dlg.setWindowTitle(tx("Engine Update", "Motor Güncelleme"))
+        self.progress_dlg.setWindowModality(Qt.WindowModal)
+        self.progress_dlg.setAutoClose(False)
+        self.progress_dlg.setAutoReset(False)
+
+        self.loader_upgrade_thread.progress_update.connect(self.progress_dlg.setLabelText)
+        self.loader_upgrade_thread.progress_val.connect(self.progress_dlg.setValue)
+        self.progress_dlg.canceled.connect(self.loader_upgrade_thread.cancel)
+
+        def _after_upgrade(success, result):
+            cancelled = getattr(self.loader_upgrade_thread, "_is_cancelled", False)
+            self.progress_dlg.close()
+            if hasattr(self, "action_bar"):
+                self.action_bar.progress.setVisible(False)
+            if cancelled:
+                self._reset_play_button()
+                self.statusBar().showMessage(tx("Engine update cancelled.", "Motor güncellemesi iptal edildi."), 3000)
+                return
+            if success and result:
+                if hasattr(self, "sound_mgr") and self.sound_mgr:
+                    self.sound_mgr.play_levelup()
+                if pid in getattr(self, "profiles", {}) and self.launch_pipeline.is_loader_version(self.profiles[pid].get("version", "")):
+                    self.profiles[pid]["version"] = result
+                    if hasattr(self, "save_config"):
+                        self.save_config()
+                self._do_launch(options, result, mc_dir, pid, {**pdata, "version": result})
+            else:
+                self._reset_play_button(error_sound=True)
+                self.statusBar().showMessage(tx(f"Engine update error: {result}", f"Motor güncelleme hatası: {result}"))
+                QMessageBox.critical(self, tx("Engine Update Error", "Motor Güncelleme Hatası"), str(result))
+
+        self.loader_upgrade_thread.task_finished.connect(_after_upgrade)
+        self.loader_upgrade_thread.start()
+        self.progress_dlg.exec()
 
     def _download_temurin_and_continue(self, pid, pdata, req_major: int):
         from java_provisioner import JavaDownloadThread

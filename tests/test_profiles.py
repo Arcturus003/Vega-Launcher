@@ -77,6 +77,18 @@ class ProfileStoreTests(_TempStore):
         self.assertEqual(self.store.resolve_client_profile_dir("Beta", data)[0], a)
         self.assertEqual(self.store.resolve_client_profile_dir("Loose", data)[0], os.path.join(self.store.profiles_dir, "Loose"))
 
+    def test_server_stays_tied_to_its_profile_not_to_the_name(self):
+        a, b = (os.path.join(self.store.profiles_dir, n) for n in ("Alpha", "Beta"))
+        os.makedirs(a)
+        os.makedirs(b)
+        find = self.store.find_client_profile_for_server
+        self.store.save({"1": {"name": "Alpha", "path": a}}, {}, {}, sync_standard=False)
+        self.assertEqual(find("Alpha_Server")[0], "1")
+        # renamed, and another profile takes the old name
+        self.store.save({"1": {"name": "Old", "path": a}, "2": {"name": "Alpha", "path": b}}, {}, {}, sync_standard=False)
+        self.assertEqual(find("Alpha_Server", "1")[1]["path"], a)
+        self.assertEqual(find("Alpha_Server", "gone"), ("", None))
+
     def test_new_config_has_defaults_and_no_temp_files(self):
         self.assertEqual(self._config()["settings"]["language"], "tr")
         self.store.update_setting("theme", "x")
@@ -348,9 +360,9 @@ class PrismImportTests(unittest.TestCase):
 class MetaProviderTests(unittest.TestCase):
     def test_compatible_loaders_follow_version_rules(self):
         keys = lambda v: [k for _, k in PrismMetaProvider.get_compatible_loaders(v, lang="en")]  # noqa: E731
-        self.assertEqual(keys("1.20.1"), ["fabric", "forge", "quilt", "vanilla"])  # NeoForge starts at 1.20.2
-        self.assertEqual(keys("1.20.2"), ["fabric", "neoforge", "forge", "quilt", "vanilla"])
-        self.assertEqual(keys("1.12.2"), ["forge", "vanilla"])
+        self.assertEqual(keys("1.20.1"), ["fabric", "forge", "quilt", "optifine", "vanilla"])  # NeoForge starts at 1.20.2
+        self.assertEqual(keys("1.20.2"), ["fabric", "neoforge", "forge", "quilt", "optifine", "vanilla"])
+        self.assertEqual(keys("1.12.2"), ["forge", "optifine", "vanilla"])
         self.assertIn("forge", keys("26.1"))
         self.assertEqual(keys("b1.7.3"), ["vanilla"])
 
@@ -399,6 +411,20 @@ class PlaytimeTests(unittest.TestCase):
                 t.run()
         self.assertEqual(errors, ["Incompatible mods found!"])
         self.assertIsNone(playtime_tracker.find_loader_error("Done (3.2s)!"))
+
+
+class LogWatchTests(unittest.TestCase):
+    def test_reads_only_new_text_and_joins_a_split_marker(self):
+        with tempfile.TemporaryDirectory() as d:
+            log = os.path.join(d, "latest.log")
+            _write(log, "x" * 5000 + "Incompatible mo")
+            t = playtime_tracker.PlaytimeTrackerThread(None, 1, log_path=log)
+            self.assertIsNone(t._check_log(0))
+            with open(log, "a", encoding="utf-8") as f:
+                f.write("ds found!")
+            self.assertEqual(t._check_log(0), "Incompatible mods found!")
+            _write(log, "Mod resolution failed")  # a new, shorter log
+            self.assertEqual(t._check_log(0), "Mod resolution failed")
 
 
 class _Blocking(QThread):

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import glob
+import hashlib
+import json
 import os
 import platform
 import re
@@ -322,6 +324,23 @@ class JavaProvisioner:
             return "aarch64"
         return "x86"
 
+    def _fetch_adoptium_asset(self, target_major: int, sys_os: str, arch: str, headers: dict) -> tuple[str, Optional[str]]:
+        """Query Adoptium latest-assets API for (download_url, sha256_checksum)."""
+        meta_url = (
+            f"{self.ADOPTIUM_API_BASE}/assets/latest/{target_major}/hotspot"
+            f"?architecture={arch}&image_type=jdk&os={sys_os}&vendor=eclipse"
+        )
+        req = urllib.request.Request(meta_url, headers={**headers, "Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            assets = json.loads(resp.read().decode("utf-8"))
+        for item in assets if isinstance(assets, list) else []:
+            pkg = (item.get("binary") or {}).get("package") or {}
+            link = pkg.get("link")
+            checksum = str(pkg.get("checksum") or "").strip().lower()
+            if link and re.fullmatch(r"[0-9a-f]{64}", checksum):
+                return link, checksum
+        raise RuntimeError(f"Adoptium metadata did not return a verified SHA-256 package for Java {target_major} ({sys_os}/{arch}).")
+
     def download_and_install_temurin(
         self,
         target_major: int,
@@ -331,8 +350,9 @@ class JavaProvisioner:
         lang: str = "tr",
     ) -> str:
         """
-        Downloads the official Adoptium Temurin JDK portable zip for Windows,
-        extracts to <mc_dir>/runtime/temurin-{target_major}/, and returns javaw.exe path.
+        Downloads the official Adoptium Temurin JDK portable archive, verifies its
+        Content-Length and SHA-256 checksum, extracts to <mc_dir>/runtime/temurin-{target_major}/,
+        and returns the java/javaw executable path.
         """
         arch = self.get_system_architecture()
         final_dir = self.get_temurin_install_dir(target_major, mc_dir)
@@ -343,7 +363,6 @@ class JavaProvisioner:
         os.makedirs(target_dir, exist_ok=True)
 
         sys_os = "windows" if sys.platform == "win32" else ("linux" if sys.platform.startswith("linux") else "mac")
-        url = f"{self.ADOPTIUM_API_BASE}/binary/latest/{target_major}/ga/{sys_os}/{arch}/jdk/hotspot/normal/eclipse"
         headers = {
             "User-Agent": f"VegaLauncher/1.0 ({sys_os}; {arch}) AdoptiumProvisioner",
             "Accept": "application/octet-stream",
@@ -355,10 +374,12 @@ class JavaProvisioner:
         if on_progress:
             on_progress(0, 100, msg_connecting)
 
-        req = urllib.request.Request(url, headers=headers)
         temp_zip = os.path.join(target_dir, f"temurin_{target_major}_download.zip.tmp")
 
         try:
+            url, expected_sha256 = self._fetch_adoptium_asset(target_major, sys_os, arch, headers)
+            req = urllib.request.Request(url, headers=headers)
+            hasher = hashlib.sha256()
             with urllib.request.urlopen(req, timeout=30) as resp:
                 total_bytes = int(resp.headers.get("Content-Length", 0) or 0)
                 downloaded = 0
@@ -372,6 +393,7 @@ class JavaProvisioner:
                         if not chunk:
                             break
                         f_out.write(chunk)
+                        hasher.update(chunk)
                         downloaded += len(chunk)
                         if on_progress:
                             percent = int(downloaded * 100 / total_bytes) if total_bytes > 0 else 0
@@ -381,6 +403,15 @@ class JavaProvisioner:
                                 tx(f"Downloading Adoptium Java {target_major}: {mb_cur:.1f} MB / {mb_tot:.1f} MB (%{percent})", f"Adoptium Java {target_major} İndiriliyor: {mb_cur:.1f} MB / {mb_tot:.1f} MB (%{percent})", lang)
                             )
                             on_progress(downloaded if total_bytes > 0 else 0, total_bytes, stat)
+
+            if total_bytes > 0 and downloaded != total_bytes:
+                raise IOError(
+                    tx(f"Incomplete Java download ({downloaded} of {total_bytes} bytes).", f"Java indirmesi eksik kaldı ({downloaded}/{total_bytes} bayt).", lang)
+                )
+            if expected_sha256 and hasher.hexdigest().lower() != expected_sha256:
+                raise ValueError(
+                    tx("Downloaded Java archive failed SHA-256 verification.", "İndirilen Java arşivi SHA-256 doğrulamasından geçemedi.", lang)
+                )
 
             # Extraction
             msg_extract = (
@@ -402,10 +433,17 @@ class JavaProvisioner:
                     for member in tf.getmembers():
                         if is_cancelled and is_cancelled():
                             raise Exception(tx("Extraction cancelled by user.", "Ayıklama kullanıcı tarafından iptal edildi.", lang))
+                        if member.issym() or member.islnk():
+                            link_target = os.path.realpath(os.path.join(os.path.dirname(os.path.join(target_real, member.name)), member.linkname))
+                            if not (link_target.startswith(target_prefix) or link_target == target_real):
+                                raise RuntimeError(f"Tar link escape detected for {member.name}")
                         extracted_path = os.path.realpath(os.path.join(target_dir, member.name))
                         if not (extracted_path.startswith(target_prefix) or extracted_path == target_real):
                             raise RuntimeError(f"Tar slip security error detected for {member.name}")
-                        tf.extract(member, target_dir)
+                        if sys.version_info >= (3, 12):
+                            tf.extract(member, target_dir, filter="data")
+                        else:
+                            tf.extract(member, target_dir)
             else:
                 raise ValueError(
                     tx(f"Downloaded Temurin archive is neither a valid zip nor tar archive: {temp_zip}", f"İndirilen Adoptium arşivi geçerli bir zip veya tar dosyası değil: {temp_zip}", lang)

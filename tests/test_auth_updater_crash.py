@@ -228,6 +228,16 @@ class MicrosoftLoginTests(unittest.TestCase):
         with self.assertRaisesRegex(auth_vault.LoginError, "Java Edition"):
             auth_vault.complete_login({"access_token": "ms-tok"})
 
+    def test_skin_upload_request_and_refusal(self):
+        with mock.patch.object(auth_vault.requests, "post", return_value=_Reply(200, {}), create=True) as post:
+            auth_vault.upload_skin("tok", b"png", "slim")
+        self.assertEqual((post.call_args.kwargs["headers"], post.call_args.kwargs["data"], post.call_args.kwargs["files"]),
+                         ({"Authorization": "Bearer tok"}, {"variant": "slim"}, {"file": ("skin.png", b"png", "image/png")}))
+        for reply, text in ((_Reply(400, {"errorMessage": "bad image"}), "bad image"), (_Reply(403), "HTTP 403")):
+            with mock.patch.object(auth_vault.requests, "post", return_value=reply, create=True), \
+                 self.assertRaisesRegex(auth_vault.LoginError, text):
+                auth_vault.upload_skin("tok", b"png", "slim")
+
     def _validate(self):
         http = mock.Mock()
         http.get.return_value = _Reply(401)
@@ -245,6 +255,15 @@ class MicrosoftLoginTests(unittest.TestCase):
 
 
 class UpdaterTests(unittest.TestCase):
+    def test_only_old_downloads_are_deleted(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch("app_updater.tempfile.gettempdir", return_value=d):
+            for name in ("vega_update_old", "vega_update_new", "other"):
+                os.makedirs(os.path.join(d, name))
+            for name in ("vega_update_old", "other"):
+                os.utime(os.path.join(d, name), (1, 1))
+            app_updater.remove_old_downloads()
+            self.assertEqual(sorted(os.listdir(d)), ["other", "vega_update_new"])
+
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])

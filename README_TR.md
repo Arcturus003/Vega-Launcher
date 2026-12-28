@@ -38,7 +38,7 @@ Modpaketlerini tek tıkla kur, her profili ayrı tut, arkadaşların için tek b
 ### ▶ Oyna — Profiller
 <img src="assets/screenshots/profiles.jpg" alt="Profiller sekmesi" width="100%">
 
-- Vanilla, Fabric, Quilt, Forge ve NeoForge profilleri; her biri kendi yükleyici sürümüyle.
+- Vanilla, Fabric, Quilt, Forge, NeoForge ve OptiFine profilleri; her biri kendi yükleyici sürümüyle.
 - Yüklü içerik paneli: **Modlar, Kaynak Paketleri, Shaderlar, Dünyalar, Ekran Görüntüleri ve Log·Çökme** sekmeleri.
 - Modları aç/kapat, **çakışan modları** bir bakışta gör, istediğin klasörü tek tıkla aç.
 - **Shaderlar sekmesi:** hangi shader paketinin aktif olduğunu gör ve değiştir (Iris/Oculus veya OptiFine ayarını senin yerine yazar).
@@ -52,7 +52,7 @@ Modpaketlerini tek tıkla kur, her profili ayrı tut, arkadaşların için tek b
 - **Haftanın Paketleri:** her hafta değişen, popüler ve yakın zamanda güncellenmiş beş modpaketlik vitrin.
 - Görseller, indirme sayıları, sürüm seçici ve **Tarayıcıda Aç** bağlantısı içeren detay paneli.
 - Doğrudan seçtiğin profile kur; zaten yüklü olanlar rozetle işaretlenir.
-- "Daha Fazla Göster" ile bir Modrinth aramasında 96 sonuca kadar listele.
+- Numaralı sayfalarla (1 2 3 …) tüm sonuçlarda gezin.
 
 ### 🖥 Yönet — Sunucum
 - **Purpur (eklenti), Fabric, Forge ve NeoForge** için tek tık sunucu kurulumu; doğru Java otomatik seçilir.

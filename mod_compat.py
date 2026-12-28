@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
 import tomllib
 import zipfile
@@ -182,3 +183,95 @@ def find_held_updates(installed: dict, updated: dict, platform: dict) -> dict:
             held[k] = mod_id if k == name else name
             del active[k]
     return held
+
+
+_LOADER_MOD_IDS = {"neoforge": "neoforge", "forge": "forge", "fabric": "fabricloader", "quilt": "quilt_loader"}
+
+
+def _needs_newer_version(version: str, spec) -> bool:
+    """True when `version` fails `spec` because it is below a lower bound (upgrading can fix it, not upper-bound caps)."""
+    version = version.strip().removeprefix("v")
+    if not version[:1].isdigit() or version_matches(version, spec):
+        return False
+    if isinstance(spec, str):
+        for opening, body, _closing in re.findall(r"([\[(])([^\[\]()]*)([\])])", spec):
+            low = body.partition(",")[0].strip()
+            if low and compare_versions(version, low) < (0 if opening == "[" else 1):
+                return True
+        return False
+    for branch in spec:
+        for term in str(branch).split():
+            op, wanted = re.match(r"(>=|<=|>|<|=|\^|~)?(.*)", term).groups()
+            if op in ("<", "<="):
+                continue
+            nums = re.match(r"\d+(?:\.\d+)*", wanted)
+            if nums:
+                target = nums.group() if re.search(r"\.[xX*]", wanted) else wanted
+                if compare_versions(version, target) < (1 if op == ">" else 0):
+                    return True
+    return False
+
+
+def loader_upgrade_needed(mods_dir: str, loader: str, current_version: str, side: str = "CLIENT") -> tuple[str, str] | None:
+    """(mod_id, required_spec) for the first mod in mods_dir needing a newer loader than `current_version`, else None."""
+    loader_key = (loader or "").lower().strip()
+    target_id = _LOADER_MOD_IDS.get(loader_key)
+    if not target_id or not current_version or not mods_dir or not os.path.isdir(mods_dir):
+        return None
+    exclude_side = "CLIENT" if side.upper() == "SERVER" else "SERVER"
+    order = (
+        ("fabric.mod.json",) if loader_key == "fabric" else
+        ("quilt.mod.json", "fabric.mod.json") if loader_key == "quilt" else
+        ("META-INF/neoforge.mods.toml", "META-INF/mods.toml") if loader_key == "neoforge" else
+        ("META-INF/mods.toml",)
+    )
+    try:
+        entries = sorted(os.listdir(mods_dir))
+    except OSError:
+        return None
+    for fname in entries:
+        if not fname.lower().endswith(".jar"):
+            continue
+        try:
+            with zipfile.ZipFile(os.path.join(mods_dir, fname)) as z:
+                found, raw = None, None
+                for meta_name in order:
+                    try:
+                        raw = z.read(meta_name)
+                        found = meta_name
+                        break
+                    except KeyError:
+                        continue
+                if not found or raw is None:
+                    continue
+                text = raw.decode("utf-8-sig", "replace")
+                if found.endswith(".toml"):
+                    data = tomllib.loads(text)
+                    mod_name = str(((data.get("mods") or [{}])[0]).get("modId") or fname)
+                    deps = data.get("dependencies")
+                    for dep_list in deps.values() if isinstance(deps, dict) else []:
+                        for d in dep_list if isinstance(dep_list, list) else []:
+                            kind = str(d.get("type") or ("required" if d.get("mandatory", True) else "optional")).lower()
+                            if (kind == "required" and str(d.get("modId") or "").lower() == target_id
+                                    and str(d.get("side", "BOTH")).upper() != exclude_side):
+                                spec = str(d.get("versionRange") or "")
+                                if _needs_newer_version(current_version, spec):
+                                    return (mod_name, spec)
+                elif found == "fabric.mod.json":
+                    data = json.loads(text, strict=False)
+                    spec = (data.get("depends") or {}).get(target_id)
+                    if spec:
+                        spec_list = spec if isinstance(spec, list) else [spec]
+                        if _needs_newer_version(current_version, spec_list):
+                            return (str(data.get("id") or fname), ", ".join(map(str, spec_list)))
+                else:  # quilt.mod.json
+                    ql = json.loads(text, strict=False).get("quilt_loader") or {}
+                    for d in ql.get("depends") or []:
+                        if isinstance(d, dict) and d.get("id") == target_id and not d.get("optional"):
+                            spec = d.get("versions")
+                            spec_list = spec if isinstance(spec, list) else ([spec] if spec else [])
+                            if spec_list and _needs_newer_version(current_version, spec_list):
+                                return (str(ql.get("id") or fname), ", ".join(map(str, spec_list)))
+        except Exception:
+            continue
+    return None

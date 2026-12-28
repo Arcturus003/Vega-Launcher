@@ -1,3 +1,4 @@
+import contextlib
 import io
 import os
 import tempfile
@@ -36,10 +37,8 @@ class JavaProvisionerTests(unittest.TestCase):
         def major(exe):
             return next((v for k, v in mapping.items() if k in exe.replace("\\", "/")), None)
         p1 = mock.patch("java_provisioner.get_java_major_version", side_effect=major)
-        p2 = mock.patch("runtime_provisioner.get_java_major_version", side_effect=major)
-        p1.start(), p2.start()
+        p1.start()
         self.addCleanup(p1.stop)
-        self.addCleanup(p2.stop)
 
     def test_java_16_no_longer_accepted_for_17(self):
         self._majors({"jdk16": 16, "jdk17": 17})
@@ -71,13 +70,26 @@ class JavaProvisionerTests(unittest.TestCase):
         with mock.patch.object(JavaProvisioner, "find_system_compatible_java", return_value=None):
             self.assertEqual(self.prov.resolve_java_runtime("neoforge-20.4.237", self.mc)[0], 17)
 
-    def _fake_download(self, payload: bytes):
-        resp = mock.MagicMock()
-        resp.__enter__.return_value = resp
-        resp.headers = {"Content-Length": str(len(payload))}
-        stream = io.BytesIO(payload)
-        resp.read.side_effect = lambda n=-1: stream.read(n)
-        return mock.patch("java_provisioner.urllib.request.urlopen", return_value=resp)
+    def _fake_download(self, payload: bytes, *, checksum: str | None = None, content_length: int | None = None):
+        import hashlib, json
+        sha = checksum if checksum is not None else hashlib.sha256(payload).hexdigest()
+        meta_bytes = json.dumps([{"binary": {"package": {"link": "https://example.invalid/jdk.zip", "checksum": sha}}}]).encode("utf-8")
+
+        def _open(req, timeout=30):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            resp = mock.MagicMock()
+            resp.__enter__.return_value = resp
+            if "/assets/latest/" in url:
+                resp.headers = {"Content-Length": str(len(meta_bytes))}
+                stream = io.BytesIO(meta_bytes)
+            else:
+                cl = len(payload) if content_length is None else content_length
+                resp.headers = {"Content-Length": str(cl)}
+                stream = io.BytesIO(payload)
+            resp.read.side_effect = lambda n=-1: stream.read(n)
+            return resp
+
+        return mock.patch("java_provisioner.urllib.request.urlopen", side_effect=_open)
 
     def _zip(self, members):
         buf = io.BytesIO()
@@ -97,6 +109,30 @@ class JavaProvisionerTests(unittest.TestCase):
         self.assertFalse(os.path.exists(final_dir + ".partial"))
         self.assertFalse(any(f.endswith(".tmp") for f in os.listdir(final_dir)))
         self.assertEqual(progress[-1], 100)
+
+    def test_temurin_rejects_bad_sha256_and_incomplete_download(self):
+        self._majors({"temurin-17": 17})
+        payload = self._zip(["jdk-17/bin/javaw.exe"])
+        with self._fake_download(payload, checksum="0" * 64), self.assertRaises(ValueError):
+            self.prov.download_and_install_temurin(17, self.mc)
+        self.assertFalse(os.path.exists(os.path.join(self.mc, "runtime", "temurin-17")))
+
+        with self._fake_download(payload, content_length=len(payload) + 100), self.assertRaises(IOError):
+            self.prov.download_and_install_temurin(17, self.mc)
+        self.assertFalse(os.path.exists(os.path.join(self.mc, "runtime", "temurin-17")))
+
+    def test_temurin_rejects_tar_symlink_escape(self):
+        import tarfile
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            ti = tarfile.TarInfo("jdk/escape")
+            ti.type = tarfile.SYMTYPE
+            ti.linkname = "../../../evil.txt"
+            tf.addfile(ti)
+        payload = buf.getvalue()
+        with self._fake_download(payload), self.assertRaises(RuntimeError):
+            self.prov.download_and_install_temurin(17, self.mc)
+        self.assertFalse(os.path.exists(os.path.join(self.mc, "runtime", "temurin-17")))
 
     def test_cancelled_temurin_leaves_no_half_jdk(self):
         self._majors({"temurin-17": 17})
@@ -133,6 +169,7 @@ class _FakeBackend:
     install_quilt = _loader("quilt")
     install_forge = _loader("forge")
     install_neoforge = _loader("neoforge")
+    install_optifine = _loader("optifine")
 
 
 class RuntimeProvisionerTests(unittest.TestCase):
@@ -231,12 +268,12 @@ class RuntimeProvisionerTests(unittest.TestCase):
     def test_find_system_java_strict_rejects_16_for_17(self):
         exe16 = os.path.join(self.mc, "jdk16", "bin", "java.exe")
         _touch(exe16)
-        with mock.patch("runtime_provisioner.get_java_major_version", return_value=16), \
-             mock.patch("runtime_provisioner.shutil.which", return_value=None), \
-             mock.patch.dict(os.environ, {"JAVA_HOME": ""}), \
-             mock.patch("runtime_provisioner.glob.glob", return_value=[]):
-            self.assertIsNone(self.prov.find_system_java(preferred=exe16, strict_major=17))
-            self.assertEqual(self.prov.find_system_java(preferred=exe16, strict_major=16), exe16)
+        with mock.patch("java_provisioner.get_java_major_version", return_value=16), \
+             mock.patch("java_provisioner.shutil.which", return_value=None), \
+             mock.patch.dict(os.environ, {"JAVA_HOME": os.path.join(self.mc, "jdk16")}), \
+             mock.patch("java_provisioner.glob.glob", return_value=[]):
+            self.assertIsNone(JavaProvisioner().find_system_compatible_java(17))
+            self.assertEqual(JavaProvisioner().find_system_compatible_java(16), exe16)
 
     def test_jvm_component_fallback(self):
         with mock.patch("minecraft_launcher_lib.runtime.get_version_runtime_information", side_effect=OSError):
@@ -288,6 +325,66 @@ class NeoForgeServerVersionTests(unittest.TestCase):
                 self.assertIn(f"/neoforge-{neo}-installer.jar", get.call_args[0][0])
 
 
+class ForgeServerUpgradeTests(unittest.TestCase):
+    def _installer_url(self, **kw):
+        promos = b'{"promos": {"1.18.2-recommended": "40.3.0", "1.18.2-latest": "40.3.12"}}'
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch("urllib.request.urlopen", side_effect=lambda *a, **k: io.BytesIO(promos)), \
+                mock.patch.object(runtime_provisioner.requests, "get", side_effect=OSError("stop"), create=True) as get:
+            with self.assertRaises(Exception):
+                RuntimeProvisioner().provision_server_runtime("Forge (Mod)", "1.18.2", os.path.join(d, "server.jar"), **kw)
+            return get.call_args[0][0] if get.called else None
+
+    def test_upgrade_takes_latest_and_never_installs_a_build_the_mods_reject(self):
+        self.assertIn("1.18.2-40.3.0-installer", self._installer_url())  # a new server stays on the stable build
+        self.assertIn("1.18.2-40.3.12-installer", self._installer_url(accept_loader=lambda v: v == "40.3.12"))
+        self.assertIsNone(self._installer_url(accept_loader=lambda v: False))
+
+    def _install(self, mc, forge, *creates, before=(), code=0):
+        """File names in the server folder after an install whose Forge installer writes `creates`."""
+        promos = ('{"promos": {"%s-latest": "%s"}}' % (mc, forge)).encode()
+
+        def installer(cmd, cwd, **_):
+            for name in creates:
+                _touch(os.path.join(cwd, name))
+            return mock.Mock(stdout=io.StringIO(""), returncode=code)
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch("urllib.request.urlopen", side_effect=[io.BytesIO(promos), OSError("no playit")]), \
+                mock.patch.object(runtime_provisioner.requests, "get", return_value=mock.MagicMock(headers={}), create=True), \
+                mock.patch("runtime_provisioner.save_response"), \
+                mock.patch.object(RuntimeProvisioner, "ensure_java_runtime", return_value="java"), \
+                mock.patch("runtime_provisioner.subprocess.Popen", side_effect=installer):
+            for name in before:
+                _touch(os.path.join(d, name))
+            with self.assertRaises(Exception) if code else contextlib.nullcontext():
+                RuntimeProvisioner().provision_server_runtime("Forge (Mod)", mc, os.path.join(d, "server.jar"))
+            return sorted(n for n in os.listdir(d) if os.path.isfile(os.path.join(d, n)))
+
+    def test_jar_that_run_bat_calls_keeps_its_name(self):
+        shim = "forge-1.20.4-49.2.13-shim.jar"
+        self.assertEqual(self._install("1.20.4", "49.2.13", "run.bat", shim), [shim, "run.bat"])
+        self.assertEqual(self._install("1.16.5", "36.2.42", "forge-1.16.5-36.2.42.jar"), ["server.jar"])  # no run.bat
+
+    def test_switching_to_old_forge_drops_the_new_ones_run_bat(self):
+        old = ("run.bat", "run.sh", "forge-1.20.4-49.2.13-shim.jar")
+        jar = "forge-1.7.10-10.13.4.1614.jar"  # sorts after the shim
+        self.assertEqual(self._install("1.7.10", "10.13.4.1614", jar, before=old),
+                         ["forge-1.20.4-49.2.13-shim.jar", "run.bat.old", "run.sh.old", "server.jar"])
+        self.assertEqual(self._install("1.7.10", "10.13.4.1614", before=old, code=1), sorted(old))  # failed: still starts
+
+    def test_broken_mojang_java_is_not_used(self):
+        import minecraft_launcher_lib.runtime as rt
+        with tempfile.TemporaryDirectory() as d:
+            exe = os.path.join(d, "java.exe")
+            _touch(exe)
+            for major, want in ((None, "system"), (17, exe)):
+                with mock.patch.object(rt, "get_executable_path", return_value=exe), \
+                        mock.patch("java_provisioner.get_java_major_version", return_value=major), \
+                        mock.patch.object(runtime_provisioner.DEFAULT_JAVA_PROVISIONER, "find_portable_temurin", return_value=None), \
+                        mock.patch.object(runtime_provisioner.DEFAULT_JAVA_PROVISIONER, "find_system_compatible_java", return_value="system"):
+                    self.assertEqual(RuntimeProvisioner(mc_dir=d).ensure_java_runtime("1.20.1", d), want)
+
+
 class ServerRuntimeDetectionTests(unittest.TestCase):
     """Forge/NeoForge installers leave run.bat + libraries/, no versioned server jar; the game version
     must come from libraries/ or the server is started with the 1.20.1 fallback's Java 17 and crashes
@@ -337,6 +434,21 @@ class ServerRuntimeDetectionTests(unittest.TestCase):
             z.writestr("META-INF/versions.list", "abc\t1.21.4\t1.21.4/purpur-1.21.4.jar\n")
         spec = RuntimeProvisioner.detect_server_runtime(d)
         self.assertEqual((spec.mc_version, spec.loader), ("1.21.4", "purpur"))  # loader drives the Modrinth filter
+
+    def test_switched_to_old_forge_reads_the_jar_manifest(self):
+        # Live: Forge 1.20.1 -> 1.16.5 took 1.20.1 from the old libraries/, got Java 17 and crashed
+        for mc, main, rest, forge in (
+                ("1.16.5", "net.minecraftforge.server.ServerMain", "libraries/net/minecraft/server/1.16.5-2021\r\n 0115.111550/x.jar"
+                 "\r\nServerLaunchArgs: --fml.forgeVersion 36.2.34 --x", "36.2.34"),
+                ("1.12.2", "net.minecraftforge.fml.relauncher.ServerLaunchWrapper", "a.jar minecraft_ser\r\n ver.1.12.2.jar", None),
+                ("1.7.10", "cpw.mods.fml.relauncher.ServerLaunchWrapper", "minecraft_server.1.7.10.jar", None)):
+            d = self._server(("net", "minecraft", "server", "1.20.1"), ("net", "minecraftforge", "forge", "1.20.1-47.4.0"))
+            os.remove(os.path.join(d, "run.bat"))
+            with zipfile.ZipFile(os.path.join(d, "server.jar"), "w") as z:
+                z.writestr("META-INF/MANIFEST.MF", f"Manifest-Version: 1.0\r\nMain-Class: {main}\r\nClass-Path: {rest}\r\n")
+            spec = RuntimeProvisioner.active_server_engine(d)
+            self.assertEqual((spec.mc_version, spec.loader, spec.loader_version), (mc, "forge", forge))
+            self.assertEqual(RuntimeProvisioner.detect_server_runtime(d).mc_version, mc)
 
     def test_minecraft_server_library_folder_names_are_compared_as_versions(self):
         d = self._server(("net", "minecraft", "server", "1.21.9"), ("net", "minecraft", "server", "1.21.10"))
