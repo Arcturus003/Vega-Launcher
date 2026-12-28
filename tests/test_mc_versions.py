@@ -11,6 +11,7 @@ class ExtractBaseVersionTests(unittest.TestCase):
             "fabric-loader-0.16.10-1.21.1": "1.21.1",
             "quilt-loader-0.26.4-1.20.4": "1.20.4",
             "1.20.1-forge-47.4.0": "1.20.1",
+            "26.2-OptiFine_HD_U_K2_pre5": "26.2",
             "neoforge-21.1.77": "1.21.1",
             "neoforge-21.0.167": "1.21",
             "neoforge-20.4.237": "1.20.4",
@@ -72,7 +73,7 @@ class LoaderSupportTests(unittest.TestCase):
         self.assertTrue(mv.is_loader_supported_for_version("vanilla", "1.21.4"))
 
     def test_snapshots_and_gaps(self):
-        for ver, loaders in {"1.21.2": ["Fabric", "NeoForge", "Quilt"], "1.7.2": [], "1.7.10": ["Forge"], "26.4-snapshot-1": ["Fabric", "Quilt"],
+        for ver, loaders in {"1.21.2": ["Fabric", "NeoForge", "Quilt"], "1.7.2": ["OptiFine"], "1.7.10": ["Forge", "OptiFine"], "26.4-snapshot-1": ["Fabric", "Quilt"],
                              "24w14a": ["Fabric", "Quilt"], "18w43a": [], "18w43b": ["Fabric"], "13w17a": [], "b1.7.3": [], "rd-132211": [],
                              "1.14 Pre-Release 5": []}.items():
             self.assertEqual(mv.get_supported_loaders(ver), loaders, ver)
@@ -80,9 +81,9 @@ class LoaderSupportTests(unittest.TestCase):
         self.assertFalse(mv.is_loader_supported_for_version("quilt", "19w35a"))
 
     def test_supported_loaders_list(self):
-        self.assertEqual(mv.get_supported_loaders("1.12.2"), ["Forge"])
-        self.assertEqual(mv.get_supported_loaders("1.20.1"), ["Fabric", "Forge", "Quilt"])
-        self.assertEqual(mv.get_supported_loaders("1.21.1"), ["Fabric", "Forge", "NeoForge", "Quilt"])
+        self.assertEqual(mv.get_supported_loaders("1.12.2"), ["Forge", "OptiFine"])
+        self.assertEqual(mv.get_supported_loaders("1.20.1"), ["Fabric", "Forge", "Quilt", "OptiFine"])
+        self.assertEqual(mv.get_supported_loaders("1.21.1"), ["Fabric", "Forge", "NeoForge", "Quilt", "OptiFine"])
 
 
 class JavaPolicyTests(unittest.TestCase):

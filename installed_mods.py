@@ -511,12 +511,13 @@ def _update_kv_file(path: str, updates: dict[str, str], prefix: str = ".shader_"
         raise
 
 
-def read_active_shader(profile_root: str) -> str | None:
-    """Read active shader pack from config/iris.properties (Iris/Oculus) or optionsshaders.txt (OptiFine)."""
+def read_active_shader(profile_root: str, optifine: bool = False) -> str | None:
+    """Read active shader pack from config/iris.properties (Iris/Oculus) or optionsshaders.txt (OptiFine).
+    `optifine`: the profile's engine is OptiFine, so an iris.properties left there is ignored."""
     if not profile_root:
         return None
     iris_path = os.path.join(profile_root, "config", "iris.properties")
-    if os.path.isfile(iris_path):
+    if not optifine and os.path.isfile(iris_path):
         props = _parse_kv_file(iris_path)
         if props.get("enableShaders", "").lower() != "true":
             return None
@@ -532,11 +533,11 @@ def read_active_shader(profile_root: str) -> str | None:
     return None
 
 
-def set_active_shader(profile_root: str, shader_name: str | None) -> str:
+def set_active_shader(profile_root: str, shader_name: str | None, optifine: bool = False) -> str:
     """Atomically enable/disable a shader in config/iris.properties (Iris/Oculus) or optionsshaders.txt (OptiFine)."""
     iris_path = os.path.join(profile_root, "config", "iris.properties")
     optifine_path = os.path.join(profile_root, "optionsshaders.txt")
-    if os.path.isfile(optifine_path) and not os.path.isfile(iris_path):
+    if optifine or (os.path.isfile(optifine_path) and not os.path.isfile(iris_path)):
         _update_kv_file(optifine_path, {"shaderPack": shader_name or "OFF"}, prefix=".optionsshaders_")
         return optifine_path
     if shader_name:
@@ -1211,7 +1212,7 @@ class ShaderPackItemWidget(_PackItemWidget):
         }
 
     def _switch(self, root, on):
-        set_active_shader(root, self.name if on else None)
+        set_active_shader(root, self.name if on else None, optifine=(self.parent_panel.pdata or {}).get("loader") == "optifine")
         self.parent_panel._sync_active_shader_rows(self.name if on else None)  # only one shader is on at a time
 
     def _refresh_list(self):
@@ -2493,7 +2494,7 @@ class InstalledModsPanel(QWidget):
             item.setFlags(Qt.NoItemFlags)
             self.shader_list.addItem(item)
             return
-        active_name = read_active_shader(self._get_profile_root())
+        active_name = read_active_shader(self._get_profile_root(), optifine=(self.pdata or {}).get("loader") == "optifine")
         for name, path, size_text in entries:
             item = QListWidgetItem(self.shader_list)
             item.setSizeHint(QSize(100, _MOD_ROW_HEIGHT))

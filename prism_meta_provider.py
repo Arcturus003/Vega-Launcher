@@ -158,6 +158,7 @@ class PrismMetaProvider:
             ("NeoForge", "neoforge"),
             ("Forge", "forge"),
             ("Quilt", "quilt"),
+            ("OptiFine", "optifine"),
         ]
         return [c for c in candidates if mc_versions.is_loader_supported_for_version(c[1], mc_version)] + [vanilla]
 

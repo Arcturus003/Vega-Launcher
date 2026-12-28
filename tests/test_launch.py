@@ -87,6 +87,8 @@ class LaunchPipelineTests(unittest.TestCase):
         self.assertEqual(self.p.detect_loader_type("neoforge-21.1.77"), "neoforge")
         self.assertEqual(self.p.detect_loader_type("1.20.1-forge-47.4.0"), "forge")
         self.assertEqual(self.p.detect_loader_type("1.21"), "vanilla")
+        self.assertTrue(self.p.is_loader_version("1.20.1-OptiFine_HD_U_I6"))
+        self.assertEqual(self.p.detect_loader_type("1.20.1-OptiFine_HD_U_I6"), "optifine")
 
     def test_launch_spawns_process_in_game_dir(self):
         proc = mock.Mock(pid=4321)
@@ -305,7 +307,7 @@ class EngineInstallDialogTests(unittest.TestCase):
         from engine_installer import EngineInstallDialog
         d = EngineInstallDialog({"name": "P", "version": "1.20.1", "loader": "neoforge"}, "p", self.main)
         items = [d.engine_combo.itemText(i) for i in range(d.engine_combo.count())]
-        self.assertEqual(items, ["Fabric", "Forge", "Quilt"])
+        self.assertEqual(items, ["Fabric", "Forge", "Quilt", "OptiFine"])
         self.assertEqual(d.engine_combo.currentText(), "Forge")
         d.deleteLater()
 

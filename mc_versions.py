@@ -22,6 +22,11 @@ _SNAPSHOT_ID_RE = re.compile(r'(?:(?:fabric|quilt)-loader-\d[\w.+]*(?:-(?:alpha|
 # Releases Forge skipped.
 _NO_FORGE = {"1.21.2", "1.20.5", "1.17", "1.16", "1.14.1", "1.14", "1.13.1", "1.13", "1.11.1", "1.10.1", "1.9.3", "1.9.2",
              "1.9.1", "1.8.7", "1.8.6", "1.8.5", "1.8.4", "1.8.3", "1.8.2", "1.8.1"}
+# Releases OptiFine skipped.
+_NO_OPTIFINE = {"26.1.1", "26.1", "1.21.5", "1.21.2", "1.20.5", "1.20.3", "1.16", "1.15.1", "1.15", "1.14.1", "1.14", "1.11.1",
+                "1.10.1", "1.9.3", "1.9.1", "1.8.7", "1.8.6", "1.8.5", "1.8.4", "1.8.3", "1.8.2", "1.8.1",
+                "1.7.9", "1.7.8", "1.7.7", "1.7.6", "1.7.5", "1.7.4", "1.7.3"}
+_LOADER_TITLES = {"neoforge": "NeoForge", "optifine": "OptiFine"}
 
 
 def extract_base_version(ver_str: Optional[str], default: Optional[str] = "1.20.1") -> Optional[str]:
@@ -80,11 +85,11 @@ def is_loader_supported_for_version(loader: str, mc_version: str) -> bool:
     base = extract_base_version(mc_version) or mc_version
     ver = parse_mc_semver(base)
     norm = (loader or "").lower().strip()
-    if norm not in ("fabric", "quilt", "forge", "neoforge"):
+    if norm not in ("fabric", "quilt", "forge", "neoforge", "optifine"):
         return True
     if _SNAPSHOT_ID_RE.fullmatch(base):
         # The Fabric installer cannot handle the space in "1.14 Pre-Release 5" and "3D Shareware v1.34".
-        if norm in ("forge", "neoforge") or " " in base or re.match(r"[abc]\d|rd-|inf-", base):
+        if norm in ("forge", "neoforge", "optifine") or " " in base or re.match(r"[abc]\d|rd-|inf-", base):
             return False
         week = _weekly(base)
         if week:
@@ -92,14 +97,20 @@ def is_loader_supported_for_version(loader: str, mc_version: str) -> bool:
         return _at_least(ver, 14) if norm == "fabric" else _at_least(ver, 15)
     if norm == "neoforge":
         return _at_least(ver, 20, 2)  # NeoForge branched off at 1.20.2
+    if norm == "optifine":
+        return base not in _NO_OPTIFINE and _at_least(ver, 7, 2)
     if norm == "forge":
         # minecraft_launcher_lib leaves out the game and Forge jars of older installers, so those never start.
         return base not in _NO_FORGE and _at_least(ver, 7, 10)
     return _at_least(ver, 14, 0 if norm == "fabric" else 4)
 
 
+def loader_title(loader: str) -> str:
+    return _LOADER_TITLES.get(loader.lower(), loader.capitalize())
+
+
 def get_supported_loaders(mc_version: str) -> list[str]:
-    return [name for name in ("Fabric", "Forge", "NeoForge", "Quilt") if is_loader_supported_for_version(name, mc_version)]
+    return [name for name in ("Fabric", "Forge", "NeoForge", "Quilt", "OptiFine") if is_loader_supported_for_version(name, mc_version)]
 
 
 def required_java_major(mc_version: Optional[str]) -> int:

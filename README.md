@@ -38,7 +38,7 @@ Most launchers either hide everything (and break when a pack needs something spe
 ### ▶ Play — Profiles
 <img src="assets/screenshots/profiles.jpg" alt="Profiles tab" width="100%">
 
-- Vanilla, Fabric, Quilt, Forge and NeoForge profiles, each with its own loader version.
+- Vanilla, Fabric, Quilt, Forge, NeoForge and OptiFine profiles, each with its own loader version.
 - Installed content panel with **Mods, Resource Packs, Shaders, Worlds, Screenshots and Logs·Crash** tabs.
 - Turn mods on and off, spot **conflicting mods** at a glance, and open any folder in one click.
 - **Shaders tab:** see which shader pack is active and switch it (writes Iris/Oculus or OptiFine settings for you).

@@ -168,6 +168,7 @@ class _FakeBackend:
     install_quilt = _loader("quilt")
     install_forge = _loader("forge")
     install_neoforge = _loader("neoforge")
+    install_optifine = _loader("optifine")
 
 
 class RuntimeProvisionerTests(unittest.TestCase):

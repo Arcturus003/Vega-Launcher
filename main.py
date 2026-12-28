@@ -47,6 +47,7 @@ from server_widget import ServerWidget
 from sound_manager import SoundManager
 from particle_overlay import ParticleOverlay
 from launch_pipeline import GameLaunchPipeline
+from mc_versions import loader_title
 from auth_vault import DEFAULT_AUTH_VAULT
 import theme_manager
 
@@ -1235,7 +1236,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
                     self.hero_icon_lbl.setText(disp_icon)
                 disp_v = str(pdata['version']).replace("fabric-loader-", "fabric-")
                 self.hero_badge_ver.setText(f"v {disp_v}")
-                self.hero_badge_loader.setText(self.active_profile_loader.capitalize() if self.active_profile_loader else "Vanilla")
+                self.hero_badge_loader.setText(loader_title(self.active_profile_loader) if self.active_profile_loader else "Vanilla")
                 self.hero_badge_ram.setText(f"{pdata.get('ram', 4096)} MB")
                 if playtime > 0:
                     self.hero_badge_play.setText(tx(f"{hours}h {mins}m", f"{hours}s {mins}dk"))
@@ -1393,7 +1394,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         loader = (loader or "fabric").lower().strip()
         mc_version = RuntimeProvisioner.extract_base_version(mc_version, default=mc_version)
         if not RuntimeProvisioner.is_loader_supported_for_version(loader, mc_version):
-            loader_disp = "NeoForge" if loader == "neoforge" else loader.capitalize()
+            loader_disp = loader_title(loader)
             QMessageBox.warning(
                 self,
                 tx("Incompatible Engine", "Uyumsuz Motor"),
@@ -1415,15 +1416,15 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
             if hasattr(self, "sound_mgr") and self.sound_mgr:
                 self.sound_mgr.play_levelup()
             self.statusBar().showMessage(
-                tx(f"{loader.capitalize()} engine ready ({existing})", f"{loader.capitalize()} motoru hazır ({existing})"),
+                tx(f"{loader_title(loader)} engine ready ({existing})", f"{loader_title(loader)} motoru hazır ({existing})"),
                 4000
             )
             return
 
-        loader_title = loader.capitalize() if loader != "neoforge" else "NeoForge"
+        engine_name = loader_title(loader)
 
         progress_dlg = QProgressDialog(
-            tx(f"Downloading and installing {loader_title} {mc_version} engine...", f"{loader_title} {mc_version} oyun motoru indiriliyor ve kuruluyor..."),
+            tx(f"Downloading and installing {engine_name} {mc_version} engine...", f"{engine_name} {mc_version} oyun motoru indiriliyor ve kuruluyor..."),
             tx("Cancel", "İptal"),
             0,
             100,
@@ -1466,7 +1467,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
                         self.profile_list.setCurrentItem(item)
                         self.on_profile_selected()
                 self.statusBar().showMessage(
-                    tx(f"{loader_title} {result} ready!", f"{loader_title} {result} hazır!"),
+                    tx(f"{engine_name} {result} ready!", f"{engine_name} {result} hazır!"),
                     5000
                 )
                 QMessageBox.information(

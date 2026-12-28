@@ -360,9 +360,9 @@ class PrismImportTests(unittest.TestCase):
 class MetaProviderTests(unittest.TestCase):
     def test_compatible_loaders_follow_version_rules(self):
         keys = lambda v: [k for _, k in PrismMetaProvider.get_compatible_loaders(v, lang="en")]  # noqa: E731
-        self.assertEqual(keys("1.20.1"), ["fabric", "forge", "quilt", "vanilla"])  # NeoForge starts at 1.20.2
-        self.assertEqual(keys("1.20.2"), ["fabric", "neoforge", "forge", "quilt", "vanilla"])
-        self.assertEqual(keys("1.12.2"), ["forge", "vanilla"])
+        self.assertEqual(keys("1.20.1"), ["fabric", "forge", "quilt", "optifine", "vanilla"])  # NeoForge starts at 1.20.2
+        self.assertEqual(keys("1.20.2"), ["fabric", "neoforge", "forge", "quilt", "optifine", "vanilla"])
+        self.assertEqual(keys("1.12.2"), ["forge", "optifine", "vanilla"])
         self.assertIn("forge", keys("26.1"))
         self.assertEqual(keys("b1.7.3"), ["vanilla"])
 

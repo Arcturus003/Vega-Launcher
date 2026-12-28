@@ -183,7 +183,7 @@ class LaunchFlowMixin:
             # started vanilla Minecraft without the profile's mods.
             loader = (pdata.get("loader") or "").lower()
             needs_engine = False
-            if loader in ("fabric", "forge", "neoforge", "quilt") and not self.launch_pipeline.is_loader_version(version):
+            if loader in ("fabric", "forge", "neoforge", "quilt", "optifine") and not self.launch_pipeline.is_loader_version(version):
                 engine = self._find_installed_engine_version(version, loader)
                 if engine:
                     version = engine
@@ -221,7 +221,7 @@ class LaunchFlowMixin:
             eff_loader = cur_ver = ""
             if not needs_engine and self.launch_pipeline.is_loader_version(version) and self.launch_pipeline.is_engine_installed(version):
                 from mod_compat import platform_versions
-                eff_loader = loader if loader in ("fabric", "forge", "neoforge", "quilt") else self.launch_pipeline.detect_loader_type(version)
+                eff_loader = loader if loader in ("fabric", "forge", "neoforge", "quilt", "optifine") else self.launch_pipeline.detect_loader_type(version)
                 cur_ver = next((v for v in platform_versions(eff_loader, version).values() if v), "")
 
             if hasattr(self, 'action_bar'):

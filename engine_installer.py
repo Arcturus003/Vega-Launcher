@@ -112,6 +112,8 @@ class EngineInstallDialog(QDialog):
                 self.hint_lbl.setText(tx("Next-gen modern Forge engine for 1.20.2+.", "1.20.2+ için modern mimarili yeni nesil Forge motoru."))
             elif ldr == "quilt":
                 self.hint_lbl.setText(tx("Runs Quilt mods and most Fabric mods.", "Quilt modlarını ve çoğu Fabric modunu çalıştırır."))
+            elif ldr == "optifine":
+                self.hint_lbl.setText(tx("Higher FPS and shaders; does not load .jar mods.", "Daha yüksek FPS ve shader desteği; .jar modları çalıştırmaz."))
             else:
                 self.hint_lbl.setText("")
 

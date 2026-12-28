@@ -6,6 +6,7 @@ import os
 import re
 import time
 from i18n import tx
+from mc_versions import loader_title
 from net import requests
 
 _LAST_OPEN_TIMES: dict[str, float] = {}
@@ -455,7 +456,7 @@ class ActionBar(QFrame):
     def set_profile_badges(self, version_str, loader_str, ram_mb):
         disp_v = str(version_str).replace("fabric-loader-", "fabric-") if version_str else "--"
         self.badge_ver.setText(f"v {disp_v}")
-        self.badge_loader.setText(str(loader_str).capitalize() if loader_str else "Vanilla")
+        self.badge_loader.setText(loader_title(str(loader_str)) if loader_str else "Vanilla")
         self.badge_ram.setText(f"{ram_mb} MB" if ram_mb else "-- MB")
         has_v = bool(version_str)
         has_l = bool(loader_str or version_str)

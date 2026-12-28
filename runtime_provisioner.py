@@ -62,7 +62,7 @@ def get_required_jvm_info(mc_version: Optional[str], mc_dir: Optional[str] = Non
 class RuntimeSpec:
     """Typed specification for a Minecraft client or server runtime environment."""
     mc_version: str
-    loader: str = "vanilla"  # "vanilla", "fabric", "quilt", "forge", "neoforge", "purpur"
+    loader: str = "vanilla"  # "vanilla", "fabric", "quilt", "forge", "neoforge", "optifine", "purpur"
     loader_version: Optional[str] = None
     is_server: bool = False
 
@@ -299,11 +299,22 @@ class DefaultClientInstallerBackend:
             installed_ver = neo.get_installed_version(mc_version, clean_loader)
         return installed_ver if installed_ver else f"neoforge-{clean_loader}"
 
+    def install_optifine(
+        self,
+        mc_version: str,
+        mc_dir: str,
+        loader_version: Optional[str] = None,
+        callback: Optional[dict] = None,
+        java: Optional[str] = None,
+    ) -> str:
+        import optifine_installer
+        return optifine_installer.install(mc_version, mc_dir, loader_version, callback, java, self.install_vanilla)
+
 
 class RuntimeProvisioner:
     """
     Deep module responsible for runtime detection, client engine installation
-    (Vanilla, Fabric, Quilt, Forge, NeoForge), and server software provisioning
+    (Vanilla, Fabric, Quilt, Forge, NeoForge, OptiFine), and server software provisioning
     (Purpur, Fabric, Forge, NeoForge).
     """
     def __init__(self, installer_backend=None, mc_dir: Optional[str] = None):
@@ -700,6 +711,7 @@ class RuntimeProvisioner:
             "quilt": ("Quilt", self.backend.install_quilt),
             "forge": ("Forge", self.backend.install_forge),
             "neoforge": ("NeoForge", self.backend.install_neoforge),
+            "optifine": ("OptiFine", self.backend.install_optifine),
         }
         if loader not in installers:  # vanilla, and unknown loaders fall back to it
             if on_progress:
