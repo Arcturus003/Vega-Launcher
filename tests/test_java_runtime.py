@@ -384,6 +384,40 @@ class ForgeServerUpgradeTests(unittest.TestCase):
                         mock.patch.object(runtime_provisioner.DEFAULT_JAVA_PROVISIONER, "find_system_compatible_java", return_value="system"):
                     self.assertEqual(RuntimeProvisioner(mc_dir=d).ensure_java_runtime("1.20.1", d), want)
 
+    @unittest.skipUnless(os.name == "nt", "chmod is needed elsewhere")
+    def test_java_download_does_not_run_chmod_on_windows(self):
+        # With Git's Unix tools on PATH each call opened a terminal window
+        import subprocess
+        import minecraft_launcher_lib.runtime as rt
+        comp, plat = "java-runtime-gamma", rt._get_jvm_platform_string()
+        exe = {"type": "file", "executable": True, "downloads": {"raw": {"url": "u", "sha1": "s"}}}
+        reply = mock.Mock(json=mock.Mock(side_effect=lambda: {  # one body serves both manifests
+            plat: {comp: [{"manifest": {"url": "u"}, "version": {"name": "17"}}]}, "files": {"bin/java.exe": exe}}))
+        java = runtime_provisioner.DEFAULT_JAVA_PROVISIONER
+
+        def play(d):
+            RuntimeProvisioner(mc_dir=d).ensure_java_runtime("1.20.1", d)
+
+        def install(d):
+            with mock.patch("minecraft_launcher_lib.install.install_minecraft_version",
+                            side_effect=lambda version, mc, callback=None: rt.install_jvm_runtime(comp, mc)):
+                runtime_provisioner.DefaultClientInstallerBackend().install_vanilla("1.20.1", d)
+
+        for start in (play, install):
+            with self.subTest(start.__name__), tempfile.TemporaryDirectory() as d, \
+                    mock.patch.object(rt, "subprocess", subprocess), \
+                    mock.patch.object(runtime_provisioner, "_NATIVES_PATCHED", False), \
+                    mock.patch.dict(os.environ, {"APPDATA": d}), \
+                    mock.patch.object(rt.requests, "get", return_value=reply), \
+                    mock.patch.object(rt, "download_file", side_effect=lambda url, path, **kw: _touch(path)), \
+                    mock.patch("runtime_provisioner.get_required_jvm_info", return_value=(comp, 17)), \
+                    mock.patch.object(java, "find_portable_temurin", return_value=None), \
+                    mock.patch.object(java, "find_system_compatible_java", return_value=None), \
+                    mock.patch("subprocess.run") as run:
+                start(d)
+                self.assertTrue(os.path.isfile(os.path.join(d, "runtime", comp, plat, comp, "bin", "java.exe")))
+                run.assert_not_called()
+
 
 class ServerRuntimeDetectionTests(unittest.TestCase):
     """Forge/NeoForge installers leave run.bat + libraries/, no versioned server jar; the game version

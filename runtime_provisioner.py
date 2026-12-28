@@ -11,6 +11,7 @@ import urllib.request
 from dataclasses import dataclass
 from functools import cmp_to_key
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Callable, Optional
 
 from PySide6.QtCore import QThread, Signal
@@ -155,6 +156,15 @@ def ensure_safe_natives_extraction() -> None:
     except Exception:
         pass
     _ensure_default_http_timeout()
+    _skip_chmod_on_windows()
+
+
+def _skip_chmod_on_windows() -> None:
+    """minecraft_launcher_lib runs `chmod +x` on each executable file of a downloaded Java. Windows does not
+    need it, and where chmod.exe is on PATH (Git's Unix tools) every call opened a terminal window."""
+    if os.name == "nt":
+        import minecraft_launcher_lib.runtime as rt
+        rt.subprocess = SimpleNamespace(run=lambda *args, **kwargs: None)  # chmod is that module's only use of it
 
 
 def _patch_neoforge_versions() -> None:
@@ -648,6 +658,7 @@ class RuntimeProvisioner:
         if callback and "setStatus" in callback:
             callback["setStatus"](status_msg)
 
+        _skip_chmod_on_windows()
         try:
             rt.install_jvm_runtime(component, target_mc_dir, callback=callback)
         except Exception as dl_err:
