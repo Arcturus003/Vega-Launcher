@@ -305,6 +305,23 @@ class DependencyTests(_Tmp):
 
 
 class LatestFileTests(unittest.TestCase):
+    def test_update_check_prefers_releases_and_never_goes_back(self):
+        def v(name, kind, day):
+            return {"version_number": name, "version_type": kind, "date_published": f"2026-01-0{day}", "loaders": ["fabric"],
+                    "game_versions": ["1.21.1"], "files": [{"url": "u", "filename": name, "hashes": {"sha1": name}}]}
+        old, release, beta = v("1.0", "release", 1), v("1.1", "release", 2), v("1.2", "beta", 3)
+        for current, newest_release, want in ((old, release, "1.1"), (release, release, None), (v("1.2-a", "alpha", 3), release, None),
+                                              (v("1.1-b", "beta", 1), release, "1.1"), (v("0.9", "beta", 1), None, "1.2")):
+            with tempfile.TemporaryDirectory() as d, mock.patch.object(mm, "_sha1_file", return_value=current["version_number"]):
+                open(os.path.join(d, "m.jar"), "w").close()
+                h = current["version_number"]
+                api = mock.Mock()
+                api.check_version_updates.side_effect = lambda hashes, version_types=None, **_: (
+                    {h: beta} if not version_types else {h: newest_release} if newest_release else {})
+                api.get_versions_by_hashes.return_value = {h: current}
+                got = mm.find_mod_update_files(d, ["m.jar"], "fabric", "1.21.1", api=api)
+            self.assertEqual(got.get("m.jar", {}).get("version"), want, h)
+
     def test_release_wins_over_a_newer_beta(self):
         def v(vid, kind):
             return {"id": vid, "version_type": kind, "files": [{"filename": vid, "url": "u"}]}
@@ -618,7 +635,9 @@ class ModpackTests(_Tmp):
             return reply
         with mock.patch.object(mm.CurseForgeAPI, "_get", side_effect=get):
             hits = mm.CurseForgeAPI.search_projects("", "modpack", limit=72)
+            last = mm.CurseForgeAPI.search_projects("", "modpack", limit=24, offset=9984)
         self.assertEqual([h["id"] for h in hits], [str(i) for i in range(72)])
+        self.assertEqual((last[0]["id"], len(last)), ("9984", 16))  # the API refuses to go past 10000
 
     def test_every_loader_is_read_from_both_pack_formats(self):
         for name, key in (("fabric", "fabric-loader"), ("quilt", "quilt-loader"), ("neoforge", "neoforge"), ("forge", "forge"), ("", "")):

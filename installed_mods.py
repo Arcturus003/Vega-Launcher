@@ -2220,10 +2220,10 @@ class InstalledModsPanel(QWidget):
     def _profile_target(self):
         """(loader, Minecraft version) of the open profile."""
         from mod_manager import detect_profile_loader
-        from runtime_provisioner import RuntimeProvisioner
+        from mc_versions import extract_base_version
         pdata = self.pdata
         return (detect_profile_loader(pdata) or "",
-                pdata.get("game_version") or RuntimeProvisioner.extract_base_version(pdata.get("version"), default=None) or "")
+                pdata.get("game_version") or extract_base_version(pdata.get("version"), default=None) or "")
 
     def _start_update_check(self, mods, gen):
         self._updates = {}

@@ -52,7 +52,7 @@ Most launchers either hide everything (and break when a pack needs something spe
 - **Pack of the Week:** a carousel of five popular, recently updated modpacks that changes every week.
 - Detail panel with gallery, download counts, version picker and an **Open in browser** link.
 - Install straight into the profile you choose; already installed items are badged.
-- "Show more" loads up to 96 Modrinth results per search.
+- Numbered pages (1 2 3 …) to browse every result.
 
 ### 🖥 Manage — My Server
 - One-click server setup for **Purpur (plugins), Fabric, Forge and NeoForge**, with the right Java picked automatically.

@@ -16,7 +16,7 @@ from typing import Callable, Optional, Sequence
 
 from net import requests, save_response
 from PySide6.QtCore import QThread, Signal
-from curseforge_api import CurseForgeAPI
+from curseforge_api import CurseForgeAPI, SearchHits
 from i18n import tx, is_en
 from version_info import __version__
 
@@ -37,16 +37,16 @@ def detect_profile_loader(pdata: Optional[dict]) -> Optional[str]:
 def detect_profile_game_version(pdata: Optional[dict]) -> Optional[str]:
     if not pdata or not isinstance(pdata, dict):
         return None
-    from runtime_provisioner import RuntimeProvisioner
+    from mc_versions import extract_base_version
     ver = str(pdata.get("game_version") or "").strip()
     if ver:
-        clean = RuntimeProvisioner.extract_base_version(ver, default=ver)
+        clean = extract_base_version(ver, default=ver)
         if clean:
             return clean
     ver_str = pdata.get("version")
     if not ver_str:
         return None
-    return RuntimeProvisioner.extract_base_version(ver_str, default=None)
+    return extract_base_version(ver_str, default=None)
 
 
 @dataclass(frozen=True)
@@ -501,20 +501,22 @@ class ModrinthAPI:
         return response.json()
 
     @staticmethod
-    def check_version_updates(file_hashes, loaders=None, game_versions=None, algorithm="sha1"):
+    def check_version_updates(file_hashes, loaders=None, game_versions=None, algorithm="sha1", version_types=None):
         """{hash: latest compatible version} via /version_files/update. Raises on network/API errors."""
         payload = {"hashes": list(file_hashes), "algorithm": algorithm}
         if loaders:
             payload["loaders"] = list(loaders)
         if game_versions:
             payload["game_versions"] = list(game_versions)
+        if version_types:
+            payload["version_types"] = list(version_types)
         # Short timeouts: this runs in a worker the app waits for on quit.
         response = ModrinthAPI._post(f"{ModrinthAPI.BASE_URL}/version_files/update", json=payload, timeout=(5, 10))
         response.raise_for_status()
         return response.json()
 
     @staticmethod
-    def search_projects(query, project_type="mod", index="relevance", limit=12, version=None, loader=None, category=None):
+    def search_projects(query, project_type="mod", index="relevance", limit=12, version=None, loader=None, category=None, offset=0):
         url = f"{ModrinthAPI.BASE_URL}/search"
         facets = [[f"project_type:{project_type}"]]
         if version:
@@ -533,12 +535,14 @@ class ModrinthAPI:
             "query": query,
             "index": index,
             "limit": limit,
+            "offset": offset,
             "facets": json.dumps(facets),
         }
         try:
             r = ModrinthAPI._get(url, params=params, timeout=10)
             r.raise_for_status()
-            return r.json().get("hits", [])
+            body = r.json()
+            return SearchHits(body.get("hits", []), body.get("total_hits") or 0)
         except Exception as e:
             print(f"Modrinth API Hatası: {e}")
             return None
@@ -670,6 +674,7 @@ class ContentCatalog:
         index: str = "relevance",
         limit: int = 12,
         category: Optional[str] = None,
+        offset: int = 0,
     ):
         ldr = list(policy.effective_loaders) if policy.effective_loaders else None
         if ldr and len(ldr) == 1:
@@ -682,6 +687,7 @@ class ContentCatalog:
             version=policy.game_version,
             loader=ldr,
             category=category,
+            offset=offset,
         )
 
     def fetch_project_view(self, project_id: str, policy: CompatibilityPolicy) -> Optional[dict]:
@@ -1370,8 +1376,10 @@ class ModrinthSearchThread(QThread):
         *,
         game_version: Optional[str] = None,
         catalog: Optional[ContentCatalog] = None,
+        offset: int = 0,
     ):
         super().__init__()
+        self.offset = offset
         self.query = query
         self.project_type = project_type
         self.index = index
@@ -1396,6 +1404,7 @@ class ModrinthSearchThread(QThread):
                 index=self.index,
                 limit=self.limit,
                 category=self.category,
+                offset=self.offset,
             )
             self.search_finished.emit(results)
         except Exception:
@@ -1723,6 +1732,17 @@ def find_mod_update_files(mods_dir: str, filenames: list[str], loader: str, mc_v
     if not hash_to_name or (is_cancelled and is_cancelled()):
         return {}
     latest = api.check_version_updates(list(hash_to_name), loaders=loaders, game_versions=[mc_version], algorithm="sha1") or {}
+    # Same rule as pick_pack_version: a release wins over a newer alpha/beta, but nobody is sent back to an older one
+    pre = [h for h, ver in latest.items() if (ver or {}).get("version_type", "release") != "release"]
+    if pre and not (is_cancelled and is_cancelled()):
+        releases = api.check_version_updates(pre, loaders=loaders, game_versions=[mc_version], algorithm="sha1",
+                                             version_types=["release"]) or {}
+        current = api.get_versions_by_hashes(list(releases), algorithm="sha1") if releases else {}
+        for h, release in releases.items():
+            if (current.get(h) or {}).get("date_published", "") <= release.get("date_published", ""):
+                latest[h] = release
+            else:
+                del latest[h]
     updates: dict[str, dict[str, str]] = {}
     for h, ver in latest.items():
         files = (ver or {}).get("files") or []

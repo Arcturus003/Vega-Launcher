@@ -73,6 +73,13 @@ CATEGORY_MAPS = {
 }
 
 
+class SearchHits(list):
+    """One page of search results; `total` counts the hits on every page."""
+    def __init__(self, hits=(), total=0):
+        super().__init__(hits)
+        self.total = total
+
+
 class CurseForgeAPI:
     """
     CurseForge Core / Eternal API client duck-typed to match ModrinthAPI interface
@@ -108,7 +115,8 @@ class CurseForgeAPI:
         version: Optional[str] = None,
         loader: Optional[str | Sequence[str]] = None,
         category: Optional[str] = None,
-    ) -> Optional[list[dict]]:
+        offset: int = 0,
+    ) -> Optional[SearchHits]:
         url = f"{BASE_URL}/mods/search"
         class_id = CLASS_IDS.get(project_type, 6)
         sort_field = SORT_FIELDS.get(index, 1)
@@ -138,11 +146,15 @@ class CurseForgeAPI:
 
         try:
             data = []
-            for start in range(0, limit, 50):  # one request returns at most 50
-                size = min(50, limit - start)
+            total = 0
+            end = min(offset + limit, 10000)  # the API refuses anything past its 10000th result
+            for start in range(offset, end, 50):  # one request returns at most 50
+                size = min(50, end - start)
                 r = cls._get(url, params={**params, "index": start, "pageSize": size}, timeout=12)
                 r.raise_for_status()
-                page = r.json().get("data", [])
+                body = r.json()
+                page = body.get("data", [])
+                total = (body.get("pagination") or {}).get("totalCount") or 0
                 data += page
                 if len(page) < size:
                     break
@@ -154,7 +166,7 @@ class CurseForgeAPI:
         if q and index == "relevance":  # sorted by popularity: the pack typed by name must not sit below bigger ones
             data.sort(key=lambda m: not str(m.get("name") or "").lower().startswith(q))
 
-        results = []
+        results = SearchHits(total=total)
         for m in data:
             mid = str(m["id"])
             authors = m.get("authors") or []

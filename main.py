@@ -43,13 +43,13 @@ from installed_mods import InstalledModsPanel, _thread_alive, mod_list_theme_qss
 from card_widget import CardWidget
 from settings_page import SettingsPageMixin
 from launch_flow import LaunchFlowMixin
-from runtime_provisioner import RuntimeProvisioner, RuntimeSpec, RuntimeInstallThread
+from runtime_provisioner import RuntimeSpec, RuntimeInstallThread
 from profile_store import ProfileAndConfigStore, DEFAULT_SETTINGS, ProfileSessionManager
 from server_widget import ServerWidget
 from sound_manager import SoundManager
 from particle_overlay import ParticleOverlay
 from launch_pipeline import GameLaunchPipeline
-from mc_versions import loader_title
+from mc_versions import extract_base_version, is_loader_supported_for_version, loader_title
 from auth_vault import DEFAULT_AUTH_VAULT
 import theme_manager
 
@@ -1211,10 +1211,9 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
             return
         self._active_selected_profile_id = pid if pdata else None
         if pdata:
-            from runtime_provisioner import RuntimeProvisioner
             self.active_profile_version = (
                 pdata.get('game_version')
-                or RuntimeProvisioner.extract_base_version(pdata.get('version'), default=None)
+                or extract_base_version(pdata.get('version'), default=None)
                 or pdata.get('version')
             )
             self.active_profile_loader = self.get_active_profile_loader(pdata)
@@ -1394,8 +1393,8 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
     def install_engine_for_profile(self, profile_id, mc_version, loader="fabric", loader_version=None):
         lang = (getattr(self, "settings", {}) or {}).get("language", "tr")
         loader = (loader or "fabric").lower().strip()
-        mc_version = RuntimeProvisioner.extract_base_version(mc_version, default=mc_version)
-        if not RuntimeProvisioner.is_loader_supported_for_version(loader, mc_version):
+        mc_version = extract_base_version(mc_version, default=mc_version)
+        if not is_loader_supported_for_version(loader, mc_version):
             loader_disp = loader_title(loader)
             QMessageBox.warning(
                 self,
@@ -1509,7 +1508,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
 
             raw_version = data['version']
             loader_type = (data.get('loader') or 'fabric').lower()
-            base_mc_version = RuntimeProvisioner.extract_base_version(raw_version, default=raw_version)
+            base_mc_version = extract_base_version(raw_version, default=raw_version)
 
             if data.get("imported_path"):
                 profile_path = data["imported_path"]

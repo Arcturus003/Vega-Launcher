@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QForm
 from PySide6.QtCore import Qt, QThread, Signal, QSize
 from PySide6.QtGui import QColor, QFontDatabase
 
-from runtime_provisioner import RuntimeProvisioner
+from mc_versions import extract_base_version
 from sound_manager import SoundManager
 from auth_vault import AuthenticationVault
 import theme_manager
@@ -956,7 +956,7 @@ class AddProfileDialog(QDialog):
         if os.path.exists(versions_dir):
             for d in os.listdir(versions_dir):
                 if os.path.isdir(os.path.join(versions_dir, d)):
-                    base_v = RuntimeProvisioner.extract_base_version(d, default=None)
+                    base_v = extract_base_version(d, default=None)
                     if base_v and base_v not in discovered:
                         discovered.append(base_v)
 

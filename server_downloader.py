@@ -4,6 +4,7 @@ from PySide6.QtWidgets import (QDialog, QVBoxLayout, QLabel, QComboBox,
                                QPushButton, QProgressBar, QMessageBox)
 from sound_manager import SoundManager
 from prism_meta_provider import DEFAULT_META_PROVIDER, MetaFetchWorker
+from mc_versions import parse_mc_semver
 from runtime_provisioner import RuntimeProvisioner, DEFAULT_PROVISIONER
 from server_instance import ServerInstance
 from i18n import tx, is_en
@@ -148,7 +149,7 @@ class ServerSoftwareDialog(QDialog):
 
     def _confirm_risky_switch(self, version):
         """Another engine or an older version can delete parts of the world for good: ask first."""
-        cur, parse = self._current, RuntimeProvisioner.parse_mc_semver
+        cur, parse = self._current, parse_mc_semver
         if not cur:
             return True
         other_engine = self.combo_software.currentIndex() != self._engine_index(cur.loader)
@@ -170,7 +171,7 @@ class ServerSoftwareDialog(QDialog):
         """Releases from 1.16.5 up, newest first; the server's own version, or one picked meanwhile, stays selected."""
         picked = self.combo_version.currentText() if self.combo_version.currentIndex() > 0 or self._current else ""
         picked = picked or (self._current.mc_version if self._current else "") or ""
-        parse = RuntimeProvisioner.parse_mc_semver
+        parse = parse_mc_semver
         versions = [v for v in DEFAULT_META_PROVIDER.filter_versions() if parse(v) >= (1, 16, 5)]
         self.combo_version.clear()
         self.combo_version.addItems(sorted(versions, key=parse, reverse=True))

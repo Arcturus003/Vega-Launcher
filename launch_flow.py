@@ -7,7 +7,8 @@ from PySide6.QtWidgets import QDialog, QMessageBox, QProgressDialog
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
 
 from auth_window import MicrosoftLoginDialog
-from runtime_provisioner import RuntimeProvisioner, RuntimeSpec, RuntimeInstallThread
+from mc_versions import extract_base_version
+from runtime_provisioner import RuntimeSpec, RuntimeInstallThread
 from playtime_tracker import PlaytimeTrackerThread
 from profile_dialogs import TokenValidationThread
 import i18n
@@ -292,7 +293,7 @@ class LaunchFlowMixin:
                         # "vanilla" on a profile whose version is a loader id must not reinstall plain vanilla
                         saved_loader = (pdata.get("loader") or "").lower()
                         loader_type = saved_loader if saved_loader not in ("", "vanilla") else self.launch_pipeline.detect_loader_type(version)
-                        base_ver = pdata.get("game_version") or RuntimeProvisioner.extract_base_version(version, default=version)
+                        base_ver = pdata.get("game_version") or extract_base_version(version, default=version)
                         self.install_engine_for_profile(pid, base_ver, loader_type)
                     if hasattr(self, 'action_bar'):
                         self.action_bar.play_btn.setEnabled(True)
@@ -367,7 +368,7 @@ class LaunchFlowMixin:
     def _upgrade_loader_and_launch(self, pid, pdata, options, version, eff_loader, needed, mc_dir, lang):
         """Install the latest build of `eff_loader` for this MC version when a mod requires a newer one, then launch."""
         mod_name, spec = needed
-        base_ver = pdata.get("game_version") or RuntimeProvisioner.extract_base_version(version, default=version)
+        base_ver = pdata.get("game_version") or extract_base_version(version, default=version)
         label = "NeoForge" if eff_loader == "neoforge" else eff_loader.capitalize()
         self.loader_upgrade_thread = RuntimeInstallThread(
             RuntimeSpec(mc_version=base_ver, loader=eff_loader), mc_dir=mc_dir, lang=lang

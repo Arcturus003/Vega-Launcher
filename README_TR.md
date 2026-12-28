@@ -52,7 +52,7 @@ Modpaketlerini tek tıkla kur, her profili ayrı tut, arkadaşların için tek b
 - **Haftanın Paketleri:** her hafta değişen, popüler ve yakın zamanda güncellenmiş beş modpaketlik vitrin.
 - Görseller, indirme sayıları, sürüm seçici ve **Tarayıcıda Aç** bağlantısı içeren detay paneli.
 - Doğrudan seçtiğin profile kur; zaten yüklü olanlar rozetle işaretlenir.
-- "Daha Fazla Göster" ile bir Modrinth aramasında 96 sonuca kadar listele.
+- Numaralı sayfalarla (1 2 3 …) tüm sonuçlarda gezin.
 
 ### 🖥 Yönet — Sunucum
 - **Purpur (eklenti), Fabric, Forge ve NeoForge** için tek tık sunucu kurulumu; doğru Java otomatik seçilir.

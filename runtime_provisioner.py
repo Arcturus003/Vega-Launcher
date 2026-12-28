@@ -27,7 +27,7 @@ def get_required_jvm_info(mc_version: Optional[str], mc_dir: Optional[str] = Non
     Determines the required Mojang JVM runtime component name and Java major version.
     Returns (component_name, major_version), e.g. ('java-runtime-gamma', 17).
     """
-    base_ver = RuntimeProvisioner.extract_base_version(mc_version) or "1.20.1"
+    base_ver = mc_versions.extract_base_version(mc_version) or "1.20.1"
     clean_dir = mc_dir or os.path.join(os.getenv("APPDATA", ""), ".minecraft")
 
     try:
@@ -263,7 +263,7 @@ class DefaultClientInstallerBackend:
         java: Optional[str] = None,
     ) -> str:
         ensure_safe_natives_extraction()
-        if not RuntimeProvisioner.is_loader_supported_for_version("neoforge", mc_version):
+        if not mc_versions.is_loader_supported_for_version("neoforge", mc_version):
             raise Exception(
                 f"NeoForge yalnızca Minecraft 1.20.2 ve üzerini destekler ({mc_version} desteklenmiyor). "
                 f"1.20.1 için lütfen Forge seçin."
@@ -321,12 +321,6 @@ class RuntimeProvisioner:
         self.backend = installer_backend or DefaultClientInstallerBackend()
         self.mc_dir = mc_dir or os.path.join(os.getenv("APPDATA", ""), ".minecraft")
 
-    # Pure version logic lives in mc_versions; kept here because many callers use RuntimeProvisioner.<name>.
-    extract_base_version = staticmethod(mc_versions.extract_base_version)
-    parse_mc_semver = staticmethod(mc_versions.parse_mc_semver)
-    is_loader_supported_for_version = staticmethod(mc_versions.is_loader_supported_for_version)
-    get_supported_loaders = staticmethod(mc_versions.get_supported_loaders)
-
     @staticmethod
     def guess_mc_version_from_mods(mods_dir: str) -> Optional[str]:
         """Most common Minecraft version in mod jar names, if it covers at least 3 jars and 30% of them."""
@@ -351,7 +345,7 @@ class RuntimeProvisioner:
 
         mc_ver = str(pdata.get("game_version") or "")
         if not mc_ver:
-            mc_ver = RuntimeProvisioner.extract_base_version(pdata.get("version"))
+            mc_ver = mc_versions.extract_base_version(pdata.get("version"))
 
         loader_val = str(pdata.get("loader") or "").lower().strip()
         if loader_val in ("fabric", "forge", "neoforge", "quilt"):
