@@ -5,7 +5,9 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
+import time
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
@@ -156,6 +158,7 @@ def ensure_safe_natives_extraction() -> None:
     except Exception:
         pass
     _ensure_default_http_timeout()
+    _retry_library_downloads()
     _skip_chmod_on_windows()
 
 
@@ -199,6 +202,42 @@ def _ensure_default_http_timeout() -> None:
 
     request._vega_default_timeout = True
     requests.Session.request = request
+
+
+def _retry_library_downloads() -> None:
+    """minecraft_launcher_lib asks once per file: one stall (seen with maven.minecraftforge.net) undid a whole
+    modpack install. It also leaves the half-written file, which it takes for a good one when it has no checksum."""
+    import requests
+    from urllib3.exceptions import HTTPError  # the library reads response.raw, so these come through unwrapped
+    from minecraft_launcher_lib import _helper
+    if getattr(_helper.download_file, "_vega_retry", False):
+        return
+
+    def retrying(func, cleanup=lambda *args: None):
+        def call(*args, **kwargs):
+            for wait in (1, 4, None):
+                try:
+                    return func(*args, **kwargs)
+                except (requests.RequestException, HTTPError):
+                    cleanup(*args)
+                    if wait is None:
+                        raise
+                    time.sleep(wait)
+        call._vega_retry = True
+        return call
+
+    def remove_partial(url, path, *_):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+    for name, cleanup in (("download_file", remove_partial), ("get_requests_response_cache", lambda *args: None)):
+        old = getattr(_helper, name)
+        new = retrying(old, cleanup)
+        for module in [m for n, m in sys.modules.items() if n.startswith("minecraft_launcher_lib")]:
+            if getattr(module, name, None) is old:  # each module imported the function by name
+                setattr(module, name, new)
 
 
 class DefaultClientInstallerBackend:
@@ -340,9 +379,10 @@ class RuntimeProvisioner:
             return None
         counts: dict[str, int] = {}
         for name in jars:
-            m = re.search(r"(?<![\d.])(1\.(?:[7-9]|\d{2})(?:\.\d{1,2})?)(?!\.?\d)", name)
-            if m:
-                counts[m.group(1)] = counts.get(m.group(1), 0) + 1
+            # every candidate, not the first: the mod's own version can look like one ("jei-26.1-1.10.2.jar")
+            for v in dict.fromkeys(re.findall(
+                    r"(?<![\d.])((?:1\.(?:[7-9]|\d{2})|" + mc_versions._YEAR + r"\.\d{1,2})(?:\.\d{1,2})?)(?!\.?\d)", name)):
+                counts[v] = counts.get(v, 0) + 1
         if not counts:
             return None
         best = max(counts, key=counts.get)
@@ -943,70 +983,18 @@ class RuntimeProvisioner:
                     except Exception:
                         pass
 
-        # Otomatik Playit.gg İndirme
-        _log(tx("Downloading Playit.gg plugin/mod...", "Playit.gg altyapısı indiriliyor...", lang))
-        try:
-            playit_url = ""
-            dest_folder = ""
-            if "purpur" in software.lower():
-                playit_url = "https://github.com/playit-cloud/playit-minecraft-plugin/releases/latest/download/playit-minecraft-plugin.jar"
-                dest_folder = "plugins"
-            elif any(k in software.lower() for k in ("fabric", "forge", "neoforge")):
-                loader_id = "fabric"
-                if "forge" in software.lower() and "neoforge" not in software.lower():
-                    loader_id = "forge"
-                elif "neoforge" in software.lower():
-                    loader_id = "neoforge"
-
-                req_playit = urllib.request.Request(
-                    f"https://api.modrinth.com/v2/project/playit-companion/version?game_versions=[%22{version}%22]&loaders=[%22{loader_id}%22]",
-                    headers=ModrinthAPI.HEADERS,
-                )
-                with urllib.request.urlopen(req_playit, timeout=15) as playit_resp:
-                    playit_json = json.loads(playit_resp.read().decode("utf-8"))
-                    if playit_json and playit_json[0].get("files"):
-                        files = playit_json[0]["files"]
-                        playit_url = next((f for f in files if f.get("primary")), files[0])["url"]
-                if not playit_url:
-                    _log(tx(f"[WARNING] Playit Companion has no {loader_id} build for Minecraft {version}. For an internet address, "
-                            "run the Playit app (https://playit.gg/download) next to the server and add a Minecraft Java tunnel to port 25565.",
-                            f"[UYARI] Playit Companion'ın Minecraft {version} için {loader_id} sürümü yok. İnternet adresi için sunucuyla birlikte "
-                            "Playit uygulamasını (https://playit.gg/download) çalıştırıp 25565 portuna bir Minecraft Java tüneli ekleyin.", lang))
-                dest_folder = "mods"
-                # Playit Companion on Fabric needs Fabric API; without it every new Fabric server crashed on first start
-                for dep in (playit_json[0].get("dependencies") or []) if playit_json else []:
-                    if dep.get("dependency_type") != "required" or not dep.get("project_id"):
-                        continue
-                    req_dep = urllib.request.Request(
-                        f"https://api.modrinth.com/v2/project/{dep['project_id']}/version?game_versions=[%22{version}%22]&loaders=[%22{loader_id}%22]",
-                        headers=ModrinthAPI.HEADERS,
-                    )
-                    with urllib.request.urlopen(req_dep, timeout=15) as dep_resp:
-                        dep_versions = json.loads(dep_resp.read().decode("utf-8"))
-                    if not dep_versions or not dep_versions[0].get("files"):
-                        raise RuntimeError(f"required dependency {dep['project_id']} has no {loader_id} {version} build")
-                    dep_file = next((f for f in dep_versions[0]["files"] if f.get("primary")), dep_versions[0]["files"][0])
-                    os.makedirs(os.path.join(server_dir, "mods"), exist_ok=True)
-                    # shortcut: same mod detected by file-name stem ("fabric-api-"), upgrade to hash lookup if names diverge
-                    stem = re.split(r'-\d', dep_file["filename"], maxsplit=1)[0].lower() + "-"
-                    if any(n.lower().startswith(stem) for n in os.listdir(os.path.join(server_dir, "mods"))):
-                        continue  # e.g. Fabric API already copied in from an imported client profile
-                    with urllib.request.urlopen(urllib.request.Request(dep_file["url"], headers=ModrinthAPI.HEADERS), timeout=60) as d_resp:
-                        data = d_resp.read()
-                    with open(os.path.join(server_dir, "mods", dep_file["filename"]), "wb") as df:
-                        df.write(data)
-                    _log(tx(f"[INFO] Installed required dependency {dep_file['filename']}.",
-                            f"[BİLGİ] Gerekli bağımlılık kuruldu: {dep_file['filename']}.", lang))
-
-            if playit_url and dest_folder:
-                os.makedirs(os.path.join(server_dir, dest_folder), exist_ok=True)
-                playit_target = os.path.join(server_dir, dest_folder, f"playit-{software.split(' ')[0].lower()}.jar")
-                with requests.get(playit_url, headers=ModrinthAPI.HEADERS, stream=True, timeout=15) as p_resp:
-                    p_resp.raise_for_status()
-                    save_response(p_resp, playit_target)
-                _log(tx("[INFO] Playit.gg installed successfully.", "[BİLGİ] Playit.gg başarıyla kuruldu.", lang))
-        except Exception as pe:
-            _log(tx(f"[WARNING] Could not auto-download Playit.gg: {pe}", f"[UYARI] Playit.gg otomatik indirilemedi: {pe}", lang))
+        # Older launcher versions put a Playit mod here for the previous game version; playit_agent.py replaces it
+        for sub, engine in (("plugins", "purpur"), ("mods", "fabric"), ("mods", "forge"), ("mods", "neoforge")):
+            old_playit = os.path.join(server_dir, sub, f"playit-{engine}.jar")
+            if os.path.exists(old_playit):
+                try:
+                    os.remove(old_playit)
+                    _log(tx("[INFO] Removed the old Playit mod. The launcher asks for permission to use Playit's own program when "
+                            "the server starts; the internet address will be a new one.",
+                            "[BİLGİ] Eski Playit modu kaldırıldı. Sunucu başlarken launcher, Playit'in kendi programı için izin ister; "
+                            "internet adresi değişir.", lang))
+                except OSError as e:
+                    _log(tx(f"[WARNING] The old Playit mod could not be removed: {e}", f"[UYARI] Eski Playit modu kaldırılamadı: {e}", lang))
 
         _prog(100)
         _log(tx("[INFO] Software downloaded and installed successfully!", "[BİLGİ] Yazılım başarıyla indirildi ve kuruldu!", lang))

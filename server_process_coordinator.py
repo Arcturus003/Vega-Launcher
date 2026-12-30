@@ -29,9 +29,6 @@ class ServerProcessCoordinator:
         self._server_dir: Optional[str] = None
         self._thread: Any = None
         self.online_players: set[str] = set()
-        self.detected_tunnel: Optional[str] = None
-        self.playit_ip: Optional[str] = None
-        self.claimed_urls: list[str] = []
         self.saves_finished: int = 0
 
     @property
@@ -45,9 +42,6 @@ class ServerProcessCoordinator:
         """Attach a MinecraftServerThread instance to coordinate."""
         self._thread = server_thread
         self.online_players.clear()
-        self.detected_tunnel = None
-        self.playit_ip = None
-        self.claimed_urls.clear()
         self.saves_finished = 0
         self.parser.reset()
         if server_thread:
@@ -70,7 +64,7 @@ class ServerProcessCoordinator:
             return False
 
     def handle_stdout_line(self, line: str) -> list[ConsoleEvent]:
-        """Feed a stdout line through the parser and update lifecycle state machine for all 8 ConsoleEvent types."""
+        """Feed a stdout line through the parser and update lifecycle state machine."""
         events = self.parser.feed_line(line)
         if (any(m in line for m in ("Saved the game", "Saved the world", "All dimensions are saved"))
                 and not self.parser.is_player_text(line)):
@@ -84,13 +78,6 @@ class ServerProcessCoordinator:
                 self.online_players.add(ev.data)
             elif ev.event_type == "player_left" and ev.data:
                 self.online_players.discard(ev.data)
-            elif ev.event_type == "tunnel_detected" and ev.data:
-                self.detected_tunnel = ev.data
-            elif ev.event_type == "claim_url" and ev.data:
-                if ev.data not in self.claimed_urls:
-                    self.claimed_urls.append(ev.data)
-            elif ev.event_type == "playit_ip" and ev.data:
-                self.playit_ip = ev.data
         return events
 
     def stop(self) -> None:

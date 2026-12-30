@@ -41,6 +41,7 @@ a = Analysis(
         'profile_dialogs',
         'curseforge_api',
         'crash_analyzer',
+        'playit_agent',
         'java_provisioner',
         'prism_instance_importer',
         'prism_meta_provider',

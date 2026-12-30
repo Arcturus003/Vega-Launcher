@@ -9,10 +9,11 @@ import re
 import shutil
 import subprocess
 import sys
-import tarfile
 import urllib.parse
 import urllib.request
 import zipfile
+from collections.abc import Iterable, Iterator
+from itertools import tee
 from typing import Callable, Optional
 
 from PySide6.QtCore import QThread, Signal
@@ -226,6 +227,9 @@ class JavaProvisioner:
         Scans system paths (JAVA_HOME, PATH, Program Files) for a Java runtime
         matching the specific target_major.
         """
+        return self._find_compatible_java(self._system_java_candidates(), target_major)
+
+    def _system_java_candidates(self) -> Iterator[str]:
         candidates: list[str] = []
 
         jh = os.getenv("JAVA_HOME")
@@ -254,6 +258,10 @@ class JavaProvisioner:
             if norm in seen:
                 continue
             seen.add(norm)
+            yield cand
+
+    def _find_compatible_java(self, candidates: Iterable[str], target_major: int) -> Optional[str]:
+        for cand in candidates:
             if self.is_java_compatible(cand, target_major):
                 return cand
 
@@ -277,32 +285,19 @@ class JavaProvisioner:
         """
         req_major = max(self.get_required_java_version(mc_version), min_major)
 
-        effective_custom = custom_java
-        effective_mc_dir = mc_dir
-        if (
-            effective_custom is None
-            and effective_mc_dir
-            and (
-                os.path.isfile(effective_mc_dir)
-                or is_java_executable_name(effective_mc_dir)
-            )
-        ):
-            effective_custom = effective_mc_dir
-            effective_mc_dir = self.default_mc_dir
-
         # 1. Check custom path if provided
         # Only a java/javaw file: "-version" on any other program would run it.
-        if effective_custom and os.path.isfile(effective_custom) and is_java_executable_name(effective_custom):
-            if self.is_java_compatible(effective_custom, req_major):
-                return req_major, effective_custom
+        if custom_java and os.path.isfile(custom_java) and is_java_executable_name(custom_java):
+            if self.is_java_compatible(custom_java, req_major):
+                return req_major, custom_java
 
         # 2. Check portable Temurin runtime
-        portable = self.find_portable_temurin(req_major, effective_mc_dir)
+        portable = self.find_portable_temurin(req_major, mc_dir)
         if portable:
             return req_major, portable
 
         # 3. Check official Mojang runtime inside <mc_dir>/runtime/
-        mojang_rt = self.find_mojang_runtime(mc_version, req_major, effective_mc_dir)
+        mojang_rt = self.find_mojang_runtime(mc_version, req_major, mc_dir)
         if mojang_rt:
             return req_major, mojang_rt
 
@@ -425,27 +420,9 @@ class JavaProvisioner:
                         if is_cancelled and is_cancelled():
                             raise Exception(tx("Extraction cancelled by user.", "Ayıklama kullanıcı tarafından iptal edildi.", lang))
                         zf.extract(member, target_dir)  # extract() itself blocks ZipSlip
-            elif tarfile.is_tarfile(temp_zip):
-                with tarfile.open(temp_zip, "r:*") as tf:
-                    target_real = os.path.realpath(target_dir)
-                    target_prefix = target_real + os.sep
-                    for member in tf.getmembers():
-                        if is_cancelled and is_cancelled():
-                            raise Exception(tx("Extraction cancelled by user.", "Ayıklama kullanıcı tarafından iptal edildi.", lang))
-                        if member.issym() or member.islnk():
-                            link_target = os.path.realpath(os.path.join(os.path.dirname(os.path.join(target_real, member.name)), member.linkname))
-                            if not (link_target.startswith(target_prefix) or link_target == target_real):
-                                raise RuntimeError(f"Tar link escape detected for {member.name}")
-                        extracted_path = os.path.realpath(os.path.join(target_dir, member.name))
-                        if not (extracted_path.startswith(target_prefix) or extracted_path == target_real):
-                            raise RuntimeError(f"Tar slip security error detected for {member.name}")
-                        if sys.version_info >= (3, 12):
-                            tf.extract(member, target_dir, filter="data")
-                        else:
-                            tf.extract(member, target_dir)
             else:
                 raise ValueError(
-                    tx(f"Downloaded Temurin archive is neither a valid zip nor tar archive: {temp_zip}", f"İndirilen Adoptium arşivi geçerli bir zip veya tar dosyası değil: {temp_zip}", lang)
+                    tx(f"Downloaded Temurin archive is not a valid zip: {temp_zip}", f"İndirilen Adoptium arşivi geçerli bir zip dosyası değil: {temp_zip}", lang)
                 )
 
             # Cleanup temp zip
@@ -470,7 +447,8 @@ class JavaProvisioner:
             shutil.rmtree(target_dir, ignore_errors=True)  # staging folder, includes the temp archive
             raise
 
-    def get_runtime_status(self, target_major: int, mc_dir: Optional[str] = None) -> dict:
+    def get_runtime_status(self, target_major: int, mc_dir: Optional[str] = None, *,
+                           system_candidates: Optional[Iterable[str]] = None) -> dict:
         """Returns the availability and status details of a specific Java version."""
         portable = self.find_portable_temurin(target_major, mc_dir)
         if portable:
@@ -484,7 +462,10 @@ class JavaProvisioner:
                 "version_str": ver_str,
             }
 
-        sys_cand = self.find_system_compatible_java(target_major)
+        if system_candidates is None:
+            sys_cand = self.find_system_compatible_java(target_major)
+        else:
+            sys_cand = self._find_compatible_java(system_candidates, target_major)
         if sys_cand:
             ver_str = get_java_full_version_string(sys_cand) or f"{target_major}.x"
             return {
@@ -507,7 +488,9 @@ class JavaProvisioner:
 
     def get_all_statuses(self, mc_dir: Optional[str] = None) -> dict[int, dict]:
         """Returns runtime status for all supported generations (SUPPORTED_MAJORS)."""
-        return {ver: self.get_runtime_status(ver, mc_dir) for ver in self.SUPPORTED_MAJORS}
+        candidates = tee(self._system_java_candidates(), len(self.SUPPORTED_MAJORS))
+        return {ver: self.get_runtime_status(ver, mc_dir, system_candidates=paths)
+                for ver, paths in zip(self.SUPPORTED_MAJORS, candidates)}
 
 
 class JavaStatusThread(QThread):

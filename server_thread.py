@@ -22,6 +22,7 @@ class MinecraftServerThread(QThread):
         self._stop_requested = False
         self.opened_claim_links = set()
         self.playit_ip = None
+        self.start_refused = False  # run() ended on purpose, before the server was started
         from server_process_coordinator import ServerProcessCoordinator
         self.coordinator = coordinator or ServerProcessCoordinator()
         from server_console_parser import ServerConsoleParser
@@ -131,10 +132,16 @@ class MinecraftServerThread(QThread):
                             self.lang,
                         )
                     )
+                if diff.failed:
+                    names = ", ".join(diff.failed)
+                    raise OSError(tx(f"these mods could not be copied: {names}", f"şu modlar kopyalanamadı: {names}", self.lang))
             except Exception as e:
-                self.log_ready.emit(
-                    tx(f"[ERROR] Profile sync read error: {e}", f"[HATA] Profil senkronizasyon okuma hatası: {e}", self.lang)
-                )
+                self._stop_requested = self.start_refused = True  # a world opened without its mods loses their blocks for good
+                self.log_ready.emit(tx(
+                    f"[ERROR] The server was not started, to protect its world: the profile's mods could not be synced ({e}). "
+                    "Check free disk space and programs using the files, then start again.",
+                    f"[HATA] Dünyayı korumak için sunucu başlatılmadı: profilin modları eşitlenemedi ({e}). "
+                    "Boş disk alanını ve dosyaları kullanan programları kontrol edip yeniden başlat.", self.lang))
         if not self._stop_requested:
             self._ensure_loader_up_to_date()
         from java_provisioner import console_java

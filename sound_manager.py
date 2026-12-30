@@ -257,5 +257,3 @@ class SoundManager(QObject):
 
     def play_bookshelf_insert(self, force: bool = False):
         self.play("bookshelf_insert", force=force)
-
-    play_subtab = play_bookshelf_insert

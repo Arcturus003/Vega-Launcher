@@ -2,8 +2,10 @@ import contextlib
 import io
 import os
 import tempfile
+import threading
 import unittest
 import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
 import runtime_provisioner
@@ -22,6 +24,59 @@ def _install_version(mc_dir, version_id, with_json=True):
     os.makedirs(os.path.join(mc_dir, "versions", version_id), exist_ok=True)
     if with_json:
         _touch(os.path.join(mc_dir, "versions", version_id, f"{version_id}.json"), b"{}")
+
+
+class EngineDownloadRetryTests(unittest.TestCase):
+    """A real server that stops in the middle of the file, as maven.minecraftforge.net did."""
+    def _download(self, stalls):
+        requests_seen, release = [], threading.Event()
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests_seen.append(self.path)
+                self.send_response(200)
+                self.send_header("Content-Length", "8")
+                self.end_headers()
+                self.wfile.write(b"half")
+                self.wfile.flush()
+                if len(requests_seen) <= stalls:
+                    release.wait(10)
+                else:
+                    self.wfile.write(b"done")
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(release.set)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = os.path.join(tmp.name, "forge-installer.jar")
+        runtime_provisioner.ensure_safe_natives_extraction()
+        from minecraft_launcher_lib import forge
+        error = None
+        with mock.patch.object(runtime_provisioner, "_DEFAULT_HTTP_TIMEOUT", (5, 0.3)), \
+                mock.patch.object(runtime_provisioner.time, "sleep"):
+            try:
+                forge.download_file(f"http://127.0.0.1:{server.server_port}/x.jar", path)
+            except Exception as e:
+                error = e
+        return path, len(requests_seen), error
+
+    def test_a_stalled_engine_file_is_downloaded_again(self):
+        path, tries, error = self._download(stalls=2)
+        self.assertEqual((error, tries), (None, 3))
+        with open(path, "rb") as f:
+            self.assertEqual(f.read(), b"halfdone")
+
+    def test_giving_up_leaves_no_half_file(self):
+        path, tries, error = self._download(stalls=99)
+        self.assertEqual(tries, 3)
+        self.assertIn("Read timed out", str(error))
+        self.assertFalse(os.path.exists(path))
 
 
 class JavaProvisionerTests(unittest.TestCase):
@@ -44,6 +99,21 @@ class JavaProvisionerTests(unittest.TestCase):
         self._majors({"jdk16": 16, "jdk17": 17})
         self.assertFalse(JavaProvisioner.is_java_compatible("C:/jdk16/bin/java.exe", 17))
         self.assertTrue(JavaProvisioner.is_java_compatible("C:/jdk17/bin/java.exe", 17))
+
+    def test_runtime_statuses_share_a_fresh_system_scan(self):
+        portable = os.path.join(self.mc, "runtime", "temurin-17", "bin", "javaw.exe")
+        _touch(portable)
+        self._majors({"temurin-17": 17, "jdk8": 8, "jdk21": 21, "jdk25": 25})
+        discovered = ["jdk8/java", "jdk21/java", "jdk25/java"]
+        with mock.patch.object(self.prov, "_system_java_candidates", side_effect=lambda: iter(discovered)) as scan, \
+             mock.patch("java_provisioner.get_java_full_version_string", return_value=None):
+            statuses = self.prov.get_all_statuses()
+            scan.assert_called_once_with()
+            self.assertEqual([statuses[major]["path"] for major in (8, 17, 21, 25)],
+                             ["jdk8/java", portable, "jdk21/java", "jdk25/java"])
+            discovered.remove("jdk21/java")
+            self.assertEqual(self.prov.get_all_statuses()[21]["path"], "jdk25/java")
+            self.assertEqual(scan.call_count, 2)
 
     def test_portable_temurin_prefers_javaw(self):
         base = os.path.join(self.mc, "runtime", "temurin-17", "jdk-17", "bin")
@@ -118,19 +188,6 @@ class JavaProvisionerTests(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.mc, "runtime", "temurin-17")))
 
         with self._fake_download(payload, content_length=len(payload) + 100), self.assertRaises(IOError):
-            self.prov.download_and_install_temurin(17, self.mc)
-        self.assertFalse(os.path.exists(os.path.join(self.mc, "runtime", "temurin-17")))
-
-    def test_temurin_rejects_tar_symlink_escape(self):
-        import tarfile
-        buf = io.BytesIO()
-        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
-            ti = tarfile.TarInfo("jdk/escape")
-            ti.type = tarfile.SYMTYPE
-            ti.linkname = "../../../evil.txt"
-            tf.addfile(ti)
-        payload = buf.getvalue()
-        with self._fake_download(payload), self.assertRaises(RuntimeError):
             self.prov.download_and_install_temurin(17, self.mc)
         self.assertFalse(os.path.exists(os.path.join(self.mc, "runtime", "temurin-17")))
 
@@ -307,6 +364,10 @@ class RuntimeProvisionerTests(unittest.TestCase):
             _touch(os.path.join(mods, name))
         self.assertEqual(RuntimeProvisioner.guess_mc_version_from_mods(mods), "1.20.1")
         self.assertIsNone(RuntimeProvisioner.guess_mc_version_from_mods(os.path.join(self.mc, "none")))
+        new = os.path.join(self.mc, "mods26")  # the mods' own versions look like Minecraft ones too
+        for name in ("jei-26.1-1.10.2.jar", "sodium-mc26.1-1.9.0.jar", "fabric-api-0.150.0+26.1.jar"):
+            _touch(os.path.join(new, name))
+        self.assertEqual(RuntimeProvisioner.guess_mc_version_from_mods(new), "26.1")
 
 
 if __name__ == "__main__":
@@ -349,7 +410,7 @@ class ForgeServerUpgradeTests(unittest.TestCase):
                 _touch(os.path.join(cwd, name))
             return mock.Mock(stdout=io.StringIO(""), returncode=code)
         with tempfile.TemporaryDirectory() as d, \
-                mock.patch("urllib.request.urlopen", side_effect=[io.BytesIO(promos), OSError("no playit")]), \
+                mock.patch("urllib.request.urlopen", side_effect=[io.BytesIO(promos)]), \
                 mock.patch.object(runtime_provisioner.requests, "get", return_value=mock.MagicMock(headers={}), create=True), \
                 mock.patch("runtime_provisioner.save_response"), \
                 mock.patch.object(RuntimeProvisioner, "ensure_java_runtime", return_value="java"), \
@@ -360,28 +421,15 @@ class ForgeServerUpgradeTests(unittest.TestCase):
                 RuntimeProvisioner().provision_server_runtime("Forge (Mod)", mc, os.path.join(d, "server.jar"))
             return sorted(n for n in os.listdir(d) if os.path.isfile(os.path.join(d, n)))
 
-    def test_dropped_playit_download_keeps_the_working_file(self):
-        reply = mock.MagicMock(headers={"Content-Length": "100"})
-        reply.__enter__.return_value = reply
-        reply.iter_content.return_value = [b"half"]
-
-        def save(response, dest, *_):
-            return real_save(response, dest) if "playit" in dest else _touch(dest)
-        real_save = runtime_provisioner.save_response
+    def test_new_engine_gets_no_playit_mod_and_drops_the_launchers_old_one(self):
         with tempfile.TemporaryDirectory() as d:
-            jar = os.path.join(d, "plugins", "playit-purpur.jar")
-            os.makedirs(os.path.dirname(jar))
-            with open(jar, "wb") as f:
-                f.write(b"working")
-            logs = []
-            with mock.patch.object(runtime_provisioner.requests, "get", return_value=reply, create=True), \
-                    mock.patch("runtime_provisioner.save_response", side_effect=save), \
-                    mock.patch("urllib.request.urlopen", side_effect=lambda *a, **k: io.BytesIO(b"")):
-                RuntimeProvisioner().provision_server_runtime("Purpur (Plugin)", "1.21.1", os.path.join(d, "server.jar"),
-                                                              on_log=logs.append, lang="en")
-            self.assertIn("Could not auto-download Playit.gg: incomplete", " ".join(logs))
-            with open(jar, "rb") as f:
-                self.assertEqual(f.read(), b"working")
+            for name in ("playit-purpur.jar", "own-playit-addon.jar"):
+                _touch(os.path.join(d, "plugins", name))
+            with mock.patch.object(runtime_provisioner.requests, "get", return_value=mock.MagicMock(headers={}), create=True) as get, \
+                    mock.patch("runtime_provisioner.save_response", side_effect=lambda r, dest, *_: _touch(dest)):
+                RuntimeProvisioner().provision_server_runtime("Purpur (Plugin)", "1.21.1", os.path.join(d, "server.jar"))
+            get.assert_called_once()  # the engine only
+            self.assertEqual(os.listdir(os.path.join(d, "plugins")), ["own-playit-addon.jar"])
 
     def test_jar_that_run_bat_calls_keeps_its_name(self):
         shim = "forge-1.20.4-49.2.13-shim.jar"

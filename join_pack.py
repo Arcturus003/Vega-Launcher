@@ -247,15 +247,15 @@ def address_warning(address: str, lang: str = "tr") -> Optional[str]:
     elif host.count(":") == 1:
         host = host.split(":", 1)[0]
     if host.lower() == "localhost":
-        return tx("The address is \"localhost\": it only works on this computer. Start Playit and use its address.",
-                  "Adres \"localhost\": yalnızca bu bilgisayarda çalışır. Playit'i başlatıp onun adresini kullan.", lang)
+        return tx("The address is \"localhost\": it only works on this computer. Allow Playit when the server starts and use its address.",
+                  "Adres \"localhost\": yalnızca bu bilgisayarda çalışır. Sunucu başlarken Playit'e izin verip onun adresini kullan.", lang)
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
         return None  # a hostname such as xyz.ply.gg
     if ip.is_loopback or ip.is_unspecified:
-        return tx(f"The address {host} only works on this computer. Start Playit and use its address.",
-                  f"{host} adresi yalnızca bu bilgisayarda çalışır. Playit'i başlatıp onun adresini kullan.", lang)
+        return tx(f"The address {host} only works on this computer. Allow Playit when the server starts and use its address.",
+                  f"{host} adresi yalnızca bu bilgisayarda çalışır. Sunucu başlarken Playit'e izin verip onun adresini kullan.", lang)
     if ip.is_private:
         return tx(f"{host} is a home-network address: only friends on the same Wi-Fi/network can join with it.",
                   f"{host} bir ev ağı adresi: yalnızca aynı Wi-Fi/ağdaki arkadaşlar bununla girebilir.", lang)

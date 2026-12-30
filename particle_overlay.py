@@ -52,10 +52,6 @@ def get_particles_dir() -> str:
     return candidates[0]
 
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-PARTICLES_DIR = get_particles_dir()
-
-
 class AmbientParticle:
     __slots__ = (
         "x", "y", "radius", "speed_y", "drift_amp", "drift_speed", "phase",
@@ -160,7 +156,7 @@ class ParticleOverlay(QWidget):
         # Flattened list of active sprites for compatibility and checks
         self._active_sprites: List[QPixmap] = []
 
-        self._load_all_sprites()
+        self._particles_dir = get_particles_dir()
         self._update_active_sprites()
 
         self.timer = QTimer(self)
@@ -170,95 +166,91 @@ class ParticleOverlay(QWidget):
         self._init_particles()
         self.timer.start()
 
-    def _load_all_sprites(self):
-        """Loads authentic particle animation frame sequences from assets/particles/."""
-        global PARTICLES_DIR
-        self._raw_sequences.clear()
-        PARTICLES_DIR = get_particles_dir()
-        if not os.path.isdir(PARTICLES_DIR):
-            return
+    def _load_sprite_category(self, category: str):
+        """Load each preset's animation frames when it is first used."""
+        self._raw_sequences[category] = []
 
-        target_size = 20  # Sharp Minecraft pixel scale (20x20)
-
-        def _load_frames(cat: str, names: List[str], size: int = 20) -> List[QPixmap]:
+        def _load_frames(names: List[str], size: int = 20) -> List[QPixmap]:
             frames = []
-            cat_dir = os.path.join(PARTICLES_DIR, cat)
-            for n in names:
-                fp = os.path.join(cat_dir, n)
-                if os.path.exists(fp):
-                    orig = QPixmap(fp)
-                    if not orig.isNull():
-                        scaled = orig.scaled(size, size, Qt.KeepAspectRatio, Qt.FastTransformation)
-                        frames.append(scaled)
+            cat_dir = os.path.join(self._particles_dir, category)
+            for name in names:
+                pixmap = QPixmap(os.path.join(cat_dir, name))
+                if not pixmap.isNull():
+                    frames.append(pixmap.scaled(size, size, Qt.KeepAspectRatio, Qt.FastTransformation))
             return frames
 
-        # 1. Portal sequence (effect_0..7)
-        portal_names = [f"effect_{i}.png" for i in range(8)]
-        portal_frames = _load_frames("portal", portal_names, size=20)
-        if portal_frames:
-            self._raw_sequences["portal"] = [{
-                "frames": portal_frames,
-                "loop": True,
-                "ticks_per_frame": 4,  # ~133ms per frame, authentic game tick rate
-                "tintable": True,
-            }]
+        if category == "portal":
+            # 1. Portal sequence (effect_0..7)
+            portal_names = [f"effect_{i}.png" for i in range(8)]
+            portal_frames = _load_frames(portal_names, size=20)
+            if portal_frames:
+                self._raw_sequences[category] = [{
+                    "frames": portal_frames,
+                    "loop": True,
+                    "ticks_per_frame": 4,  # ~133ms per frame, authentic game tick rate
+                    "tintable": True,
+                }]
 
-        # 2. Runes (Standard Galactic Alphabet sga_a..z)
-        rune_names = [f"sga_{chr(c)}.png" for c in range(ord('a'), ord('z')+1)]
-        rune_frames = _load_frames("runes", rune_names, size=20)
-        if rune_frames:
-            # Create a set of morphing rune sequences (cycling 4-5 glyphs)
-            rune_seqs = []
-            for i in range(0, len(rune_frames), 4):
-                chunk = rune_frames[i:i+4]
-                if len(chunk) >= 2:
-                    rune_seqs.append({
-                        "frames": chunk,
-                        "loop": True,
-                        "ticks_per_frame": 6,
-                        "tintable": True,
-                    })
-            if not rune_seqs:
-                rune_seqs.append({"frames": rune_frames, "loop": True, "ticks_per_frame": 6, "tintable": True})
-            self._raw_sequences["runes"] = rune_seqs
+        elif category == "runes":
+            # 2. Runes (Standard Galactic Alphabet sga_a..z)
+            rune_names = [f"sga_{chr(c)}.png" for c in range(ord('a'), ord('z')+1)]
+            rune_frames = _load_frames(rune_names, size=20)
+            if rune_frames:
+                # Create a set of morphing rune sequences (cycling 4-5 glyphs)
+                rune_seqs = []
+                for i in range(0, len(rune_frames), 4):
+                    chunk = rune_frames[i:i+4]
+                    if len(chunk) >= 2:
+                        rune_seqs.append({
+                            "frames": chunk,
+                            "loop": True,
+                            "ticks_per_frame": 6,
+                            "tintable": True,
+                        })
+                if not rune_seqs:
+                    rune_seqs.append({"frames": rune_frames, "loop": True, "ticks_per_frame": 6, "tintable": True})
+                self._raw_sequences[category] = rune_seqs
 
-        # 3. Stars (Glitter sequence 0..7 and crit stars)
-        glitter_names = [f"glitter_{i}.png" for i in range(8)]
-        glitter_frames = _load_frames("stars", glitter_names, size=20)
-        stars_seqs = []
-        if glitter_frames:
-            stars_seqs.append({"frames": glitter_frames, "loop": True, "ticks_per_frame": 4, "tintable": False})
-        crit_frames = _load_frames("stars", ["enchanted_hit.png", "glint.png", "glow.png"], size=20)
-        if crit_frames:
-            stars_seqs.append({"frames": crit_frames, "loop": True, "ticks_per_frame": 8, "tintable": False})
-        if stars_seqs:
-            self._raw_sequences["stars"] = stars_seqs
+        elif category == "stars":
+            # 3. Stars (Glitter sequence 0..7 and crit stars)
+            glitter_names = [f"glitter_{i}.png" for i in range(8)]
+            glitter_frames = _load_frames(glitter_names, size=20)
+            stars_seqs = []
+            if glitter_frames:
+                stars_seqs.append({"frames": glitter_frames, "loop": True, "ticks_per_frame": 4, "tintable": False})
+            crit_frames = _load_frames(["enchanted_hit.png", "glint.png", "glow.png"], size=20)
+            if crit_frames:
+                stars_seqs.append({"frames": crit_frames, "loop": True, "ticks_per_frame": 8, "tintable": False})
+            if stars_seqs:
+                self._raw_sequences[category] = stars_seqs
 
-        # 4. Souls (Sculk souls 0..10 and Soul sand souls 0..10)
-        # Scaled to 32x32 (crisp 2x integer pixel art scale) and 2 ticks/frame (~66ms/frame)
-        souls_seqs = []
-        sculk_names = [f"sculk_soul_{i}.png" for i in range(11)]
-        sculk_frames = _load_frames("souls", sculk_names, size=32)
-        if sculk_frames:
-            souls_seqs.append({"frames": sculk_frames, "loop": False, "ticks_per_frame": 2, "tintable": False})
-        soul_names = [f"soul_{i}.png" for i in range(11)]
-        soul_frames = _load_frames("souls", soul_names, size=32)
-        if soul_frames:
-            souls_seqs.append({"frames": soul_frames, "loop": False, "ticks_per_frame": 2, "tintable": False})
-        if souls_seqs:
-            self._raw_sequences["souls"] = souls_seqs
+        elif category == "souls":
+            # 4. Souls (Sculk souls 0..10 and Soul sand souls 0..10)
+            # Scaled to 32x32 (crisp 2x integer pixel art scale) and 2 ticks/frame (~66ms/frame)
+            souls_seqs = []
+            sculk_names = [f"sculk_soul_{i}.png" for i in range(11)]
+            sculk_frames = _load_frames(sculk_names, size=32)
+            if sculk_frames:
+                souls_seqs.append({"frames": sculk_frames, "loop": False, "ticks_per_frame": 2, "tintable": False})
+            soul_names = [f"soul_{i}.png" for i in range(11)]
+            soul_frames = _load_frames(soul_names, size=32)
+            if soul_frames:
+                souls_seqs.append({"frames": soul_frames, "loop": False, "ticks_per_frame": 2, "tintable": False})
+            if souls_seqs:
+                self._raw_sequences[category] = souls_seqs
 
-        # 5. Sparkles (Sparks 0..7 and Flames)
-        sparkles_seqs = []
-        spark_names = [f"spark_{i}.png" for i in range(8)]
-        spark_frames = _load_frames("sparkles", spark_names, size=20)
-        if spark_frames:
-            sparkles_seqs.append({"frames": spark_frames, "loop": False, "ticks_per_frame": 2, "tintable": False})
-        flame_frames = _load_frames("sparkles", ["flame.png", "soul_fire_flame.png"], size=20)
-        if flame_frames:
-            sparkles_seqs.append({"frames": flame_frames, "loop": True, "ticks_per_frame": 6, "tintable": False})
-        if sparkles_seqs:
-            self._raw_sequences["sparkles"] = sparkles_seqs
+        elif category == "sparkles":
+            # 5. Sparkles (Sparks 0..7 and Flames)
+            sparkles_seqs = []
+            spark_names = [f"spark_{i}.png" for i in range(8)]
+            spark_frames = _load_frames(spark_names, size=20)
+            if spark_frames:
+                sparkles_seqs.append({"frames": spark_frames, "loop": False, "ticks_per_frame": 2, "tintable": False})
+            flame_frames = _load_frames(["flame.png", "soul_fire_flame.png"], size=20)
+            if flame_frames:
+                sparkles_seqs.append({"frames": flame_frames, "loop": True, "ticks_per_frame": 6, "tintable": False})
+            if sparkles_seqs:
+                self._raw_sequences[category] = sparkles_seqs
 
     def _tint_pixmap(self, pixmap: QPixmap, color: QColor) -> QPixmap:
         """Tints a grayscale/white alpha mask pixmap with the specified color."""
@@ -276,13 +268,14 @@ class ParticleOverlay(QWidget):
         self._active_sequences = []
 
         if self._preset == "all":
-            selected_cats = ["portal", "runes", "stars", "souls", "sparkles"]
+            selected_cats = self.PRESETS[:-1]
         else:
             selected_cats = [self._preset]
 
         for cat in selected_cats:
-            raw_seqs = self._raw_sequences.get(cat, [])
-            for seq in raw_seqs:
+            if cat not in self._raw_sequences:
+                self._load_sprite_category(cat)
+            for seq in self._raw_sequences[cat]:
                 if seq.get("tintable", False) and self.palette:
                     for col in self.palette:
                         tinted_frames = [self._tint_pixmap(f, col) for f in seq["frames"]]

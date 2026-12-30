@@ -1,11 +1,14 @@
+import json
 import os
 import time
+from dataclasses import asdict
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QMessageBox
+import playit_agent
 from server_thread import MinecraftServerThread
 from sound_manager import SoundManager
 from server_process_coordinator import ServerProcessCoordinator
-from server_net import UpnpWorkerThread, close_port_upnp, UPNP_TIMEOUT_SEC
+from server_net import UpnpMapping, UpnpWorkerThread, close_port_upnp, UPNP_TIMEOUT_SEC
 from i18n import tx
 
 class ServerLifecycleMixin:
@@ -36,11 +39,93 @@ class ServerLifecycleMixin:
         return has_plugins and not has_modloader
 
     def _has_playit(self) -> bool:
+        """A Playit mod or plugin from an older launcher version or the user: a second tunnel would only confuse."""
         for sub in ("mods", "plugins"):
             d = os.path.join(self.server_dir, sub)
             if os.path.isdir(d) and any("playit" in n.lower() for n in os.listdir(d)):
                 return True
         return False
+
+    def _playit_folder(self) -> str:
+        return os.path.join(os.path.dirname(self.servers_dir), "playit")
+
+    def _is_open_door(self) -> bool:
+        """Any name may join and nobody checks who it is."""
+        from join_pack import read_server_properties
+        props = read_server_properties(self.server_dir)
+        return props.get("online-mode", "true").lower() == "false" and props.get("white-list", "false").lower() != "true"
+
+    def _refuse_log4j_hole(self) -> bool:
+        """True, with the reason in the console, for a server that must not be reachable from the internet."""
+        if self._get_server_instance().has_log4j_hole():
+            self.log(tx("[WARNING] No internet address: this Forge version has a known security hole (Log4Shell) that lets anyone who "
+                        "can reach the server run programs on your computer. Install the newest Forge for this Minecraft version with "
+                        "'Change Software'. Old Minecraft versions may have no fixed Forge.",
+                        "[UYARI] İnternet adresi yok: bu Forge sürümünde bilinen bir güvenlik açığı (Log4Shell) var, sunucuya ulaşabilen "
+                        "herkes bilgisayarında program çalıştırabilir. 'Yazılım Değiştir' ile bu Minecraft sürümünün en yeni Forge'unu "
+                        "kur. Çok eski Minecraft sürümlerinde düzeltilmiş Forge olmayabilir."))
+            return True
+        return False
+
+    def _accept_open_door(self, question: str) -> bool:
+        """Asked once per server while the port stays open, so a restart does not ask again."""
+        if not self._is_open_door() or self._open_door_ok_for == self.server_dir:
+            return True
+        if QMessageBox.warning(self, tx("Open port (UPnP)", "Port aç (UPnP)"), playit_agent.open_door_warning() + "\n\n" + question,
+                               QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return False
+        self._open_door_ok_for = self.server_dir
+        return True
+
+    def _allow_start_with_open_port(self) -> bool:
+        """The router port may have been opened for another server, or before this one's settings changed."""
+        inst = self._get_server_instance()
+        if self._upnp_busy:
+            if not inst.has_log4j_hole() and (not self._is_open_door() or self._open_door_ok_for == self.server_dir):
+                return True
+            self.log(tx("[WARNING] The server was not started: the router port is being changed right now. Try again in a few seconds.",
+                        "[UYARI] Sunucu başlatılmadı: modem portu şu an değiştiriliyor. Birkaç saniye sonra yeniden dene."))
+            return False
+        mapping = self._active_upnp_mapping
+        if mapping is None or str(mapping.port) != str(inst.read_properties().server_port).strip():
+            return True
+        if self._refuse_log4j_hole():
+            self.toggle_upnp_port()
+            self.log(tx("[WARNING] The server was not started: its port is open to the internet and is being closed. "
+                        "Start it again when the port is closed.",
+                        "[UYARI] Sunucu başlatılmadı: portu internete açık, şimdi kapatılıyor. Port kapanınca yeniden başlat."))
+            return False
+        if not self._accept_open_door(tx("The router port is still open. Keep it open for this server?",
+                                         "Modem portu hâlâ açık. Bu sunucu için de açık kalsın mı?")):
+            self.toggle_upnp_port()
+        return True
+
+    def _allow_playit_agent(self) -> bool:
+        if self._refuse_log4j_hole():
+            return False
+        if playit_agent.ask_consent(self, self._playit_folder(), self.server_dir, self._is_open_door()):
+            return True
+        self.log(tx("[INFO] No internet address: Playit is not allowed for this server. Friends on your network can still join with "
+                    "your local IP. To be asked again, use the Playit button in Settings > Storage & Updates.",
+                    "[BİLGİ] İnternet adresi yok: Playit'e bu sunucu için izin verilmedi. Aynı ağdaki arkadaşların yerel IP adresinle "
+                    "yine bağlanabilir. Yeniden sorulması için Ayarlar > Depolama & Güncelleme bölümündeki Playit düğmesini kullan."))
+        return False
+
+    def _start_playit_agent(self) -> None:
+        self._playit_thread = playit_agent.PlayitAgentThread(
+            self._playit_folder(), int(self._get_server_instance().read_properties().server_port), getattr(self, "lang", "tr"))
+        self._api_threads.append(self._playit_thread)
+        self._playit_thread.log_ready.connect(self.log)
+        self._playit_thread.address_ready.connect(self._on_playit_address)
+        self._playit_thread.start()
+
+    def _on_playit_address(self, address: str) -> None:
+        self._detected_tunnel_addr = address
+        self.update_dashboard_cards()
+        self.log(tx(f"[SYSTEM] Address for your friends: {address} (it can take a minute to work)",
+                    f"[SİSTEM] Arkadaşlarının bağlanacağı adres: {address} (çalışması bir dakika sürebilir)"))
+        if self._is_open_door():
+            self.log(tx("[WARNING] ", "[UYARI] ") + playit_agent.open_door_warning())
 
     def start_server(self):
         if self._backup_in_progress():
@@ -104,14 +189,9 @@ class ServerLifecycleMixin:
             self.log(tx(f"[ERROR] The server was not started: a file in its folder could not be written. {e}",
                         f"[HATA] Sunucu başlatılmadı: klasöründeki bir dosyaya yazılamadı. {e}"))
             return
-        if not self._has_playit():
-            self.log(tx(
-                "[WARNING] Playit is not installed on this server (it may have no build for this Minecraft version), so no internet "
-                "address will appear. Friends on your network can still join with your local IP. For an internet address, run the "
-                "Playit app (https://playit.gg/download) and add a Minecraft Java tunnel to port 25565.",
-                "[UYARI] Bu sunucuda Playit kurulu değil (bu Minecraft sürümü için yapısı olmayabilir), bu yüzden internet adresi "
-                "çıkmayacak. Aynı ağdaki arkadaşların yerel IP adresinle yine bağlanabilir. İnternet adresi için Playit uygulamasını "
-                "(https://playit.gg/download) çalıştırıp 25565 portuna bir Minecraft Java tüneli ekle."))
+        if not self._allow_start_with_open_port():
+            return
+        use_playit_agent = not self._has_playit() and self._allow_playit_agent()
 
         self.log(tx("[INFO] Starting server...", "[BİLGİ] Sunucu başlatılıyor..."))
         if hasattr(self, 'lbl_server_status'):
@@ -176,6 +256,8 @@ class ServerLifecycleMixin:
         except Exception:
             pass
         self.server_thread.start()
+        if use_playit_agent:
+            self._start_playit_agent()
 
     def restart_server(self):
         if not (self.server_thread and self.server_thread.is_running):
@@ -257,8 +339,11 @@ class ServerLifecycleMixin:
     def _on_stop_watchdog_timeout(self):
         if self.server_thread and self.server_thread.is_running:
             waited = time.monotonic() - getattr(self, "_stop_requested_at", 0.0)
-            if not getattr(self, "_world_saved_since_stop", True) and waited < 120:
-                # Big modpacks can take far longer than 10 s to save; killing mid-save corrupts chunks
+            if not getattr(self, "_world_saved_since_stop", True):
+                # Big modpacks can take minutes to save; killing mid-save corrupts chunks, so only the user may do that
+                if 120 <= waited < 125:  # once: this runs every 5 s
+                    self.log(tx("[WARNING] The server is still saving its world. If it hangs, use 'Force Stop'; unsaved changes would be lost.",
+                                "[UYARI] Sunucu hâlâ dünyasını kaydediyor. Takıldıysa 'Kapatmaya Zorla' düğmesini kullan; kaydedilmemiş değişiklikler kaybolur."))
                 self._stop_watchdog_timer.start(5000)
                 return
             self.log(
@@ -268,13 +353,16 @@ class ServerLifecycleMixin:
             self.force_kill_server(keep_restart=True)
 
     def on_server_stopped(self):
+        if getattr(self, "_playit_thread", None):
+            self._playit_thread.cancel()
         if hasattr(self, '_stop_watchdog_timer') and self._stop_watchdog_timer.isActive():
             self._stop_watchdog_timer.stop()
         was_user_stopped = bool(getattr(self, "_user_stopped", False))
         if not was_user_stopped:
-            self.log(
-                tx("\n[WARNING] Server crashed unexpectedly! Please check the logs.\n", "\n[UYARI] Sunucu beklenmedik şekilde çöktü! Lütfen logları kontrol edin.\n")
-            )
+            if getattr(self.server_thread, "start_refused", False) is not True:  # the reason is already in the console
+                self.log(
+                    tx("\n[WARNING] Server crashed unexpectedly! Please check the logs.\n", "\n[UYARI] Sunucu beklenmedik şekilde çöktü! Lütfen logları kontrol edin.\n")
+                )
             try:
                 SoundManager.get_instance().play_error()
             except Exception:
@@ -379,6 +467,12 @@ class ServerLifecycleMixin:
             return
         lang = getattr(self, "lang", "tr")
         mapping = getattr(self, "_active_upnp_mapping", None)
+        if mapping is None and self.server_dir:
+            if self._refuse_log4j_hole():
+                return
+            self._open_door_ok_for = None
+            if not self._accept_open_door(tx("Open the port anyway?", "Port yine de açılsın mı?")):
+                return
 
         if not hasattr(self, "_api_threads"):
             self._api_threads = []
@@ -429,6 +523,7 @@ class ServerLifecycleMixin:
         if action == "open":
             if ok and mapping is not None:
                 self._active_upnp_mapping = mapping
+                self._remember_upnp_port(mapping)
                 self.log(f"[INFO] {message}")
                 if hasattr(self, "lbl_upnp_status"):
                     self.lbl_upnp_status.setText("")
@@ -447,6 +542,7 @@ class ServerLifecycleMixin:
         elif action == "close":
             if ok:
                 self._active_upnp_mapping = None
+                self._remember_upnp_port(None)
                 if message:
                     self.log(f"[INFO] {message}")
                 if hasattr(self, "lbl_upnp_status"):
@@ -466,6 +562,49 @@ class ServerLifecycleMixin:
         if hasattr(self, "_sync_upnp_ui"):
             self._sync_upnp_ui()
 
+    def _upnp_record(self) -> str:
+        return os.path.join(os.path.dirname(self.servers_dir), "upnp_open_port.json")
+
+    def _remember_upnp_port(self, mapping) -> None:
+        """The router keeps the port open after a crash; the next start closes what is written here."""
+        try:
+            if mapping is None:
+                os.remove(self._upnp_record())
+            else:
+                with open(self._upnp_record(), "w", encoding="utf-8") as f:
+                    json.dump(asdict(mapping), f)
+        except OSError:
+            pass
+
+    def _close_leftover_upnp_port(self) -> None:
+        try:
+            with open(self._upnp_record(), encoding="utf-8") as f:
+                mapping = UpnpMapping(**json.load(f))
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError, TypeError):
+            self._remember_upnp_port(None)
+            return
+        self._upnp_busy = True
+        self.btn_upnp_toggle.setEnabled(False)
+        worker = UpnpWorkerThread(action="close", mapping=mapping, lang=self.lang)
+        self._api_threads.append(worker)
+        worker.upnp_finished.connect(self._on_leftover_upnp_closed)
+        worker.start()
+
+    def _on_leftover_upnp_closed(self, _action, ok, mapping, message):
+        self._upnp_busy = False
+        self.btn_upnp_toggle.setEnabled(True)
+        if ok:
+            self._remember_upnp_port(None)
+            self.log(tx("[INFO] The port left open in your router last time was closed.",
+                        "[BİLGİ] Geçen seferden modemde açık kalan port kapatıldı."))
+        else:  # the record stays, so the next start tries again
+            self.log(tx(f"[WARNING] Port {mapping.port} may still be open in your router from last time. Close it in the router "
+                        f"settings, or open and close the port here once. {message}",
+                        f"[UYARI] {mapping.port} portu geçen seferden modemde açık kalmış olabilir. Modem ayarlarından kapat ya da "
+                        f"portu buradan bir kez açıp kapat. {message}"))
+
     def cleanup_upnp_mapping(self):
         mapping = getattr(self, "_active_upnp_mapping", None)
         if mapping is None:
@@ -473,5 +612,6 @@ class ServerLifecycleMixin:
         self._active_upnp_mapping = None
         try:
             close_port_upnp(mapping, timeout=1.5, lang=getattr(self, "lang", "tr"))
+            self._remember_upnp_port(None)
         except Exception:
             pass

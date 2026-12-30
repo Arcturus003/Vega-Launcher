@@ -527,10 +527,8 @@ class LaunchFlowMixin:
             session = self.launch_pipeline.launch(
                 profile_id=pid,
                 profile_data=pdata,
-                auth_session=self.ms_login or {},
-                settings=getattr(self, "settings", {}),
-                creationflags=creationflags,
                 options=options,
+                creationflags=creationflags,
             )
             self._is_launching = False
             process = session.process

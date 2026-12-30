@@ -679,17 +679,10 @@ class ProfileAndConfigStore:
         ms_login: Optional[dict] = None,
         settings: Optional[dict] = None,
         sync_standard: bool = True,
-        delete_files: bool = False,
     ) -> bool:
-        """Delete `profile_id` from `profiles` (optionally removing its contained directory) and persist."""
+        """Delete `profile_id` from `profiles` and persist; its folder stays."""
         if not isinstance(profiles, dict) or profile_id not in profiles:
             return False
-        pdata = profiles.get(profile_id, {})
-        p_path = pdata.get("path", "") if isinstance(pdata, dict) else ""
-        if delete_files and p_path:
-            ok, _reason = self.delete_profile_directory(p_path)
-            if not ok and _reason not in ("", "outside_containment"):
-                return False
         del profiles[profile_id]
         self.save(
             profiles,

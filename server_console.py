@@ -1,6 +1,7 @@
+import os
 import re
 import time
-from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidgetItem,
+from PySide6.QtWidgets import (QCheckBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QMessageBox, QPushButton, QVBoxLayout, QWidget, QFrame)
 from PySide6.QtCore import Qt, QSize, QTimer
 from server_console_parser import ServerConsoleParser
@@ -42,6 +43,45 @@ def parse_overload_ms(text: str):
         return int(m.group(1))
     except ValueError:
         return None
+
+
+_PLAYER_DIALOG_QSS = """
+QDialog {
+    background-color: #111322;
+    color: #F1F5F9;
+    font-family: 'Segoe UI', sans-serif;
+}
+QLabel {
+    color: #CBD5E1;
+    font-size: 13px;
+    background: transparent;
+    border: none;
+}
+QLineEdit {
+    background-color: #0D0E18;
+    color: #F1F5F9;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 8px;
+    padding: 6px 10px;
+    font-size: 13px;
+}
+QLineEdit:focus {
+    border: 1px solid #22D3EE;
+}
+QPushButton {
+    background-color: #171A2B;
+    color: #E2E8F0;
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 8px;
+    padding: 6px 14px;
+    font-size: 13px;
+    font-weight: 600;
+}
+QPushButton:hover {
+    border: 1px solid #22D3EE;
+    color: #F1F5F9;
+}
+"""
 
 
 class ServerConsoleMixin:
@@ -545,6 +585,110 @@ class ServerConsoleMixin:
         is_op = self._get_server_instance().is_player_op(player_name)
         self._send_server_command(f"{'deop' if is_op else 'op'} {player_name}")
         QTimer.singleShot(1500, self, self.refresh_player_list)  # ops.json is rewritten by the server, not watched
+        if not is_op:
+            self._check_saved_id("ops.json", player_name)
+
+    def _check_saved_id(self, file_name: str, player_name: str) -> None:
+        inst = self._get_server_instance()
+
+        def check():
+            if inst.has_paid_account_id(file_name, player_name):
+                self.log(tx(f"[WARNING] This has no effect on {player_name}: the server saved the id of the paid account with that name. "
+                            "Do it again while the player is online.",
+                            f"[UYARI] Bu işlem {player_name} için etkili olmadı: sunucu, bu adı taşıyan orijinal hesabın kimliğini kaydetti. "
+                            "Oyuncu çevrimiçiyken yeniden yap."))
+        QTimer.singleShot(3000, self, check)  # the server asks Mojang first
+
+    def open_whitelist(self):
+        if not self.server_dir or not os.path.isdir(self.server_dir):
+            self.log(tx("[ERROR] Please select or create a server first.", "[HATA] Lütfen önce bir sunucu seçin veya oluşturun."))
+            return
+        inst = self._get_server_instance()
+        offline_mode = not inst.read_properties().online_mode
+        dialog = QDialog(self)
+        dialog.setWindowTitle(tx("Whitelist", "Beyaz Liste"))
+        dialog.setStyleSheet(_PLAYER_DIALOG_QSS)
+        dialog.setMinimumWidth(420)
+        layout = QVBoxLayout(dialog)
+        layout.setSpacing(8)
+
+        chk_on = QCheckBox(tx("Only players in this list can join", "Yalnızca bu listedeki oyuncular girebilsin"))
+        chk_on.setChecked(inst.is_whitelist_on())
+        layout.addWidget(chk_on)
+        hint = QLabel()
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        names = QListWidget()
+        names.setAccessibleName(tx("Players in the whitelist", "Beyaz listedeki oyuncular"))
+        layout.addWidget(names, 1)
+        add_row = QHBoxLayout()
+        name_input = QLineEdit()
+        name_input.setPlaceholderText(tx("Player name", "Oyuncu adı"))
+        btn_add = QPushButton(tx("Add", "Ekle"))
+        btn_remove = QPushButton(tx("Remove", "Çıkar"))
+        for widget, stretch in ((name_input, 1), (btn_add, 0), (btn_remove, 0)):
+            add_row.addWidget(widget, stretch)
+        layout.addLayout(add_row)
+        btn_close = QPushButton(tx("Close", "Kapat"))
+        btn_close.clicked.connect(dialog.accept)
+        for btn in (btn_add, btn_remove, btn_close):
+            btn.setAutoDefault(False)  # Enter in the name field adds the player, it must not close the window
+        layout.addWidget(btn_close)
+
+        def refresh():
+            names.clear()
+            names.addItems(sorted((e["name"] for e in inst.read_whitelist()), key=str.lower))
+            btn_remove.setEnabled(False)
+            if not names.count():
+                text = tx("The list is empty: while it is on, only OPs can join.",
+                          "Liste boş: açıkken OP'ler dışında kimse giremez.")
+            elif offline_mode:
+                text = tx("Names must match exactly, including capital letters. This server accepts any name, so share the "
+                          "address and the names only with people you trust.",
+                          "Adlar büyük/küçük harfine kadar aynı olmalı. Sunucu her adı kabul ettiği için adresi ve listedeki "
+                          "adları yalnızca güvendiğin kişilerle paylaş.")
+            else:
+                text = tx("Only these accounts can join.", "Yalnızca bu hesaplar girebilir.")
+            hint.setText(text)
+
+        def attempt(action):
+            try:
+                action()
+                refresh()
+            except (OSError, ValueError) as e:
+                QMessageBox.warning(dialog, tx("Whitelist", "Beyaz Liste"),
+                                    tx(f"The whitelist could not be read or saved: {e}", f"Beyaz liste okunamadı ya da kaydedilemedi: {e}"))
+
+        def edit(**change):
+            inst.change_whitelist(**change)
+            self._send_server_command("whitelist reload")
+
+        def add():
+            name = name_input.text().strip()
+            if not re.fullmatch(r"[A-Za-z0-9_.]{1,16}", name):
+                hint.setText(tx("Type a player name: at most 16 letters, digits or _.",
+                                "Bir oyuncu adı yaz: en fazla 16 harf (Türkçe harf olmaz), rakam ya da _."))
+                return
+            if offline_mode:
+                attempt(lambda: edit(add=name))
+            elif self._require_running():  # the server looks up the account
+                self._send_server_command(f"whitelist add {name}")
+                QTimer.singleShot(2000, dialog, lambda: attempt(lambda: None))
+            else:
+                return
+            name_input.clear()
+
+        def toggle(on):
+            if not self._send_server_command(f"whitelist {'on' if on else 'off'}"):
+                attempt(lambda: inst.set_whitelist_on(on))
+
+        chk_on.toggled.connect(toggle)
+        btn_add.clicked.connect(lambda checked=False: add())
+        name_input.returnPressed.connect(add)
+        names.itemSelectionChanged.connect(lambda: btn_remove.setEnabled(bool(names.selectedItems())))
+        btn_remove.clicked.connect(lambda checked=False: attempt(lambda: edit(remove=names.currentItem().text())))
+        attempt(lambda: None)
+        dialog.exec()
 
     def send_message_to_player(self):
         player_name = self._selected_player_name()
@@ -554,43 +698,7 @@ class ServerConsoleMixin:
         # Özel bir diyalog penceresi oluşturalım ki hem gönderen ismini hem mesajı tek seferde sorabilelim.
         dialog = QDialog(self)
         dialog.setWindowTitle(tx("Send Private Message", "Özel Mesaj Gönder"))
-        dialog.setStyleSheet("""
-            QDialog {
-                background-color: #111322;
-                color: #F1F5F9;
-                font-family: 'Segoe UI', sans-serif;
-            }
-            QLabel {
-                color: #CBD5E1;
-                font-size: 13px;
-                background: transparent;
-                border: none;
-            }
-            QLineEdit {
-                background-color: #0D0E18;
-                color: #F1F5F9;
-                border: 1px solid rgba(255, 255, 255, 0.08);
-                border-radius: 8px;
-                padding: 6px 10px;
-                font-size: 13px;
-            }
-            QLineEdit:focus {
-                border: 1px solid #22D3EE;
-            }
-            QPushButton {
-                background-color: #171A2B;
-                color: #E2E8F0;
-                border: 1px solid rgba(255, 255, 255, 0.10);
-                border-radius: 8px;
-                padding: 6px 14px;
-                font-size: 13px;
-                font-weight: 600;
-            }
-            QPushButton:hover {
-                border: 1px solid #22D3EE;
-                color: #F1F5F9;
-            }
-        """)
+        dialog.setStyleSheet(_PLAYER_DIALOG_QSS)
         layout = QVBoxLayout(dialog)
         layout.setSpacing(8)
 
@@ -640,3 +748,5 @@ class ServerConsoleMixin:
             if reply != QMessageBox.Yes:
                 return
         self._send_server_command(f"{cmd_prefix} {player_name}")
+        if cmd_prefix == "ban":
+            self._check_saved_id("banned-players.json", player_name)

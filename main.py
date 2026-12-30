@@ -381,6 +381,10 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         except Exception as e:
             print(f"[Config] sync_with_standard_launchers error: {e}")
 
+    def _remember_source(self, key, source):
+        self.settings[key] = source
+        self._schedule_config_save()
+
     def sync_with_standard_launchers(self):
         self._get_profile_store().sync_with_standard_launchers(
             getattr(self, "profiles", {}),
@@ -605,6 +609,13 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         self.shader_browser.item_selected.connect(self.on_browser_item_selected)
         self.shader_browser.selection_cleared.connect(self.on_detail_panel_closed)
 
+        for browser in (self.pack_browser, self.mod_browser, self.shader_browser):  # each tab keeps its own source
+            key = f"{browser.project_type}_source"
+            if self.settings.get(key) == "curseforge":
+                browser.current_source = "curseforge"
+                browser.update_source_styles()
+            browser.source_changed.connect(lambda source, k=key: self._remember_source(k, source))
+
         self.stack.addWidget(self.profile_page)
         self.stack.addWidget(self.pack_browser)
         self.stack.addWidget(self.mod_browser)
@@ -782,6 +793,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
             self.btn_f_prof.setText(tx("Profiles Folder", "Profiller Klasörü"))
             self.btn_f_srv.setText(tx("Servers Folder", "Sunucular Klasörü"))
             self.btn_clear_cache.setText(tx("Clear Logs && Crash Reports", "Log && Çökme Raporlarını Temizle"))
+            self.btn_playit.setText(tx("Delete Playit Program && Permissions", "Playit Programını && İzinlerini Sil"))
             self.btn_check_updates.setText(tx("Check for Updates", "Güncellemeleri Kontrol Et"))
 
             if hasattr(self, "lbl_theme_field"):
@@ -1955,6 +1967,11 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
                 tx("Close the game first, then update the modpack.", "Önce oyunu kapat, sonra modpaketini güncelle."))
             return
         if self._download_busy():
+            return
+        if self.installed_mods_panel.is_updating_mods(pdata.get("path", "")):
+            QMessageBox.information(self, tx("Info", "Bilgi"),
+                                    tx("The mods of this profile are being updated. Please wait.",
+                                       "Bu profilin modları güncelleniyor. Lütfen bekleyin."))
             return
         policy = CompatibilityPolicy.for_profile(pdata, "modpack_update")
         if not policy.effective_loaders:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html
 import re
+from collections import deque
 from dataclasses import dataclass
 from typing import Optional
 
@@ -36,10 +37,11 @@ class ServerConsoleParser:
     # Fabric logs the agent under a thread name ("[Timer-1/INFO]: https://playit.gg/claim/x"); the message starts with
     # the link, which player text (<Name> ... / [Name] ...) cannot do
     RE_PLAYIT_AGENT_MSG = re.compile(r'\]:\s+(?:Visit \[)?https://playit\.gg/claim/')
+    RE_START_FAILED = re.compile(r"\]:\s+(?:Failed to start the minecraft server|Incompatible mods found!)")
 
     def __init__(self, max_history: int = 2000):
         self.max_history = max_history
-        self._history: list[str] = []
+        self._history: deque[str] = deque()
         self._opened_claim_links: set[str] = set()
         self._last_detected_ip: Optional[str] = None
         self._players: set[str] = set()
@@ -95,6 +97,8 @@ class ServerConsoleParser:
         write anything there, so it must never drive the launcher."""
         if self.RE_CHAT.search(line):
             return True
+        if not self._players:
+            return False
         message = self.RE_LOG_PREFIX.sub("", line.strip(), count=1)
         return any(re.search(rf"\b{re.escape(p)}\b", message) for p in self._players)
 
@@ -134,8 +138,9 @@ class ServerConsoleParser:
             return []
 
         self._history.append(clean)
-        if len(self._history) > self.max_history:
-            self._history = self._history[-self.max_history:]
+        if self.max_history > 0:
+            while len(self._history) > self.max_history:
+                self._history.popleft()
 
         events: list[ConsoleEvent] = []
         is_player_text = self.is_player_text(clean)
@@ -146,7 +151,7 @@ class ServerConsoleParser:
             events.append(ConsoleEvent(event_type="online", raw=clean))
 
         # Vanilla's fatal start message; modded servers often hang after it instead of exiting
-        if not is_player_text and re.search(r"\]:\s+(?:Failed to start the minecraft server|Incompatible mods found!)", clean):
+        if not is_player_text and self.RE_START_FAILED.search(clean):
             events.append(ConsoleEvent(event_type="start_failed", raw=clean))
 
         # 2. Server Shutdown detection
@@ -169,9 +174,10 @@ class ServerConsoleParser:
                 events.append(ConsoleEvent(event_type="player_left", data=leave_m.group(1), raw=clean))
 
         # 5. Tunnel address detection (joinmc.link, ply.gg, etc.)
-        m_tunnel = None if is_player_text else self.RE_TUNNEL.search(clean)
-        if m_tunnel:
-            events.append(ConsoleEvent(event_type="tunnel_detected", data=m_tunnel.group(1), raw=clean))
+        if not is_player_text and (".gl.joinmc.link" in clean or ".ply.gg" in clean):
+            m_tunnel = self.RE_TUNNEL.search(clean)
+            if m_tunnel:
+                events.append(ConsoleEvent(event_type="tunnel_detected", data=m_tunnel.group(1), raw=clean))
 
         # 6. Playit.gg companion link & IP detection
         has_playit_tag = bool(self.RE_PLAYIT_TAG.search(clean) or self.RE_PLAYIT_AGENT_MSG.search(clean))

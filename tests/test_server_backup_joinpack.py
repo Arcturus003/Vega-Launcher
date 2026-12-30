@@ -82,6 +82,35 @@ class BackupTests(unittest.TestCase):
         self.assertIn("Survival_nether/DIM-1/r.mca", arcnames)
         self.assertNotIn("SurvivalOther/x", arcnames)
 
+    def test_collect_includes_a_world_in_a_subfolder(self):
+        _write(os.path.join(self.srv, "saves", "myworld", "level.dat"))
+        for level in ("saves/myworld", "./saves/myworld"):
+            with open(os.path.join(self.srv, "server.properties"), "w", encoding="utf-8") as f:
+                f.write(f"level-name={level}\n")
+            arcnames = {a.replace("\\", "/") for _, a in BackupManager.collect_server_backup_files(self.srv)}
+            self.assertIn("saves/myworld/level.dat", arcnames)
+
+    def test_drive_asks_for_a_new_sign_in_only_when_google_refuses_the_old_one(self):
+        import backup_manager as bm
+        from google.auth.exceptions import RefreshError, TransportError
+        bm._ensure_google_drive()
+        for name, text in (("credentials.json", '{"installed": {}}'), ("token.json", "dpapi:x")):
+            _write(os.path.join(self.tmp.name, "drive", name), text.encode())
+        folder = os.path.join(self.tmp.name, "drive")
+        for error, asks in ((TransportError("offline"), False), (RefreshError("503", retryable=True), False),
+                            (RefreshError("invalid_grant"), True)):
+            creds = mock.Mock(valid=False, expired=True, refresh_token="r")
+            creds.refresh.side_effect = error
+            with mock.patch.object(bm, "unprotect_token", return_value="{}"), \
+                    mock.patch.object(bm, "needs_rebind_token", return_value=False), \
+                    mock.patch.object(bm, "Credentials") as stored, mock.patch.object(bm, "InstalledAppFlow") as flow:
+                stored.from_authorized_user_info.return_value = creds
+                sign_in = flow.from_client_secrets_file.return_value.run_local_server
+                sign_in.side_effect = OSError("closed")
+                result = bm.GoogleDriveBackupAdapter(folder, folder).upload_archive("x.zip")
+            self.assertFalse(result.success)
+            self.assertEqual(sign_in.called, asks, error)
+
     def test_create_server_archive_reports_progress(self):
         progress = []
         path = BackupManager.create_server_archive(self.srv, timestamp="20260101_000000",

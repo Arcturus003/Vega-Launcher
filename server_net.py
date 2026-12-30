@@ -409,7 +409,11 @@ def close_port_upnp(mapping: UpnpMapping, timeout: float = UPNP_TIMEOUT_SEC, lan
         port=mapping.port,
         protocol=mapping.protocol,
     )
-    soap_call(mapping.control_url, action, body, timeout=timeout, lang=lang)
+    try:
+        soap_call(mapping.control_url, action, body, timeout=timeout, lang=lang)
+    except UpnpError as e:
+        if "(714" not in str(e):  # NoSuchEntryInArray: the router has already forgotten it, so it is closed
+            raise
 
 
 class UpnpWorkerThread(QThread):

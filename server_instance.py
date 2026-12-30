@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import filecmp
+import hashlib
 import html
 import json
 import os
 import re
 import shutil
+import uuid
 from dataclasses import dataclass
 from itertools import groupby
 from pathlib import Path
@@ -39,6 +41,13 @@ DEFAULT_SERVER_PROPERTIES = (
 _DIFFICULTIES = {"0": "peaceful", "1": "easy", "2": "normal", "3": "hard"}
 _GAMEMODES = {"0": "survival", "1": "creative", "2": "adventure", "3": "spectator"}
 
+
+
+def offline_player_id(name: str) -> str:
+    """The id a server with online-mode off gives this name."""
+    return str(uuid.UUID(bytes=hashlib.md5(f"OfflinePlayer:{name}".encode()).digest(), version=3))
+
+
 CLIENT_MODS_BLACKLIST = (
     "sodium",
     "embeddium",
@@ -57,8 +66,9 @@ CLIENT_MODS_BLACKLIST = (
 )
 
 
-# Folders besides mods/ that change how a modpack plays: KubeJS keeps recipes and whole items in kubejs/.
-PACK_DIRS = ("config", "kubejs", "defaultconfigs")
+# Folders besides mods/ that change how a modpack plays: KubeJS keeps recipes and whole items in kubejs/, 1.12 packs
+# in scripts/ (CraftTweaker), resources/ (ContentTweaker) and structures/ (Recurrent Complex).
+PACK_DIRS = ("config", "kubejs", "defaultconfigs", "scripts", "resources", "structures")
 
 # Section-sign colour codes of the game, as the server list draws them.
 MOTD_COLORS = dict(zip("0123456789abcdef", (
@@ -217,6 +227,7 @@ class ServerProperties:
 class SyncDiff:
     added: int = 0
     removed: int = 0
+    failed: tuple[str, ...] = ()  # could not be copied: starting without them would delete their blocks from the world
 
 
 @dataclass(frozen=True)
@@ -344,6 +355,25 @@ class ServerInstance:
         if needs_props:
             with open(props_path, "w", encoding="utf-8") as f:
                 f.write(DEFAULT_SERVER_PROPERTIES)
+        self._number_old_properties()
+
+    def _number_old_properties(self) -> None:
+        """Before 1.14 the server knows only numbers here: "hard" became easy and "creative" survival (seen on 1.12.2)."""
+        from mod_compat import compare_versions
+        from runtime_provisioner import RuntimeProvisioner
+        mc_version = RuntimeProvisioner.detect_server_runtime(self.server_dir).mc_version
+        if not mc_version or compare_versions(mc_version, "1.14") >= 0:
+            return
+        props = self.read_properties()
+        numbers = {}
+        for key, value, names in (("difficulty", props.difficulty, _DIFFICULTIES), ("gamemode", props.gamemode, _GAMEMODES)):
+            number = next((n for n, name in names.items() if name == value), None)
+            if number is not None:
+                numbers[key] = number
+        try:
+            self._update_property_file(numbers)
+        except UnicodeError:
+            pass  # a file in another encoding: read_properties could not read it either
 
     def import_from_client_profile(self, client_dir: str | Path) -> None:
         c_dir = str(client_dir)
@@ -390,6 +420,7 @@ class ServerInstance:
         server_mods = set(os.listdir(s_mods))
         added = 0
         removed = 0
+        failed = []
         client_skip = find_client_only_mods(c_mods, client_mods)
         # same-named files were just checked on the client side; only the server's own extras need a look
         server_bad = (client_skip & server_mods) | find_client_only_mods(s_mods, server_mods - client_mods)
@@ -467,19 +498,20 @@ class ServerInstance:
                         shutil.copy2(c_path, s_path)
                         added += 1
                 except Exception:
-                    pass
+                    failed.append(f_name)
             elif os.path.isdir(c_path) and not os.path.exists(s_path):
                 try:
                     shutil.copytree(c_path, s_path)
                     added += 1
                 except Exception:
-                    pass
+                    shutil.rmtree(s_path, ignore_errors=True)  # a half copy would look finished next time
+                    failed.append(f_name)
 
         now_synced = still_there | removed_here | {
             f for f in client_mods - client_skip if os.path.isfile(os.path.join(s_mods, f))
         }
         self._write_synced_mods(now_synced)
-        return SyncDiff(added=added, removed=removed)
+        return SyncDiff(added=added, removed=removed, failed=tuple(sorted(failed)))
 
     def is_world_locked(self) -> bool:
         from backup_manager import is_world_dir_locked
@@ -546,16 +578,6 @@ class ServerInstance:
         return props
 
     def write_properties(self, props: ServerProperties) -> None:
-        if not self.server_dir:
-            return
-        os.makedirs(self.server_dir, exist_ok=True)
-        props_file = os.path.join(self.server_dir, "server.properties")
-        if os.path.exists(props_file):
-            with open(props_file, "r", encoding="utf-8") as f:
-                lines = f.readlines()
-        else:
-            lines = []
-
         lvl = (props.level_name or "").strip() or "world"
         seed = (props.level_seed or "").strip()
         online_str = "true" if props.online_mode else "false"
@@ -575,6 +597,20 @@ class ServerInstance:
             "spawn-protection": str(props.spawn_protection),
             "simulation-distance": str(props.simulation_distance),
         }
+
+        self._update_property_file(key_map)
+
+    def _update_property_file(self, key_map: dict[str, str]) -> None:
+        """Change these keys in server.properties and keep every other line."""
+        if not self.server_dir:
+            return
+        os.makedirs(self.server_dir, exist_ok=True)
+        props_file = os.path.join(self.server_dir, "server.properties")
+        if os.path.exists(props_file):
+            with open(props_file, "r", encoding="utf-8") as f:
+                lines = f.readlines()
+        else:
+            lines = []
 
         updated_lines: list[str] = []
         handled_keys: set[str] = set()
@@ -605,6 +641,40 @@ class ServerInstance:
             f.writelines(updated_lines)
         replace_file(tmp_path, props_file)
 
+    def is_whitelist_on(self) -> bool:
+        try:
+            with open(os.path.join(self.server_dir, "server.properties"), encoding="utf-8", errors="replace") as f:
+                return any(re.match(r"\s*white-list\s*=\s*true\s*$", line, re.IGNORECASE) for line in f)
+        except OSError:
+            return False
+
+    def set_whitelist_on(self, on: bool) -> None:
+        self._update_property_file({"white-list": "true" if on else "false"})
+
+    def read_whitelist(self) -> list[dict]:
+        """Raises on a broken file: saving over it would lose the players in it."""
+        path = os.path.join(self.server_dir, "whitelist.json")
+        if not os.path.exists(path):
+            return []
+        with open(path, encoding="utf-8") as f:
+            entries = json.load(f)
+        if not isinstance(entries, list):
+            raise ValueError("whitelist.json")
+        return [e for e in entries if isinstance(e, dict) and e.get("name")]
+
+    def change_whitelist(self, add: str = "", remove: str = "") -> None:
+        """
+        `add` is only for servers with online-mode off. There "whitelist add" stores the id of the paid account with
+        that name (seen on 1.12.2), so the player who joins with the offline id is turned away.
+        """
+        entries = [e for e in self.read_whitelist() if e["name"].lower() not in (add.lower(), remove.lower())]
+        if add:
+            entries.append({"uuid": offline_player_id(add), "name": add})
+        path = os.path.join(self.server_dir, "whitelist.json")
+        with open(f"{path}.tmp", "w", encoding="utf-8") as f:
+            json.dump(entries, f, indent=2)
+        replace_file(f"{path}.tmp", path)
+
     def list_known_players(self) -> set[str]:
         known: set[str] = set()
         if not self.server_dir:
@@ -624,33 +694,58 @@ class ServerInstance:
                 pass
         return known
 
-    def is_player_op(self, player_name: str) -> bool:
-        if not self.server_dir or not player_name:
+    def has_paid_account_id(self, file_name: str, player_name: str) -> bool:
+        """
+        With online-mode off, 1.12.2 saves a player it has not seen for a month under the id of the paid account with
+        that name, so their "ban" or "op" in ops.json / banned-players.json does nothing.
+        """
+        if self.read_properties().online_mode:
             return False
-        ops_path = os.path.join(self.server_dir, "ops.json")
-        if os.path.exists(ops_path):
-            try:
-                with open(ops_path, "r", encoding="utf-8") as f:
-                    ops = json.load(f)
-                if isinstance(ops, list):
-                    return any(
-                        isinstance(op, dict) and str(op.get("name", "")).lower() == player_name.lower()
-                        for op in ops
-                    )
-            except Exception:
-                pass
-        return False
+        try:
+            with open(os.path.join(self.server_dir, file_name), encoding="utf-8") as f:
+                return any(str(e.get("name", "")).lower() == player_name.lower() and e.get("uuid") != offline_player_id(e["name"])
+                           for e in json.load(f) if isinstance(e, dict))
+        except (OSError, ValueError, TypeError):
+            return False
+
+    def has_log4j_hole(self) -> bool:
+        """
+        Forge before 1.17 without its own patched Log4j: a chat line or player name can run code on this computer
+        (CVE-2021-44228). Purpur and Fabric patch their old versions themselves.
+        """
+        from mod_compat import compare_versions
+        from runtime_provisioner import RuntimeProvisioner
+        spec = RuntimeProvisioner.detect_server_runtime(self.server_dir)
+        if spec.loader != "forge" or not spec.mc_version or compare_versions(spec.mc_version, "1.17") >= 0:
+            return False
+        core = Path(self.server_dir, "libraries", "org", "apache", "logging", "log4j", "log4j-core")
+        versions = [d.name for d in core.iterdir() if d.is_dir()] if core.is_dir() else []
+        return not any(compare_versions(v, "2.15.0") >= 0 for v in versions)
+
+    def is_player_op(self, player_name: str) -> bool:
+        return bool(player_name) and player_name.lower() in self._op_names()
+
+    def _op_names(self) -> set[str]:
+        """Lower-case names in ops.json; empty if there is none or it cannot be read."""
+        if not self.server_dir:
+            return set()
+        try:
+            with open(os.path.join(self.server_dir, "ops.json"), "r", encoding="utf-8") as f:
+                ops = json.load(f)
+        except (OSError, ValueError):
+            return set()
+        return {str(op.get("name", "")).lower() for op in ops if isinstance(op, dict)} if isinstance(ops, list) else set()
 
     def get_player_statuses(self, online_players: Optional[set[str]] = None) -> list[PlayerStatus]:
         online_set = set(online_players or ())
         known = self.list_known_players()
         all_names = set(online_set) | known
+        ops = self._op_names()
 
         statuses = []
         for name in sorted(all_names, key=lambda n: (n not in online_set, n.lower())):
             is_online = name in online_set
-            is_op = self.is_player_op(name)
-            statuses.append(PlayerStatus(name=name, online=is_online, op=is_op))
+            statuses.append(PlayerStatus(name=name, online=is_online, op=name.lower() in ops))
         return statuses
 
     def count_content_and_backups(self) -> tuple[int, int]:

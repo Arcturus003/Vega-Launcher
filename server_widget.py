@@ -3,7 +3,7 @@ import time
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QComboBox,
                                QPushButton, QButtonGroup, QStackedWidget, QMessageBox,
                                QApplication, QFrame, QProgressDialog, QSizePolicy)
-from PySide6.QtCore import Qt, QFileSystemWatcher, QTimer, Signal
+from PySide6.QtCore import QEvent, Qt, QFileSystemWatcher, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
 from backup_manager import BackupManager
 from profile_store import INSTALLING_MARKER, ProfileAndConfigStore, delete_folder
@@ -22,6 +22,19 @@ from server_content import ServerContentMixin, BackupThread, RestoreThread, get_
 from runtime_provisioner import RuntimeProvisioner
 from ui_components import park_thread
 from i18n import tx, is_en
+
+
+class SavingDialog(QProgressDialog):
+    """Only a click on its button may cancel: Esc would hide it while the save goes on, and later kill the server; so would Alt+F4."""
+
+    def event(self, event):
+        if event.type() in (QEvent.ShortcutOverride, QEvent.KeyPress) and event.key() == Qt.Key_Escape:
+            event.accept()
+            return True
+        return super().event(event)
+
+    def closeEvent(self, event):
+        event.ignore()
 
 
 class ServerTabBar(QFrame):
@@ -121,6 +134,7 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
         self._active_accent = "#A855F7"
         self._active_upnp_mapping = None
         self._upnp_busy = False
+        self._open_door_ok_for = None  # server folder whose owner agreed to an open port without a whitelist
         self._cached_local_ip = None
         self._server_is_online = False
         self._pending_restart = False
@@ -304,6 +318,7 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
         self.refresh_server_list()
         self._sync_status_ui()
         self._sync_upnp_ui()
+        self._close_leftover_upnp_port()
         self._update_tps_card()
         self._update_filter_counts()
 
@@ -465,6 +480,7 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
                 ("btn_mini_send", 34, "0 14px", 12),
                 ("btn_send", 36, "0 16px", 13),
                 ("btn_msg", 36, "0 14px", 13),
+                ("btn_whitelist", 36, "0 14px", 13),
                 ("btn_search_mod", 36, "0 14px", 13),
                 ("btn_open_mods_folder", 36, "0 14px", 13),
                 ("btn_choose_icon", 34, "0 12px", 13),
@@ -603,6 +619,7 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
         self.btn_msg.setText(tx("Send Message", "Mesaj Gönder", lang))
         self.btn_kick.setText(tx("Kick Player", "Oyundan At", lang))
         self.btn_ban.setText(tx("Ban Player", "Uzaklaştır (Ban)", lang))
+        self.btn_whitelist.setText(tx("Whitelist", "Beyaz Liste", lang))
 
         self.lbl_yedek_title.setText(tx("Server Backups", "Sunucu Yedekleri", lang))
         self.lbl_yedek_info.setText(
@@ -633,29 +650,34 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
         self.update_dashboard_cards()
 
     def _save_and_stop_for_exit(self):
-        """App close: stop like the Stop button does. The stop watchdog ends a server that saved but hangs,
-        or one that still has not saved after 120 s; a big modded world needs far more than a second."""
+        """App close: stop like the Stop button does. The stop watchdog ends a server that saved but hangs;
+        one that still has not saved after 150 s is ended only if the user says so."""
         thread = self.server_thread
         if not getattr(self, "_user_stopped", False):  # else a stop is already under way: keep its state
             self._user_stopped = True
             self._world_saved_since_stop = False
             self._stop_requested_at = time.monotonic()
         self._start_stop_watchdog(timeout_ms=10000)
-        dlg = QProgressDialog(tx("Saving the world and stopping the server...", "Dünya kaydediliyor ve sunucu durduruluyor..."),
-                              None, 0, 0)
+        dlg = SavingDialog(tx("Saving the world and stopping the server...", "Dünya kaydediliyor ve sunucu durduruluyor..."),
+                           None, 0, 0)
         dlg.setWindowTitle("Vega Launcher")
         dlg.setWindowFlags(Qt.Dialog | Qt.CustomizeWindowHint | Qt.WindowTitleHint)  # no X: closing it must not cut the save short
         dlg.setMinimumWidth(400)
         dlg.show()
-        give_up_at = time.monotonic() + 150
-        while (thread.is_running or thread.isRunning()) and time.monotonic() < give_up_at:
+        offer_force_at = time.monotonic() + 150
+        while (thread.is_running or thread.isRunning()) and not dlg.wasCanceled():
+            if offer_force_at and time.monotonic() >= offer_force_at:
+                offer_force_at = None
+                dlg.setLabelText(tx("The server is still saving its world. If you force it to stop, unsaved changes are lost.",
+                                    "Sunucu hâlâ dünyasını kaydediyor. Kapatmaya zorlarsan kaydedilmemiş değişiklikler kaybolur."))
+                dlg.setCancelButtonText(tx("Force Stop", "Kapatmaya Zorla"))
             thread.stop_server()  # sent once (stdin closes after it); repeated for a server that was still starting
             QApplication.processEvents()
             time.sleep(0.05)
         self._stop_watchdog_timer.stop()
         if thread.is_running:
             self.force_kill_server()
-        dlg.close()
+        dlg.hide()
 
     def _finish_backup_for_exit(self):
         """App close: let a running zip finish (or let the user give it up); the upload after it is not waited for."""

@@ -133,6 +133,11 @@ class ConsoleParserTests(unittest.TestCase):
             self.p.feed_line(f"line {i}")
         self.assertEqual(self.p.feed_line("   "), [])
         self.assertEqual(self.p.history, ["line 2", "line 3", "line 4"])
+        snapshot = self.p.history
+        self.p.max_history = 2
+        self.p.feed_line("line 5")
+        self.assertEqual(self.p.history, ["line 4", "line 5"])
+        self.assertEqual(snapshot, ["line 2", "line 3", "line 4"])
         self.p.reset()
         self.assertEqual(self.p.history, [])
 

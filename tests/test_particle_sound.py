@@ -21,13 +21,19 @@ class ParticleAndSoundTests(unittest.TestCase):
         parent.resize(640, 480)
         overlay = ParticleOverlay(parent)
         overlay.resize(640, 480)
+        self.assertEqual(set(overlay._raw_sequences), {"portal"})
+        portal = overlay._raw_sequences["portal"]
 
-        for preset in ("portal", "enchant", "all"):
+        for preset in overlay.PRESETS:
             overlay.set_preset(preset)
+            self.assertTrue(overlay._active_sprites)
             overlay.set_opacity_percent(60)
             img = QImage(640, 480, QImage.Format_ARGB32)
             img.fill(0)
             overlay.render(img)
+
+        self.assertEqual(set(overlay._raw_sequences), set(overlay.PRESETS) - {"all"})
+        self.assertIs(overlay._raw_sequences["portal"], portal)
 
         overlay.pause()
         self.assertFalse(overlay.timer.isActive())

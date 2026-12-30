@@ -1416,10 +1416,17 @@ class ServerPagesMixin:
         self.btn_ban.setStyleSheet(_btn_danger_hover_qss(height=36))
         self.btn_ban.clicked.connect(lambda checked=False: self.execute_player_command("ban"))
 
+        self.btn_whitelist = QPushButton("Beyaz Liste")
+        self.btn_whitelist.setCursor(Qt.PointingHandCursor)
+        self.btn_whitelist.setFixedHeight(36)
+        self.btn_whitelist.setStyleSheet(_btn_neutral_qss(height=36))
+        self.btn_whitelist.clicked.connect(lambda checked=False: self.open_whitelist())
+
         player_buttons_layout.addWidget(self.btn_op)
         player_buttons_layout.addWidget(self.btn_msg)
         player_buttons_layout.addWidget(self.btn_kick)
         player_buttons_layout.addWidget(self.btn_ban)
+        player_buttons_layout.addWidget(self.btn_whitelist)
 
         card_layout.addLayout(player_buttons_layout)
         layout_oyuncular.addWidget(players_card, 1)

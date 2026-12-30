@@ -2026,15 +2026,35 @@ class InstalledModsPanel(QWidget):
         t = getattr(self, "_apply_thread", None)
         return _thread_alive(t) and os.path.normcase(t.mods_dir) == os.path.normcase(os.path.join(profile_path, "mods"))
 
+    def _pack_mod_count(self, files) -> int:
+        """How many of these mods came with the profile's modpack."""
+        from mod_manager import mods_not_from_pack
+        own = mods_not_from_pack(os.path.dirname(os.path.normpath(self.current_dir)))
+        if own is None:  # no list of the pack's mods: only a profile made from a pack has a project id
+            return len(files) if (self.pdata or {}).get("project_id") else 0
+        return len(set(files) - set(own))
+
     def _update_all_mods(self):
         files = dict(getattr(self, "_update_files", {}))
         if not files or not self.current_dir or _thread_alive(getattr(self, "_apply_thread", None)):
+            return
+        download_busy = getattr(self.window(), "_download_busy", None)
+        if download_busy and download_busy():  # a pack update replaces the same mods folder
             return
         msg = tx(f"Download and install {len(files)} mod updates? Old files are replaced; "
                  "updates that would conflict with another mod are left out.",
                  f"{len(files)} mod güncellemesi indirilip kurulsun mu? Eski dosyaların yerini alacak; "
                  "başka bir modla çakışacak güncellemeler kurulmayacak.")
-        if QMessageBox.question(self, tx("Update all", "Hepsini güncelle"), msg, QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
+        pack_count = self._pack_mod_count(files)
+        if pack_count:
+            msg = tx(f"{pack_count} of these mods belong to the modpack, which is built for their exact versions. "
+                     "Newer ones can crash the game and its server. It is safer to update the modpack itself.",
+                     f"Bu modların {pack_count} tanesi modpaketine ait ve paket tam bu sürümlere göre hazırlanmış. "
+                     "Yeni sürümler oyunu ve sunucusunu çökertebilir. Modpaketinin kendisini güncellemek daha güvenli."
+                     ) + "\n\n" + msg
+        ask = QMessageBox.warning if pack_count else QMessageBox.question
+        if ask(self, tx("Update all", "Hepsini güncelle"), msg, QMessageBox.Yes | QMessageBox.No,
+               QMessageBox.No if pack_count else QMessageBox.NoButton) != QMessageBox.Yes:
             return
         self.update_all_btn.setEnabled(False)
         self._on_update_progress(0, len(files))

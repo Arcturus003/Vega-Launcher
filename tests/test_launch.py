@@ -93,7 +93,7 @@ class LaunchPipelineTests(unittest.TestCase):
     def test_launch_spawns_process_in_game_dir(self):
         proc = mock.Mock(pid=4321)
         with mock.patch("launch_pipeline.subprocess.Popen", return_value=proc) as popen:
-            session = self.p.launch("pid1", {"version": "1.21.1", "path": self.game}, {}, options={"x": 1})
+            session = self.p.launch("pid1", {"version": "1.21.1", "path": self.game}, options={"x": 1})
         self.assertEqual((session.pid, session.version, session.profile_id), ("4321", "1.21.1", "pid1"))
         self.assertEqual(popen.call_args.kwargs["cwd"], self.game)
         self.assertEqual(self.backend.calls[0][2], {"x": 1})

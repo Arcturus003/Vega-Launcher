@@ -1143,6 +1143,7 @@ class ModrinthBrowser(QWidget):
     item_selected = Signal(object)
     update_item_requested = Signal(object)
     selection_cleared = Signal()
+    source_changed = Signal(str)  # the user picked "modrinth" or "curseforge"
 
     # Bir kartın rahat sığdığı genişlik (kart min ~220px + ızgara boşluğu).
     CARD_SLOT_WIDTH = 246
@@ -1932,6 +1933,7 @@ class ModrinthBrowser(QWidget):
             pass
         self.current_source = source
         self.update_source_styles()
+        self.source_changed.emit(source)
         self.search()
 
     def update_source_styles(self):

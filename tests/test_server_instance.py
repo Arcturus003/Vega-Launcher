@@ -6,7 +6,7 @@ import unittest
 import zipfile
 from unittest import mock
 
-from server_instance import ServerInstance, ServerProperties, find_client_only_mods
+from server_instance import ServerInstance, ServerProperties, find_client_only_mods, offline_player_id
 
 
 def _write(path, data, mode="w"):
@@ -89,9 +89,13 @@ class ServerInstanceTests(unittest.TestCase):
             _mod(os.path.join(client, "mods", name))
         _write(os.path.join(client, "kubejs", "startup_scripts", "items.js"), "x")
         _write(os.path.join(client, "config", "create.toml"), "a=1\n")
+        for name in ("scripts", "resources", "structures"):  # RLCraft Dregora's server crashed without its scripts
+            _write(os.path.join(client, name, "sub", "a.txt"), "x")
 
         self.inst.import_from_client_profile(client)
 
+        for name in ("scripts", "resources", "structures"):
+            self.assertTrue(os.path.exists(os.path.join(self.server_dir, name, "sub", "a.txt")), name)
         mods = sorted(os.listdir(os.path.join(self.server_dir, "mods")))
         self.assertEqual(mods, ["create-6.0.6.jar"])
         self.assertTrue(os.path.exists(os.path.join(self.server_dir, "kubejs", "startup_scripts", "items.js")))
@@ -117,6 +121,30 @@ class ServerInstanceTests(unittest.TestCase):
         )
         with zipfile.ZipFile(os.path.join(s_mods, "create-6.0.6.jar")) as z:
             self.assertEqual(z.read("a/A.class"), b"new-bytes-longer")
+
+    def test_sync_names_the_mods_it_could_not_copy(self):
+        client = os.path.join(self.tmp.name, "client")
+        for name in ("a.jar", "b.jar"):
+            _mod(os.path.join(client, "mods", name))
+        _write(os.path.join(client, "mods", "sub", "x.txt"), "x")
+        real = shutil.copy2
+
+        def full_disk(src, dst, **kw):
+            if os.path.basename(src) in ("b.jar", "x.txt"):
+                raise OSError("disk full")
+            return real(src, dst, **kw)
+        with mock.patch("server_instance.shutil.copy2", full_disk), mock.patch("shutil.copytree", side_effect=OSError("disk full")):
+            diff = self.inst.sync_mods_from_client(client)
+        self.assertEqual((diff.added, diff.failed), (1, ("b.jar", "sub")))
+        self.assertEqual(self.inst.sync_mods_from_client(client).failed, ())  # tried again next time
+        self.assertTrue(os.path.isfile(os.path.join(self.server_dir, "mods", "sub", "x.txt")))
+
+    def test_player_statuses_read_ops_once(self):
+        _write(os.path.join(self.server_dir, "ops.json"), json.dumps([{"name": "Bob"}, "junk"]))
+        with mock.patch.object(self.inst, "_op_names", wraps=self.inst._op_names) as read:
+            ops = {s.name: s.op for s in self.inst.get_player_statuses({"bob", "Eve"})}
+        self.assertEqual(ops, {"bob": True, "Eve": False})
+        read.assert_called_once()
 
     def test_sync_follows_client_updates_and_removals(self):
         client = os.path.join(self.tmp.name, "client", "mods")
@@ -363,6 +391,51 @@ class ServerInstanceTests(unittest.TestCase):
         inst.ensure_boot_ready()
         self.assertEqual(inst.read_properties(), ServerProperties())
         self.assertEqual(inst.count_content_and_backups(), (0, 0))
+
+
+class OldServerVersionTests(unittest.TestCase):
+    """What the launcher writes must mean the same to servers older than the format it uses."""
+
+    def _server(self, mc, loader="forge"):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        spec = mock.Mock(mc_version=mc, loader=loader)
+        patcher = mock.patch("runtime_provisioner.RuntimeProvisioner.detect_server_runtime", return_value=spec)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return ServerInstance(tmp.name), tmp.name
+
+    def test_difficulty_and_gamemode_are_numbers_before_1_14(self):
+        for mc, expected in (("1.12.2", ("3", "1")), ("1.13.2", ("3", "1")), ("1.14", ("hard", "creative")), ("", ("hard", "creative"))):
+            inst, d = self._server(mc)
+            inst.write_properties(ServerProperties(difficulty="hard", gamemode="creative"))
+            inst.ensure_boot_ready()
+            with open(os.path.join(d, "server.properties"), encoding="utf-8") as f:
+                lines = f.read().splitlines()
+            self.assertIn(f"difficulty={expected[0]}", lines, mc)
+            self.assertIn(f"gamemode={expected[1]}", lines, mc)
+            self.assertEqual((inst.read_properties().difficulty, inst.read_properties().gamemode), ("hard", "creative"))
+
+    def test_ban_saved_for_the_paid_account_is_noticed(self):
+        inst, d = self._server("1.12.2")
+        with open(os.path.join(d, "banned-players.json"), "w") as f:
+            f.write('[{"name": "Notch", "uuid": "069a79f4-44e9-4726-a5be-fca90e38aaf5"},'
+                    ' {"name": "Ali", "uuid": "%s"}]' % offline_player_id("Ali"))
+        for online_mode, expected in ((False, True), (True, False)):
+            inst.write_properties(ServerProperties(online_mode=online_mode))
+            self.assertEqual(inst.has_paid_account_id("banned-players.json", "notch"), expected)
+        inst.write_properties(ServerProperties(online_mode=False))
+        self.assertFalse(inst.has_paid_account_id("banned-players.json", "Ali"))
+        self.assertFalse(inst.has_paid_account_id("ops.json", "Notch"))
+
+    def test_log4j_hole(self):
+        for mc, loader, log4j, expected in (
+                ("1.12.2", "forge", "2.15.0", False), ("1.12.2", "forge", None, True), ("1.7.10", "forge", "2.0-beta9", True),
+                ("1.20.1", "forge", None, False), ("1.16.5", "fabric", None, False), ("1.16.5", "purpur", None, False)):
+            inst, d = self._server(mc, loader)
+            if log4j:
+                os.makedirs(os.path.join(d, "libraries", "org", "apache", "logging", "log4j", "log4j-core", log4j))
+            self.assertEqual(inst.has_log4j_hole(), expected, (mc, loader, log4j))
 
 
 if __name__ == "__main__":

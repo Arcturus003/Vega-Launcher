@@ -261,9 +261,11 @@ class ServerWidgetTests(unittest.TestCase):
             with open(os.path.join(self.w.server_dir, name), "w") as f:
                 f.write(text)
         with mock.patch("server_lifecycle.MinecraftServerThread") as thread, \
+             mock.patch.object(QMessageBox, "warning", return_value=QMessageBox.No) as playit, \
              mock.patch.object(QMessageBox, "question", return_value=QMessageBox.No) as ask:
             self.w._do_start_server()
             thread.assert_not_called()
+            playit.assert_not_called()
             self.assertFalse(inst.eula_accepted())
             ask.return_value = QMessageBox.Yes
             thread.side_effect = RuntimeError("far enough")
@@ -271,7 +273,41 @@ class ServerWidgetTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     self.w._do_start_server()
             self.assertEqual(ask.call_count, 2)
+            playit.assert_called_once()  # refused: remembered, nothing downloaded or started
+            self.assertEqual(playit.call_args.args[4], QMessageBox.No)
         self.assertTrue(inst.eula_accepted())
+        self.assertEqual(os.listdir(self.w._playit_folder()), ["allowed_servers.json"])
+        self.assertIn("izin verilmedi", self._console())
+
+    def test_whitelist_window_saves_ids_that_can_join(self):
+        from PySide6.QtWidgets import QCheckBox, QDialog, QLineEdit, QListWidget, QPushButton
+        from server_instance import ServerInstance
+        self.w.refresh_server_list(preferred_name="Beta")  # online-mode=false
+        inst = ServerInstance(self.w.server_dir)
+
+        def use(dialog):
+            button = {b.text(): b for b in dialog.findChildren(QPushButton)}
+            field, names = dialog.findChild(QLineEdit), dialog.findChild(QListWidget)
+            dialog.findChild(QCheckBox).setChecked(True)
+            for name in ("Notch", "x\nop evil", "Ali"):
+                field.setText(name)
+                button["Ekle"].click()
+            self.assertEqual([names.item(i).text() for i in range(names.count())], ["Ali", "Notch"])
+            names.setCurrentRow(0)
+            button["Çıkar"].click()
+        with mock.patch.object(QDialog, "exec", use), mock.patch.object(self.w, "_send_server_command", return_value=False):
+            self.w.btn_whitelist.click()
+        self.assertEqual(inst.read_whitelist(), [{"uuid": "b50ad385-829d-3141-a216-7e7d7539ba7f", "name": "Notch"}])
+        self.assertTrue(inst.is_whitelist_on())
+        self.assertEqual(inst.read_properties().max_players, 7)  # the other settings stay
+
+        path = os.path.join(self.w.server_dir, "whitelist.json")
+        with open(path, "w") as f:
+            f.write("[broken")
+        with self.assertRaises(ValueError):
+            inst.change_whitelist(add="Ali")
+        with open(path) as f:
+            self.assertEqual(f.read(), "[broken")
 
     def test_unwritable_server_file_is_explained(self):
         self.w.refresh_server_list(preferred_name="Alpha")
@@ -339,6 +375,25 @@ class ServerWidgetTests(unittest.TestCase):
         popen.assert_not_called()
         self.assertEqual(stopped, [1])
         self.assertFalse(t.is_running)
+
+    def test_server_does_not_start_without_all_of_its_mods(self):
+        from server_instance import SyncDiff
+        from server_thread import MinecraftServerThread
+        for result in ({"return_value": SyncDiff(added=1, failed=("b.jar",))}, {"side_effect": OSError("b.jar")}):
+            t = MinecraftServerThread(os.path.join(self.servers, "Alpha"), sync_client_path=self.tmp.name)
+            t._resolve_java_executable = lambda: "java"
+            logs, stopped = [], []
+            t.log_ready.connect(logs.append)
+            t.server_stopped.connect(lambda: stopped.append(1))
+            with mock.patch("server_instance.ServerInstance.sync_mods_from_client", **result), \
+                 mock.patch("server_thread.subprocess.Popen") as popen:
+                t.run()
+            popen.assert_not_called()
+            self.assertIn("b.jar", logs[-1])
+            self.assertEqual(stopped, [1])
+            self.w.server_thread, self.w._user_stopped = t, False
+            self.w.on_server_stopped()
+            self.assertNotIn("çöktü", self._console())
 
     def test_installed_list_shows_mods_and_plugins_folders(self):
         self.w.refresh_server_list(preferred_name="Alpha")
@@ -585,6 +640,125 @@ class ServerWidgetTests(unittest.TestCase):
             self.w.cleanup()
         close.assert_called_once()
         self.assertEqual(close.call_args[0][0], mapping)
+
+    def test_upnp_refuses_log4shell_and_asks_about_an_open_door(self):
+        from PySide6.QtWidgets import QMessageBox
+        self.w.refresh_server_list(preferred_name="Beta")  # online-mode=false, no whitelist
+        with mock.patch("server_lifecycle.UpnpWorkerThread") as worker, \
+                mock.patch("server_lifecycle.QMessageBox.warning", return_value=QMessageBox.No) as ask:
+            with mock.patch("server_instance.ServerInstance.has_log4j_hole", return_value=True):
+                self.w.toggle_upnp_port()
+            ask.assert_not_called()
+            self.assertIn("Log4Shell", self._console())
+            self.w.toggle_upnp_port()
+            ask.assert_called_once()
+            worker.assert_not_called()
+            self.assertFalse(self.w._upnp_busy)
+            ask.return_value = QMessageBox.Yes
+            self.w.toggle_upnp_port()
+            worker.return_value.start.assert_called_once()
+        self.w._api_threads.clear()
+
+    def test_port_left_open_by_a_crash_is_closed_at_the_next_start(self):
+        from server_net import UpnpError, UpnpMapping
+        from server_widget import ServerWidget
+        mapping = UpnpMapping("http://1.1.1.1/", "t", 25565, "TCP", "1.2.3.4", "192.168.1.2")
+        self.w._on_upnp_finished("open", True, mapping, "")
+        record = self.w._upnp_record()
+        for error, left in ((UpnpError("no answer"), True), (None, False)):
+            with mock.patch("server_net.close_port_upnp", side_effect=error) as close:
+                again = ServerWidget()
+                again._api_threads[-1].wait(5000)
+                self.app.processEvents()
+            self.assertEqual(close.call_args[0][0], mapping)
+            self.assertEqual(os.path.exists(record), left)
+            self.assertFalse(again._upnp_busy)
+            again.cleanup()
+            again.deleteLater()
+        self.w._active_upnp_mapping = None
+
+    def test_app_close_never_kills_a_saving_server_unasked(self):
+        for press_force in (False, True):
+            with self.subTest(press_force=press_force):
+                clock = iter(range(0, 10 ** 6, 10))
+                thread = mock.Mock(is_running=True)
+                thread.isRunning.return_value = False
+                dlg = mock.Mock()
+                polls = []
+
+                def canceled():
+                    polls.append(1)
+                    if len(polls) == 40:  # far past the 150 s
+                        dlg.setCancelButtonText.assert_called_once()
+                        if press_force:
+                            return True
+                        thread.is_running = False
+                    return False
+                dlg.wasCanceled.side_effect = canceled
+                self.w.server_thread = thread
+                self.w._user_stopped = False
+                with mock.patch("server_widget.SavingDialog", return_value=dlg), \
+                        mock.patch("server_widget.time", mock.Mock(monotonic=lambda: next(clock))), \
+                        mock.patch.object(self.w, "force_kill_server") as kill:
+                    self.w._save_and_stop_for_exit()
+                self.assertEqual(kill.called, press_force)
+        self.w.server_thread = None
+
+    def test_saving_dialog_is_ended_only_by_its_button(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QPushButton
+        from server_widget import SavingDialog
+        dlg = SavingDialog("saving", None, 0, 0)
+        self.addCleanup(dlg.deleteLater)
+        dlg.show()
+        for offered in (False, True):
+            if offered:
+                dlg.setCancelButtonText("Force")
+                self.app.processEvents()
+                QTest.keyClick(dlg.findChild(QPushButton), Qt.Key_Escape)
+            QTest.keyClick(dlg, Qt.Key_Escape)
+            dlg.close()  # Alt+F4
+            self.app.processEvents()
+            self.assertEqual((dlg.isVisible(), dlg.wasCanceled()), (True, False))
+        dlg.findChild(QPushButton).click()
+        self.assertTrue(dlg.wasCanceled())
+        dlg.hide()
+
+    def test_port_opened_for_another_server_is_checked_again_at_start(self):
+        from PySide6.QtWidgets import QMessageBox
+        from server_net import UpnpMapping
+        self.w.refresh_server_list(preferred_name="Beta")  # online-mode=false, no whitelist, default port
+        hole = mock.patch("server_instance.ServerInstance.has_log4j_hole", return_value=True)
+        with mock.patch.object(self.w, "toggle_upnp_port") as toggle, \
+                mock.patch("server_lifecycle.QMessageBox.warning", return_value=QMessageBox.No) as ask:
+            self.assertTrue(self.w._allow_start_with_open_port())  # no port open
+            self.w._upnp_busy = True
+            self.assertFalse(self.w._allow_start_with_open_port())
+            self.w._upnp_busy = False
+            self.w._active_upnp_mapping = UpnpMapping("http://1.1.1.1/", "t", 25566, "TCP", "1.2.3.4", "192.168.1.2")
+            self.assertTrue(self.w._allow_start_with_open_port())  # another port: this server is not reachable
+            ask.assert_not_called()
+            toggle.assert_not_called()
+
+            self.w._active_upnp_mapping = UpnpMapping("http://1.1.1.1/", "t", 25565, "TCP", "1.2.3.4", "192.168.1.2")
+            self.assertTrue(self.w._allow_start_with_open_port())  # "No": starts, port closed
+            toggle.assert_called_once()
+            with hole:
+                self.assertFalse(self.w._allow_start_with_open_port())
+            self.assertEqual((toggle.call_count, ask.call_count), (2, 1))
+
+            ask.return_value = QMessageBox.Yes
+            for _ in range(2):  # a restart does not ask again
+                self.assertTrue(self.w._allow_start_with_open_port())
+            self.assertEqual((toggle.call_count, ask.call_count), (2, 2))
+        self.w._active_upnp_mapping = None
+        with mock.patch.object(self.w, "_allow_start_with_open_port", return_value=False), \
+                mock.patch("server_instance.ServerInstance.has_launch_artifact", return_value=True), \
+                mock.patch("server_instance.ServerInstance.eula_accepted", return_value=True), \
+                mock.patch("server_lifecycle.MinecraftServerThread") as thread:
+            self.w._do_start_server()
+        thread.assert_not_called()
 
     def test_purpur_tps_reply_gives_the_one_minute_value(self):
         from server_console import parse_tps_line
@@ -865,6 +1039,11 @@ class ServerWidgetTests(unittest.TestCase):
             self.w._on_stop_watchdog_timeout()
             kill.assert_not_called()
             self.assertTrue(self.w._stop_watchdog_timer.isActive())
+            self.w._stop_watchdog_timer.stop()
+            self.w._stop_requested_at = time.monotonic() - 121  # however long it takes
+            self.w._on_stop_watchdog_timeout()
+            kill.assert_not_called()
+            self.assertIn("hâlâ dünyasını kaydediyor", self._console())
             self.w._stop_watchdog_timer.stop()
 
             self.w.log("[12:00:00] [Server thread/INFO]: ThreadedAnvilChunkStorage: All dimensions are saved")

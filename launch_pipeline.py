@@ -130,16 +130,10 @@ class GameLaunchPipeline:
         self,
         profile_id: str,
         profile_data: dict,
-        auth_session: dict,
-        settings: Optional[dict] = None,
+        options: dict,
         creationflags: int = 0,
-        options: Optional[dict] = None,
     ) -> LaunchSession:
-        """
-        Single entry point to assemble launch parameters, generate command line arguments,
-        and spawn the Minecraft client process.
-        """
-        settings = settings or {}
+        """Generate the command line from `options` (see build_launch_options) and spawn the Minecraft client process."""
         version = profile_data.get("version")
         if not version:
             raise ValueError(f"Profile '{profile_id}' does not specify a Minecraft version.")
@@ -150,27 +144,6 @@ class GameLaunchPipeline:
 
         os.makedirs(game_dir, exist_ok=True)
         os.makedirs(self.mc_dir, exist_ok=True)
-
-        if options is None:
-            def_ram = int(settings.get("default_ram", 4096) or 4096)
-            ram_mb = int(profile_data.get("ram", def_ram) or def_ram)
-            extra_jvm = settings.get("jvm_args", "")
-            java_path = (settings.get("java_path", "") or "").strip() or None
-
-            if not java_path or not os.path.isfile(java_path):
-                try:
-                    from runtime_provisioner import DEFAULT_PROVISIONER
-                    java_path = DEFAULT_PROVISIONER.ensure_java_runtime(version, self.mc_dir)
-                except Exception:
-                    java_path = None
-
-            options = self.build_launch_options(
-                auth_session=auth_session,
-                game_directory=game_dir,
-                ram_mb=ram_mb,
-                extra_jvm=extra_jvm,
-                java_path=java_path,
-            )
 
         cmd = self.backend.get_minecraft_command(version, self.mc_dir, options)
         if not cmd:
@@ -190,7 +163,3 @@ class GameLaunchPipeline:
             profile_id=profile_id,
             game_directory=game_dir,
         )
-
-
-DEFAULT_LAUNCH_PIPELINE = GameLaunchPipeline()
-

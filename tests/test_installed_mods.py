@@ -296,6 +296,49 @@ class InstalledModsPanelTests(unittest.TestCase):
         self.assertEqual(sodium.toggle_btn.property("state"), "off")
         self.assertEqual(self.panel.filter_chips["disabled"].text(), "Kapalı 2")
 
+    def test_update_all_warns_before_changing_a_modpacks_mods(self):
+        self.panel.current_dir = self.mods_dir
+        self.panel._update_files = {"a.jar": {}, "mine.jar": {}}
+        for name in self.panel._update_files:
+            open(os.path.join(self.mods_dir, name), "w").close()
+        listing = os.path.join(os.path.dirname(self.mods_dir), ".vega_pack_files.json")
+        cases = (({}, None, 0), ({"project_id": "1"}, None, 2), ({}, '["mods/a.jar"]', 1), ({}, '["mods/b.jar"]', 0))
+        for pdata, pack, expected in cases:
+            with self.subTest(pdata=pdata, pack=pack), \
+                    mock.patch.object(QMessageBox, "warning", return_value=QMessageBox.No) as warn, \
+                    mock.patch.object(QMessageBox, "question", return_value=QMessageBox.No) as ask, \
+                    mock.patch.object(im, "ModUpdateApplyThread") as thread:
+                if pack:
+                    with open(listing, "w", encoding="utf-8") as f:
+                        f.write(pack)
+                self.panel.pdata = pdata
+                self.panel._update_all_mods()
+                self.assertEqual((warn.call_count, ask.call_count), (1, 0) if expected else (0, 1))
+                if expected:
+                    self.assertIn(f"{expected} tanesi", warn.call_args.args[2])
+                    self.assertEqual(warn.call_args.args[4], QMessageBox.No)
+                thread.assert_not_called()
+
+    def test_mod_files_that_start_with_a_bom_are_read(self):
+        import zipfile
+        from mod_metadata import read_jar_metadata, read_mod_id, read_mod_requirements
+        for name, text in (("fabric.mod.json", '{"id": "abc", "version": "1", "depends": {"java": ">=21"}}'),
+                           ("META-INF/mods.toml", '[[mods]]\nmodId="abc"\nversion="1"\n')):
+            jar = os.path.join(self.mods_dir, "bom.jar")
+            with zipfile.ZipFile(jar, "w") as z:
+                z.writestr(name, text.encode("utf-8-sig"))
+            self.assertEqual((read_mod_id(jar), read_jar_metadata(jar), read_mod_requirements(jar)[0]), ("abc", ("abc", "1"), {"abc"}))
+
+    def test_update_all_waits_for_a_running_pack_update(self):
+        self.panel.current_dir = self.mods_dir
+        self.panel._update_files = {"a.jar": {}}
+        with mock.patch.object(self.panel, "window", return_value=mock.Mock(_download_busy=mock.Mock(return_value=True))), \
+                mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes) as ask, \
+                mock.patch.object(im, "ModUpdateApplyThread") as thread:
+            self.panel._update_all_mods()
+        ask.assert_not_called()
+        thread.assert_not_called()
+
     def test_update_result_names_the_mods_kept_back(self):
         self.panel._names = {"create-1.jar": ("Create", "v1", False)}
         with mock.patch.object(im.QMessageBox, "information") as info:

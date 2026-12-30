@@ -215,8 +215,8 @@ class ServerContentMixin:
         current_addr = self.lbl_card_address.text().strip() if hasattr(self, "lbl_card_address") else ""
         address, ok = QInputDialog.getText(
             self, tx("Server address", "Sunucu adresi"),
-            tx("Address your friends will connect to (start Playit for an internet address):",
-               "Arkadaşlarının bağlanacağı adres (internet adresi için Playit'i başlat):"),
+            tx("Address your friends will connect to (for an internet address, start the server and allow Playit):",
+               "Arkadaşlarının bağlanacağı adres (internet adresi için sunucuyu başlatıp Playit'e izin ver):"),
             text=current_addr)
         address = (address or "").strip()
         if not ok or not address:

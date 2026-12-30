@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFil
 from PySide6.QtCore import QBuffer, QRectF, Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
 
+import playit_agent
 from auth_window import MicrosoftLoginDialog, SkinUploadThread
 from ui_components import safe_open_path
 import theme_manager
@@ -1024,6 +1025,10 @@ class SettingsPageMixin:
         folder_grid.addWidget(self.btn_f_prof, 0, 1)
         folder_grid.addWidget(self.btn_f_srv, 1, 0)
         folder_grid.addWidget(self.btn_clear_cache, 1, 1)
+        self.btn_playit = QPushButton("Playit Programını && İzinlerini Sil")
+        self.btn_playit.setCursor(Qt.PointingHandCursor)
+        self.btn_playit.clicked.connect(lambda checked=False: playit_agent.revoke(self, os.path.join(self.data_dir, "playit")))
+        folder_grid.addWidget(self.btn_playit, 2, 0, 1, 2)
         lay_sys.addLayout(folder_grid)
 
         # Card 2: Updates & About

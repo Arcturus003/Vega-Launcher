@@ -141,6 +141,14 @@ class ServerNetTests(unittest.TestCase):
                 server_net.open_port_upnp(25565, "192.168.1.5")
         self.assertEqual(calls, ["AddPortMapping", "GetExternalIPAddress", "DeletePortMapping"])
 
+    def test_closing_a_port_the_router_forgot_counts_as_closed(self):
+        mapping = server_net.UpnpMapping("http://r/", server_net.WAN_SERVICE_TYPES[0], 25565, "TCP", "1.2.3.4", "192.168.1.5")
+        with mock.patch.object(server_net, "soap_call", side_effect=server_net.UpnpError("rejected (714: NoSuchEntryInArray).")):
+            server_net.close_port_upnp(mapping)
+        with mock.patch.object(server_net, "soap_call", side_effect=server_net.UpnpError("rejected (501: ActionFailed).")), \
+                self.assertRaises(server_net.UpnpError):
+            server_net.close_port_upnp(mapping)
+
     def test_parse_soap_fault(self):
         fault_xml = b"""<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
             <s:Body><s:Fault><faultstring>UPnPError</faultstring><detail>

@@ -197,7 +197,11 @@ class GoogleDriveBackupAdapter:
                 if creds and creds.expired and creds.refresh_token:
                     try:
                         creds.refresh(Request())
-                    except Exception:
+                    except Exception as e:
+                        from google.auth.exceptions import RefreshError
+                        if not isinstance(e, RefreshError) or e.retryable:  # offline or Google is down: signing in again cannot help
+                            return CloudUploadResult(False, tx(" (Drive upload skipped: Google could not be reached)",
+                                                               " (Drive yüklemesi atlandı: Google'a ulaşılamadı)", lang))
                         if on_stage:
                             on_stage(login_msg)
                         try:
@@ -344,6 +348,7 @@ class BackupManager:
             return files_to_zip
         from server_instance import PACK_DIRS, ServerInstance
         level = ServerInstance(server_dir).read_properties().level_name or "world"
+        level = os.path.normpath(level).split(os.sep)[0]  # "saves/myworld" lives in the top folder "saves"
         for item in os.listdir(server_dir):
             item_path = os.path.join(server_dir, item)
             if os.path.isdir(item_path):

@@ -92,6 +92,37 @@ class TestReleaseHelperValidation(unittest.TestCase):
                     "3.0.4",
                 )
 
+    def test_failed_bump_keeps_the_old_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._write_project(tmp)
+            with patch("release_helper.PROJECT_ROOT", tmp), \
+                    patch("release_helper.validate_version_and_whatsnew", side_effect=ValueError("WhatsNew")), \
+                    self.assertRaises(ValueError):
+                release_helper.main(["--bump", "patch"])
+            self.assertEqual(release_helper.get_current_version(tmp), "3.0.4")
+            self.assertEqual(release_helper.get_setup_iss_metadata(tmp)["version"], "3.0.4")
+
+    def test_publish_refuses_an_installer_older_than_its_sources(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._write_project(tmp)
+            exe = os.path.join(tmp, "build_out", "VegaLauncher_Setup_v3.0.4.exe")
+            image = os.path.join(tmp, "assets", "icons", "a.png")
+            for path in (exe, image, os.path.join(tmp, "release_helper.py")):
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                open(path, "wb").close()
+            for path in (image, os.path.join(tmp, "version_info.py"), os.path.join(tmp, "setup.iss")):
+                os.utime(path, (1000, 1000))
+            os.utime(exe, (2000, 2000))
+            args = ["--skip-build", "--publish", "--notes-file", "n.md"]
+            with patch("release_helper.PROJECT_ROOT", tmp), patch("release_helper.validate_version_and_whatsnew"), \
+                    patch("release_helper.verify_artifacts"), patch("release_helper.publish_release") as publish:
+                release_helper.main(args)
+                publish.assert_called_once()
+                os.utime(image, (3000, 3000))
+                with self.assertRaisesRegex(RuntimeError, "a.png"):
+                    release_helper.main(args)
+                publish.assert_called_once()
+
     def test_sanitize_and_audit_bundle(self):
         with tempfile.TemporaryDirectory() as tmp:
             main_dir = os.path.join(tmp, "build_out", "main")

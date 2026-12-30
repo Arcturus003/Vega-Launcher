@@ -18,7 +18,7 @@ import sys
 import tempfile
 import time
 
-from copy_assets import copy_assets, rmtree_readonly
+from copy_assets import BUNDLED_ITEMS, copy_assets, rmtree_readonly
 
 if sys.platform == "win32":
     try:
@@ -460,6 +460,17 @@ def parse_git_status_porcelain(output):
     return tracked, untracked
 
 
+def sources_newer_than(installer_exe, project_root=PROJECT_ROOT):
+    """Files that go into the installer and changed after it was built."""
+    built = os.path.getmtime(installer_exe)
+    paths = [p for p in glob.glob(os.path.join(glob.escape(project_root), "*.py")) if os.path.basename(p) != "release_helper.py"]
+    for item in ("main.spec", "setup.iss", *BUNDLED_ITEMS):
+        path = os.path.join(project_root, item)
+        paths.append(path)
+        paths += [os.path.join(root, name) for root, _, names in os.walk(path) for name in names]
+    return sorted(os.path.relpath(p, project_root) for p in paths if os.path.isfile(p) and os.path.getmtime(p) > built)
+
+
 def validate_git_for_publish(project_root=PROJECT_ROOT):
     branch = run_cmd(
         ["git", "branch", "--show-current"], cwd=project_root, capture_output=True
@@ -566,9 +577,14 @@ def main(argv=None):
     if target_ver != current_ver:
         set_version(target_ver, PROJECT_ROOT)
 
-    validate_version_and_whatsnew(
-        PROJECT_ROOT, allow_unchanged_whatsnew=args.allow_unchanged_whatsnew
-    )
+    try:
+        validate_version_and_whatsnew(
+            PROJECT_ROOT, allow_unchanged_whatsnew=args.allow_unchanged_whatsnew
+        )
+    except Exception:
+        if target_ver != current_ver:
+            set_version(current_ver, PROJECT_ROOT)  # else the next --bump would skip a version
+        raise
 
     installer_exe = os.path.join(
         PROJECT_ROOT, "build_out", f"VegaLauncher_Setup_v{target_ver}.exe"
@@ -591,6 +607,9 @@ def main(argv=None):
         verify_artifacts(
             PROJECT_ROOT, target_ver, installer_exe, verify_bundle=False, venv_python=venv_python
         )
+        changed = sources_newer_than(installer_exe, PROJECT_ROOT) if args.publish else []
+        if changed:
+            raise RuntimeError("Publish aborted: changed after the installer was built, build again: " + ", ".join(changed))
 
     if args.publish:
         publish_release(target_ver, installer_exe, args.notes_file, PROJECT_ROOT)

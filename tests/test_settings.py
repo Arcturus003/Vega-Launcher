@@ -249,7 +249,7 @@ class SettingsWindowTests(unittest.TestCase):
             (2, [w.lbl_acc_status, w.btn_acc_login, w.btn_acc_skin, w.btn_acc_logout]),
             (3, [w.combo_theme, w.check_particles, w.combo_particle_preset, w.slider_particle_opacity, w.btn_choose_bg, w.btn_reset_bg]),
             (4, [w.check_sounds, w.slider_volume, w.btn_test_sound]),
-            (5, [w.btn_f_mc, w.btn_f_prof, w.btn_f_srv, w.btn_clear_cache, w.btn_check_updates]),
+            (5, [w.btn_f_mc, w.btn_f_prof, w.btn_f_srv, w.btn_clear_cache, w.btn_playit, w.btn_check_updates]),
         ]
         for idx, widgets in expected_parents:
             page = w.settings_stack.widget(idx)

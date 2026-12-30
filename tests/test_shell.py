@@ -154,6 +154,22 @@ class WindowTests(unittest.TestCase):
             colors = {shot.pixelColor(x, y).name() for x in range(0, shot.width(), 4) for y in range(0, shot.height(), 4)}
             self.assertIn("#00ff00", colors)
 
+    def test_store_tabs_remember_their_source(self):
+        w = self.w
+        with mock.patch.object(self.main.ModrinthBrowser, "search"):
+            w.mod_browser.btn_source_curseforge.click()
+            w.save_config()
+            with mock.patch.object(self.main.QTimer, "singleShot"):
+                again = self.main.VegaLauncher(data_dir=self.tmp.name)
+            self.assertEqual([b.current_source for b in (again.pack_browser, again.mod_browser, again.shader_browser)],
+                             ["modrinth", "curseforge", "modrinth"])
+            self.assertEqual(again.mod_browser.btn_source_curseforge.styleSheet(), w.mod_browser.btn_source_curseforge.styleSheet())
+            again._is_closing = True
+            again.deleteLater()
+            w.mod_browser.btn_source_modrinth.click()
+            w.save_config()
+        self.assertEqual(self._config()["settings"]["mod_source"], "modrinth")
+
     def _two_profiles(self):
         for n in ("İstanbul", "IŞIK"):
             path = os.path.join(self.w.profiles_dir, n)
@@ -312,6 +328,16 @@ class WindowTests(unittest.TestCase):
         w = self.w
         with mock.patch.dict(w.profiles, {"p": {"name": "P", "path": self.tmp.name}}), \
                 mock.patch.object(w, "_is_game_running", True), \
+                mock.patch.object(self.main, "DownloadModpackThread") as thread, \
+                mock.patch.object(self.main.QMessageBox, "information") as info:
+            w.update_modpack("p", "PACK", "v2")
+        info.assert_called_once()
+        thread.assert_not_called()
+
+    def test_pack_update_is_refused_while_its_mods_update(self):
+        w = self.w
+        with mock.patch.dict(w.profiles, {"p": {"name": "P", "path": self.tmp.name}}), \
+                mock.patch.object(w.installed_mods_panel, "is_updating_mods", return_value=True), \
                 mock.patch.object(self.main, "DownloadModpackThread") as thread, \
                 mock.patch.object(self.main.QMessageBox, "information") as info:
             w.update_modpack("p", "PACK", "v2")

@@ -40,6 +40,9 @@ def clear_readonly(root):
         os.chmod(dirpath, os.stat(dirpath).st_mode | stat.S_IWRITE)
 
 
+BUNDLED_ITEMS = ("style.qss", "bg.jpg", "enderman_icon.ico", "assets", "credentials.json", "curseforge_key.txt")
+
+
 def copy_assets(src_dir=None):
     src_dir = os.path.abspath(src_dir or os.getcwd())
     dest_root = os.path.join(src_dir, "build_out", "main")
@@ -47,7 +50,7 @@ def copy_assets(src_dir=None):
     # Static UI/media assets live once at the exe root (all resolvers check exe_dir first);
     # runtime secrets (tiny) are mirrored to _internal as well for modules using __file__ paths.
     targets = [
-        (dest_root, ("style.qss", "bg.jpg", "enderman_icon.ico", "assets", "credentials.json", "curseforge_key.txt")),
+        (dest_root, BUNDLED_ITEMS),
         (dest_internal, ("credentials.json", "curseforge_key.txt")),
     ]
 

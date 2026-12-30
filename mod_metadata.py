@@ -33,7 +33,7 @@ def read_jar_metadata(path: str) -> tuple[str, str] | None:
             names = set(z.namelist())
             for toml_name in ("META-INF/neoforge.mods.toml", "META-INF/mods.toml"):
                 if toml_name in names:
-                    data = tomllib.loads(z.read(toml_name).decode("utf-8", "replace"))
+                    data = tomllib.loads(z.read(toml_name).decode("utf-8-sig", "replace"))
                     mod = (data.get("mods") or [{}])[0]
                     name = str(mod.get("displayName") or mod.get("modId") or "").strip()
                     version = str(mod.get("version") or "").strip()
@@ -41,11 +41,11 @@ def read_jar_metadata(path: str) -> tuple[str, str] | None:
                         version = _manifest_version(z)
                     return (name, version) if name else None
             if "fabric.mod.json" in names:
-                data = json.loads(z.read("fabric.mod.json").decode("utf-8", "replace"), strict=False)
+                data = json.loads(z.read("fabric.mod.json").decode("utf-8-sig", "replace"), strict=False)
                 name = str(data.get("name") or data.get("id") or "").strip()
                 return (name, str(data.get("version") or "").strip()) if name else None
             if "quilt.mod.json" in names:
-                ql = json.loads(z.read("quilt.mod.json").decode("utf-8", "replace"), strict=False).get("quilt_loader", {})
+                ql = json.loads(z.read("quilt.mod.json").decode("utf-8-sig", "replace"), strict=False).get("quilt_loader", {})
                 name = str((ql.get("metadata") or {}).get("name") or ql.get("id") or "").strip()
                 return (name, str(ql.get("version") or "").strip()) if name else None
     except _ERRORS:
@@ -63,14 +63,14 @@ def read_mod_requirements(path: str) -> tuple[set, set, int]:
         with zipfile.ZipFile(path) as z:
             names = set(z.namelist())
             if "fabric.mod.json" in names:
-                data = json.loads(z.read("fabric.mod.json").decode("utf-8", "replace"), strict=False)
+                data = json.loads(z.read("fabric.mod.json").decode("utf-8-sig", "replace"), strict=False)
                 ids = {str(data.get("id") or "")} | {str(x) for x in data.get("provides") or []}
                 deps = data.get("depends") or {}
                 java = re.search(r"(\d+)", str(deps.get("java") or ""))
                 return ids - {""}, set(deps) - _PLATFORM_IDS, int(java.group(1)) if java else 0
             for toml_name in ("META-INF/neoforge.mods.toml", "META-INF/mods.toml"):
                 if toml_name in names:
-                    data = tomllib.loads(z.read(toml_name).decode("utf-8", "replace"))
+                    data = tomllib.loads(z.read(toml_name).decode("utf-8-sig", "replace"))
                     ids = {str(m.get("modId") or "") for m in data.get("mods") or []} - {""}
                     req = set()
                     for dep_list in (data.get("dependencies") or {}).values():
@@ -91,12 +91,12 @@ def read_mod_id(path: str) -> str:
             names = set(z.namelist())
             for toml_name in ("META-INF/neoforge.mods.toml", "META-INF/mods.toml"):
                 if toml_name in names:
-                    data = tomllib.loads(z.read(toml_name).decode("utf-8", "replace"))
+                    data = tomllib.loads(z.read(toml_name).decode("utf-8-sig", "replace"))
                     return str((data.get("mods") or [{}])[0].get("modId") or "")
             if "fabric.mod.json" in names:
-                return str(json.loads(z.read("fabric.mod.json").decode("utf-8", "replace"), strict=False).get("id") or "")
+                return str(json.loads(z.read("fabric.mod.json").decode("utf-8-sig", "replace"), strict=False).get("id") or "")
             if "quilt.mod.json" in names:
-                data = json.loads(z.read("quilt.mod.json").decode("utf-8", "replace"), strict=False)
+                data = json.loads(z.read("quilt.mod.json").decode("utf-8-sig", "replace"), strict=False)
                 return str((data.get("quilt_loader") or {}).get("id") or "")
     except _ERRORS:
         pass
