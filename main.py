@@ -2149,6 +2149,11 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         if dp:
             threads_to_stop.extend(getattr(dp, 'img_threads', []) + getattr(dp, '_api_threads', []))
         imp = getattr(self, 'installed_mods_panel', None)
+        if imp and hasattr(imp, 'finish_backup_for_exit'):
+            try:
+                imp.finish_backup_for_exit()
+            except Exception as e:
+                print(f"[Exit] World backup: {e}")
         if imp and getattr(imp, '_world_backup_thread', None):
             threads_to_stop.append(imp._world_backup_thread)
         for browser_attr in ['pack_browser', 'mod_browser', 'shader_browser']:

@@ -33,6 +33,22 @@ def park_thread(thread, *signals):
         _PARKED_THREADS.append(thread)
 
 
+def wait_for_backup_on_exit(is_running, cancel):
+    """App close: let a running backup finish, or let the user give it up."""
+    from PySide6.QtWidgets import QApplication, QProgressDialog
+    dlg = QProgressDialog(tx("Finishing the backup before closing...", "Kapanmadan önce yedek tamamlanıyor..."),
+                          tx("Cancel the backup", "Yedeği iptal et"), 0, 0)
+    dlg.setWindowTitle("Vega Launcher")
+    dlg.setMinimumWidth(400)
+    dlg.show()
+    while is_running() and not dlg.wasCanceled():
+        QApplication.processEvents()
+        time.sleep(0.05)
+    if dlg.wasCanceled():
+        cancel()
+    dlg.close()
+
+
 def safe_open_path(target_path: str, cooldown: float = 1.0) -> bool:
     if not target_path:
         return False

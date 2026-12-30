@@ -544,11 +544,12 @@ class BackupManager:
             pass
 
     @staticmethod
-    def create_world_archive(base_zip_without_ext: str, world_dir: str) -> str:
+    def create_world_archive(base_zip_without_ext: str, world_dir: str,
+                             on_file: Optional[Callable[[int], None]] = None) -> str:
         if not world_dir or not os.path.isdir(world_dir):
             raise FileNotFoundError(f"World directory not found: {world_dir}")
         zip_path = f"{base_zip_without_ext}.zip"
-        BackupManager.write_zip(BackupManager.collect_world_files(world_dir), zip_path)
+        BackupManager.write_zip(BackupManager.collect_world_files(world_dir), zip_path, on_file)
         return zip_path
 
     @staticmethod

@@ -20,7 +20,7 @@ from server_pages import (ServerPagesMixin, _btn_neutral_qss, _btn_cyan_outline_
                           _btn_amber_hover_qss, _btn_danger_hover_qss, _filter_pill_qss, _input_qss)
 from server_content import ServerContentMixin, BackupThread, RestoreThread, get_base_dir
 from runtime_provisioner import RuntimeProvisioner
-from ui_components import park_thread
+from ui_components import park_thread, wait_for_backup_on_exit
 from i18n import tx, is_en
 
 
@@ -685,17 +685,7 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
         if thread is None or not getattr(self, "_archiving_dir", None):
             return
         thread.zip_only = True
-        dlg = QProgressDialog(tx("Finishing the backup before closing...", "Kapanmadan önce yedek tamamlanıyor..."),
-                              tx("Cancel the backup", "Yedeği iptal et"), 0, 0)
-        dlg.setWindowTitle("Vega Launcher")
-        dlg.setMinimumWidth(400)
-        dlg.show()
-        while self._archiving_dir and thread.isRunning() and not dlg.wasCanceled():
-            QApplication.processEvents()
-            time.sleep(0.05)
-        if dlg.wasCanceled():
-            thread.cancel()
-        dlg.close()
+        wait_for_backup_on_exit(lambda: self._archiving_dir and thread.isRunning(), thread.cancel)
 
     def cleanup(self):
         self._pending_restart = False

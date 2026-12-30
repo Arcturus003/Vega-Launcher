@@ -548,6 +548,36 @@ class InstalledModsPanelTests(unittest.TestCase):
             self.panel.backup_selected_world()
             thread.assert_called_once()
 
+    def test_app_close_lets_a_running_world_backup_finish(self):
+        import time
+        from backup_manager import BackupManager
+        world = os.path.join(self.tmp.name, "saves", "Home")
+        os.makedirs(world)
+        open(os.path.join(world, "level.dat"), "wb").close()
+        backups = os.path.join(self.tmp.name, "backups")
+        real = BackupManager.collect_world_files
+
+        def slow(d):
+            time.sleep(1.5)  # longer than the 1 s closeEvent gives other threads
+            return real(d)
+
+        for cancel, files in ((True, None), (False, OSError("disk full")), (False, None)):
+            with mock.patch.object(BackupManager, "collect_world_files", side_effect=files or slow) as collect, \
+                    mock.patch("PySide6.QtWidgets.QProgressDialog.wasCanceled", return_value=cancel), \
+                    mock.patch.object(QMessageBox, "warning") as warned, mock.patch.object(QMessageBox, "information") as told:
+                if files:
+                    collect.side_effect = lambda d: (time.sleep(0.3), (_ for _ in ()).throw(files))[1]
+                thread = self.panel._world_backup_thread = im.WorldBackupThread(os.path.join(backups, "Home"), world, parent=self.panel)
+                thread.backup_finished.connect(self.panel._on_world_backup_finished)
+                thread.start()
+                self.panel.finish_backup_for_exit()
+                self.assertTrue(thread.wait(10000))
+                self.app.processEvents()
+            told.assert_not_called()
+            self.assertEqual(warned.call_count, 1 if files else 0)
+            names = os.listdir(backups) if os.path.isdir(backups) else []
+            self.assertEqual(names, [] if cancel or files else ["Home.zip"])
+
     def test_a_world_being_backed_up_is_not_deleted(self):
         saves = os.path.join(self.tmp.name, "saves")
         for name in ("Home", "Other"):

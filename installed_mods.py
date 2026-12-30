@@ -5,7 +5,7 @@ from PySide6.QtGui import QImage
 import os
 import re
 
-from ui_components import safe_open_path, ui_icon
+from ui_components import safe_open_path, ui_icon, wait_for_backup_on_exit
 from i18n import tx, is_en
 
 _RE_LOADER = re.compile(r'(?:[-_+](fabric|forge|neoforge|quilt)(?:[-_+]|$))', re.IGNORECASE)
@@ -86,14 +86,24 @@ class WorldBackupThread(QThread):
         super().__init__(parent)
         self.base_zip = base_zip
         self.w_path = w_path
+        self.error = ""
+        self._cancelled = False
+
+    def cancel(self):
+        self._cancelled = True
+
+    def _check_cancelled(self, _done):
+        if self._cancelled:
+            raise RuntimeError(tx("Backup cancelled.", "Yedekleme iptal edildi."))
 
     def run(self):
         try:
             from backup_manager import BackupManager
-            archive_path = BackupManager.create_world_archive(self.base_zip, self.w_path)
+            archive_path = BackupManager.create_world_archive(self.base_zip, self.w_path, self._check_cancelled)
             self.backup_finished.emit(True, archive_path)
         except Exception as e:
-            self.backup_finished.emit(False, str(e))
+            self.error = str(e) or type(e).__name__
+            self.backup_finished.emit(False, self.error)
 
 class ScreenshotThumbThread(QThread):
     """Decodes screenshot thumbnails off the GUI thread; QImage is safe to build here, QPixmap is not."""
@@ -2630,6 +2640,16 @@ class InstalledModsPanel(QWidget):
         self._world_backup_thread = WorldBackupThread(base_zip, w_path, parent=self)
         self._world_backup_thread.backup_finished.connect(self._on_world_backup_finished)
         self._world_backup_thread.start()
+
+    def finish_backup_for_exit(self):
+        """App close: a running world backup is finished, not dropped; only a failure is still reported."""
+        thread = getattr(self, "_world_backup_thread", None)
+        if not thread or not thread.isRunning():
+            return
+        thread.backup_finished.disconnect(self._on_world_backup_finished)  # its message box would hold up the exit
+        wait_for_backup_on_exit(thread.isRunning, thread.cancel)
+        if thread.error and not thread._cancelled:
+            QMessageBox.warning(self, tx("World Backup Failed", "Dünya Yedeklenemedi"), thread.error)
 
     def _on_world_backup_finished(self, success, result):
         self.btn_world_backup.setEnabled(True)

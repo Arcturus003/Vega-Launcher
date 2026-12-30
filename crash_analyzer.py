@@ -59,6 +59,21 @@ class CrashAnalyzer:
         "52.0": "Java 8",
     }
 
+    # "create.mixins.json", "create.mixins.common.json" or, written the other way round, "mixins.oculus.json"
+    _RE_MIXIN_CONFIG = re.compile(
+        r"(?<![\w.\-])mixins?\.([\w\-]+)(?:\.[\w\-]+)*\.json|([\w\-]+)\.mixins?(?:\.[\w\-]+)*\.json", re.IGNORECASE)
+
+    @classmethod
+    def _failed_mixin_mod(cls, content: str) -> str:
+        """Name in the mixin config of the line that reports the failure, or "". Harmless lines name other mods'
+        configs too ("Reference map ... could not be read"), so the rest of the log never counts."""
+        for marker in (r"Mixin(?:Apply|Transformer|Prepare)Error|FAILED during", r"InvalidInjectionException|injection failure"):
+            for line in content.splitlines():
+                m = cls._RE_MIXIN_CONFIG.search(line) if re.search(marker, line) else None
+                if m:
+                    return m.group(1) or m.group(2)
+        return ""
+
     @classmethod
     def find_latest_crash_file(
         cls,
@@ -185,7 +200,8 @@ class CrashAnalyzer:
             return None
 
         # 1. OutOfMemoryError
-        if "OutOfMemoryError" in content or "Java heap space" in content or "GC overhead limit exceeded" in content:
+        # not the JVM flag -XX:+HeapDumpOnOutOfMemoryError, which crash reports list
+        if re.search(r"(?<!On)OutOfMemoryError", content) or "Java heap space" in content or "GC overhead limit exceeded" in content:
             return CrashReport(
                 exit_code=exit_code,
                 title=tx("Out of Memory (RAM)", "Bellek (RAM) Yetersizliği", lang),
@@ -221,16 +237,13 @@ class CrashAnalyzer:
 
         # 3. Mixin Conflict / Crash
         if "MixinApplyError" in content or "MixinTransformerError" in content or "MixinPrepareError" in content:
-            mixin_json_match = re.search(r"([a-zA-Z0-9_\-]+?)(?:\.mixins?\.json)", content, re.IGNORECASE)
-            fallback_match = re.search(r"(?:MixinTransformerError|MixinApplyError|MixinPrepareError).*?(?:from|into|in)\s+([a-zA-Z0-9_\-\.]+)", content)
-            hint = mixin_json_match.group(1) if mixin_json_match else (fallback_match.group(1) if fallback_match else "")
-            hint = re.sub(r"^(?:mixins?\.)", "", hint)
+            hint = cls._failed_mixin_mod(content)
             culprit_info = _resolve_culprit_jar(hint)
             culprit_file = culprit_info[0] if culprit_info else (hint if hint else None)
             culprit_path = culprit_info[1] if culprit_info else None
             can_fix = bool(culprit_path and os.path.exists(culprit_path))
 
-            mod_name = culprit_file or (hint if hint else "Unknown Mod")
+            mod_name = culprit_file or tx("Unknown Mod", "Bilinmeyen Mod", lang)
             return CrashReport(
                 exit_code=exit_code,
                 title=tx(f"Mixin Conflict: {mod_name}", f"Mixin Mod Çakışması: {mod_name}", lang),
@@ -240,6 +253,8 @@ class CrashAnalyzer:
                 ),
                 suggested_action=(
                     tx(f"Disable or update '{mod_name}'. You can click the button below to quarantine it.", f"'{mod_name}' modunu devre dışı bırakın veya güncelleyin. Aşağıdaki butona tıklayarak modu otomatik olarak kapatabilirsiniz.", lang)
+                    if can_fix else
+                    tx("Find the mod named in the log below, then disable or update it.", "Aşağıdaki logda adı geçen modu bulup kapatın veya güncelleyin.", lang)
                 ),
                 culprit_mod=mod_name,
                 culprit_file=culprit_file,
@@ -673,17 +688,18 @@ class VegaCrashDetectiveModal(QDialog):
         fmt_normal.setForeground(QColor("#E2E8F0"))
 
         for line in lines:
-            if any(k in line for k in ("[FATAL]", "[ERROR]", "Exception:", "Caused by:")):
+            # Minecraft writes "[Render thread/WARN]", other tools "[WARN]"
+            if any(k in line for k in ("FATAL]", "ERROR]", "Exception:", "Caused by:")):
                 cursor.insertText(line + "\n", fmt_fatal)
-            elif "[WARN]" in line:
+            elif "WARN]" in line:
                 cursor.insertText(line + "\n", fmt_warn)
-            elif "[INFO]" in line:
+            elif "INFO]" in line:
                 cursor.insertText(line + "\n", fmt_info)
             else:
                 cursor.insertText(line + "\n", fmt_normal)
 
         sb = self.log_text_edit.verticalScrollBar()
-        if sb:
+        if sb and os.path.basename(self.report.log_file_path or "") == "latest.log":  # a crash report has its exception at the top
             sb.setValue(sb.maximum())
 
     def _filter_log_view(self, query: str):

@@ -83,6 +83,49 @@ class CrashFileTests(unittest.TestCase):
         self.assertEqual(CrashAnalyzer.analyze_text(text.replace("create", "iris"), profile_root=self.root).culprit_file,
                          "iris-fabric-1.7.jar")
 
+    def test_mixin_culprit_comes_from_the_failing_line(self):
+        os.makedirs(os.path.join(self.root, "mods"))
+        for mod_id in ("innocent", "broken", "oculus"):
+            with zipfile.ZipFile(os.path.join(self.root, "mods", mod_id + "-1.jar"), "w") as z:
+                z.writestr("fabric.mod.json", '{"id": "%s"}' % mod_id)
+        harmless = "[main/WARN]: Reference map 'innocent.refmap.json' for innocent.mixins.json could not be read.\n"
+        error = ("MixinTransformerError: An unexpected critical error was encountered\n"
+                 "Caused by: MixinApplyError: Mixin [{0}:Foo] from phase [DEFAULT] in config [{0}] FAILED during APPLY\n")
+        for config, jar in (("broken.mixins.json", "broken-1.jar"), ("mixins.oculus.json", "oculus-1.jar"),
+                            ("broken.mixins.common.json", "broken-1.jar"), ("mixins.oculus.compat.json", "oculus-1.jar")):
+            report = CrashAnalyzer.analyze_text(harmless + error.format(config), profile_root=self.root)
+            self.assertEqual((report.culprit_file, report.can_auto_fix), (jar, True), config)
+        unnamed = CrashAnalyzer.analyze_text(harmless + "MixinTransformerError: error from phase x", profile_root=self.root, lang="en")
+        self.assertEqual((unnamed.title, unnamed.can_auto_fix), ("Mixin Conflict: Unknown Mod", False))
+        self.assertNotIn("button", unnamed.suggested_action)
+
+    def test_heap_dump_flag_is_not_out_of_memory(self):
+        def title(text):
+            return CrashAnalyzer.analyze_text(text, lang="en").title
+        flags = "\n\tJVM Flags: 1 total; -XX:+HeapDumpOnOutOfMemoryError"
+        self.assertEqual(title("java.lang.NullPointerException: x" + flags), "Game Crash Detected")
+        self.assertEqual(title("java.lang.OutOfMemoryError: Metaspace" + flags), "Out of Memory (RAM)")
+
+    def test_crash_window_colors_levels_and_opens_reports_at_the_top(self):
+        from crash_analyzer import VegaCrashDetectiveModal
+        app = QApplication.instance() or QApplication([])
+        raw = "[main/INFO]: a\n[Render thread/WARN]: b\n[Render thread/ERROR]: c\n[main/FATAL]: d\n" + "x\n" * 500
+        for name, at_top in (("crash-1.txt", True), ("latest.log", False)):
+            dlg = VegaCrashDetectiveModal(CrashAnalyzer.analyze_text(raw, log_file_path=name, lang="en"), lang="en")
+            dlg.tabs.setCurrentIndex(1)
+            dlg.show()
+            app.processEvents()
+            dlg._populate_highlighted_log(raw)
+            colors, block = [], dlg.log_text_edit.document().firstBlock()
+            for _ in range(4):
+                colors.append(block.begin().fragment().charFormat().foreground().color().name())
+                block = block.next()
+            self.assertEqual(colors, ["#94a3b8", "#fbbf24", "#ef4444", "#ef4444"])
+            bar = dlg.log_text_edit.verticalScrollBar()
+            self.assertGreater(bar.maximum(), 0)
+            self.assertEqual(bar.value(), 0 if at_top else bar.maximum(), name)
+            dlg.close()
+
     def test_sanitize_log_old_session_line(self):
         clean = CrashAnalyzer.sanitize_log("[Client thread/INFO]: (Session ID is token:eyJ.abc-1:0123abcd)")
         self.assertEqual(clean, "[Client thread/INFO]: (Session ID is <redacted>)")

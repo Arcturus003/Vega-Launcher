@@ -151,9 +151,11 @@ class SettingsWindowTests(unittest.TestCase):
         self.w._app_updater = mock.Mock(_threads=[th])
         stopped = []
         with mock.patch("main.park_thread", lambda t, *s: stopped.append(t)), \
-             mock.patch.object(th, "wait", return_value=False):
+             mock.patch.object(th, "wait", return_value=False), \
+             mock.patch.object(self.w.installed_mods_panel, "finish_backup_for_exit") as world_backup:
             self.w.closeEvent(mock.Mock())
         self.assertIn(th, stopped)
+        world_backup.assert_called_once()
         th.release.set()
         self.assertTrue(QThread.wait(th, 5000))
 
