@@ -264,7 +264,6 @@ class JavaProvisioner:
         mc_version: str,
         mc_dir: Optional[str] = None,
         custom_java: Optional[str] = None,
-        custom_java_path: Optional[str] = None,
         min_major: int = 0,
     ) -> tuple[int, Optional[str]]:
         """
@@ -278,7 +277,7 @@ class JavaProvisioner:
         """
         req_major = max(self.get_required_java_version(mc_version), min_major)
 
-        effective_custom = custom_java or custom_java_path
+        effective_custom = custom_java
         effective_mc_dir = mc_dir
         if (
             effective_custom is None

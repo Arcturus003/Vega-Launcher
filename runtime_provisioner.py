@@ -1001,10 +1001,9 @@ class RuntimeProvisioner:
             if playit_url and dest_folder:
                 os.makedirs(os.path.join(server_dir, dest_folder), exist_ok=True)
                 playit_target = os.path.join(server_dir, dest_folder, f"playit-{software.split(' ')[0].lower()}.jar")
-                req_dl = urllib.request.Request(playit_url, headers=ModrinthAPI.HEADERS)
-                with urllib.request.urlopen(req_dl, timeout=15) as p_resp:
-                    with open(playit_target, "wb") as pf:
-                        pf.write(p_resp.read())
+                with requests.get(playit_url, headers=ModrinthAPI.HEADERS, stream=True, timeout=15) as p_resp:
+                    p_resp.raise_for_status()
+                    save_response(p_resp, playit_target)
                 _log(tx("[INFO] Playit.gg installed successfully.", "[BİLGİ] Playit.gg başarıyla kuruldu.", lang))
         except Exception as pe:
             _log(tx(f"[WARNING] Could not auto-download Playit.gg: {pe}", f"[UYARI] Playit.gg otomatik indirilemedi: {pe}", lang))

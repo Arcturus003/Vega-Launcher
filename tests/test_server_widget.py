@@ -253,6 +253,37 @@ class ServerWidgetTests(unittest.TestCase):
             self.w.start_server()
             start.assert_called_once()
 
+    def test_server_starts_only_after_the_eula_is_accepted(self):
+        from server_instance import ServerInstance
+        self.w.refresh_server_list(preferred_name="Alpha")
+        inst = ServerInstance(self.w.server_dir)
+        for name, text in (("run.bat", "x"), ("eula.txt", "eula=false")):
+            with open(os.path.join(self.w.server_dir, name), "w") as f:
+                f.write(text)
+        with mock.patch("server_lifecycle.MinecraftServerThread") as thread, \
+             mock.patch.object(QMessageBox, "question", return_value=QMessageBox.No) as ask:
+            self.w._do_start_server()
+            thread.assert_not_called()
+            self.assertFalse(inst.eula_accepted())
+            ask.return_value = QMessageBox.Yes
+            thread.side_effect = RuntimeError("far enough")
+            for _ in range(2):  # the second start does not ask again
+                with self.assertRaises(RuntimeError):
+                    self.w._do_start_server()
+            self.assertEqual(ask.call_count, 2)
+        self.assertTrue(inst.eula_accepted())
+
+    def test_unwritable_server_file_is_explained(self):
+        self.w.refresh_server_list(preferred_name="Alpha")
+        with open(os.path.join(self.w.server_dir, "run.bat"), "w") as f:
+            f.write("x")
+        with mock.patch("server_lifecycle.MinecraftServerThread") as thread, mock.patch.object(self.w, "log") as log, \
+             mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes), \
+             mock.patch("server_instance.ServerInstance.accept_eula", side_effect=PermissionError("eula.txt")):
+            self.w._do_start_server()
+        thread.assert_not_called()
+        self.assertIn("eula.txt", log.call_args.args[0])
+
     def test_first_start_ties_the_server_to_its_profile(self):
         from server_instance import ServerInstance
         self.w.refresh_server_list(preferred_name="Alpha")

@@ -1,6 +1,7 @@
 import os
 import time
 from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QMessageBox
 from server_thread import MinecraftServerThread
 from sound_manager import SoundManager
 from server_process_coordinator import ServerProcessCoordinator
@@ -81,8 +82,28 @@ class ServerLifecycleMixin:
             )
             return
 
-        # Zero-restart first launch: ensure eula.txt and server.properties exist before launching
-        inst.ensure_boot_ready()
+        if not inst.eula_accepted():
+            answer = QMessageBox.question(
+                self, tx("Minecraft EULA", "Minecraft Sözleşmesi"),
+                tx("To run a server you must agree to the "
+                   "<a href='https://aka.ms/MinecraftEULA'>Minecraft End User License Agreement (EULA)</a>.<br><br>Do you agree?",
+                   "Sunucu çalıştırmak için "
+                   "<a href='https://aka.ms/MinecraftEULA'>Minecraft Son Kullanıcı Lisans Sözleşmesi'ni (EULA)</a> "
+                   "kabul etmen gerekir.<br><br>Kabul ediyor musun?"),
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if answer != QMessageBox.Yes:
+                self.log(tx("[INFO] The server was not started: the Minecraft EULA was not accepted.",
+                            "[BİLGİ] Sunucu başlatılmadı: Minecraft sözleşmesi kabul edilmedi."))
+                return
+        try:
+            if not inst.eula_accepted():
+                inst.accept_eula()
+            # Zero-restart first launch: ensure server.properties exists before launching
+            inst.ensure_boot_ready()
+        except OSError as e:
+            self.log(tx(f"[ERROR] The server was not started: a file in its folder could not be written. {e}",
+                        f"[HATA] Sunucu başlatılmadı: klasöründeki bir dosyaya yazılamadı. {e}"))
+            return
         if not self._has_playit():
             self.log(tx(
                 "[WARNING] Playit is not installed on this server (it may have no build for this Minecraft version), so no internet "

@@ -1,5 +1,5 @@
 ﻿; MyAppVersion version_info.py icindeki __version__ ile AYNI olmalidir (bkz. RELEASING.md)
-#define MyAppVersion "3.1.1"
+#define MyAppVersion "3.1.2"
 ; Onizleme derlemeleri bunlari /D ile degistirir; gercek kurulumda dokunma.
 #ifndef MyAppId
   #define MyAppId "Vega Launcher"
@@ -61,8 +61,8 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [CustomMessages]
 ; Her surumde guncelle: guncelleme ekranindaki "Bu surumde" notlari (%n = yeni satir)
-turkish.WhatsNew=· Java indirilirken boş terminal pencerelerinin açılması düzeltildi
-english.WhatsNew=· Fixed empty terminal windows opening while Java downloads
+turkish.WhatsNew=· Giriş ekranına "Başka hesap kullan" düğmesi eklendi%n· Quilt profillerinde CurseForge'daki Fabric modları da bulunuyor%n· Klasör adında kesme işareti olan profil resimleri artık görünüyor
+english.WhatsNew=· Added a "Use another account" button to the sign-in window%n· Quilt profiles now also find Fabric mods on CurseForge%n· Profile banners in folders with an apostrophe now show up
 
 turkish.WindowTitle=Vega Launcher Kurulumu
 english.WindowTitle=Vega Launcher Setup

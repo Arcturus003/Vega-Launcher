@@ -287,7 +287,16 @@ class AccountLoginDialog(QDialog):
         self.btn_open_browser.setCursor(Qt.PointingHandCursor)
         self.btn_open_browser.setStyleSheet(self._primary_qss)
         self.btn_open_browser.clicked.connect(self._on_open_browser_clicked)
-        lay.addWidget(self.btn_open_browser)
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        buttons.addWidget(self.btn_open_browser, 1)
+        self.btn_other_account = QPushButton(tx("Use another account", "Başka hesap kullan"))
+        self.btn_other_account.setCursor(Qt.PointingHandCursor)
+        self.btn_other_account.setStyleSheet(self._neutral_qss)
+        self.btn_other_account.clicked.connect(self._on_other_account_clicked)
+        self.btn_other_account.hide()
+        buttons.addWidget(self.btn_other_account, 1)
+        lay.addLayout(buttons)
         return page
 
     def _make_offline_page(self, input_qss: str) -> QWidget:
@@ -354,8 +363,17 @@ class AccountLoginDialog(QDialog):
         self._login_worker.finished_login.connect(self._on_login_finished)
         self._login_worker.start()
 
+    def _sign_in_link(self) -> str:
+        return f"{self._page_url}?otc={self._user_code}"  # otc fills the code in
+
     def _open_microsoft_page(self):
-        QDesktopServices.openUrl(QUrl(f"{self._page_url}?otc={self._user_code}"))  # otc fills the code in
+        QDesktopServices.openUrl(QUrl(self._sign_in_link()))
+
+    def _on_other_account_clicked(self):
+        # Microsoft's page takes the account the browser is signed in to; a private window has none
+        QApplication.clipboard().setText(self._sign_in_link())
+        self._set_status(tx("Link copied. Paste it into a private (incognito) browser window.",
+                            "Bağlantı kopyalandı. Tarayıcıda gizli pencere açıp yapıştır."))
 
     def _copy_code(self):
         QApplication.clipboard().setText(self._user_code)
@@ -366,6 +384,7 @@ class AccountLoginDialog(QDialog):
         self.lbl_code.setText(code)
         self.btn_copy_code.setText(tx("Copy", "Kopyala"))
         self.code_row.show()
+        self.btn_other_account.show()
         # the next step is in the browser, so the button here steps back
         self.btn_open_browser.setText(tx("Open the page again", "Sayfayı yeniden aç"))
         self.btn_open_browser.setStyleSheet(self._neutral_qss)
@@ -375,6 +394,7 @@ class AccountLoginDialog(QDialog):
 
     def _on_code_accepted(self):
         self.code_row.hide()
+        self.btn_other_account.hide()
         self.btn_open_browser.setEnabled(False)
         self._set_status(tx("Signed in, connecting to Minecraft...", "Giriş yapıldı, Minecraft'a bağlanılıyor..."))
 
@@ -385,6 +405,7 @@ class AccountLoginDialog(QDialog):
             return
         self._user_code = ""
         self.code_row.hide()
+        self.btn_other_account.hide()
         self.btn_open_browser.setText(tx("Try again", "Tekrar dene"))
         self.btn_open_browser.setStyleSheet(self._primary_qss)
         self.btn_open_browser.setEnabled(True)
@@ -432,7 +453,7 @@ class AccountLoginDialog(QDialog):
             self._preview_worker = None
         if self._login_worker:
             self._login_worker.cancel()
-            park_thread(self._login_worker, self._login_worker.finished_login)
+            park_thread(self._login_worker, self._login_worker.code_ready, self._login_worker.finished_login)
             self._login_worker = None
 
     def accept(self):

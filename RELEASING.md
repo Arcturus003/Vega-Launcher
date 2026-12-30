@@ -11,20 +11,16 @@ ve sessizce kurulur, ardından uygulama yeniden açılır.
    - `version_info.py` → `__version__ = "1.1.0"`
    - `setup.iss` → `#define MyAppVersion "1.1.0"`
    - `setup.iss` → `turkish.WhatsNew` / `english.WhatsNew`: kurulumun güncelleme ekranındaki "Bu sürümde" maddeleri (en fazla 3)
-2. **Derle:** PyInstaller ile `build_out\main\` klasörünü üret,
-   sonra Inno Setup ile `setup.iss`'i derle → `build_out\VegaLauncher_Setup_v1.1.0.exe`.
-3. **Commit + etiket + push:**
+2. **Derle ve denetle:**
    ```
-   git add -A
-   git commit -m "v1.1.0"
-   git tag v1.1.0
-   git push origin main
-   git push origin v1.1.0
+   .venv\Scripts\python.exe release_helper.py
    ```
-   (Dal adınız `master` ise `main` yerine onu yazın: `git branch --show-current`.)
-4. **GitHub Release oluştur:** github.com/Arcturus003/Vega-Launcher → *Releases* →
-   *Draft a new release* → etiket `v1.1.0` seç → `VegaLauncher_Setup_v1.1.0.exe` dosyasını
-   ekle → **Publish release**. ("Pre-release" veya taslak release'ler kullanıcılara gösterilmez.)
+   Testleri çalıştırır, kurulum dosyasını üretir ve pakette gizli dosya olmadığını denetler.
+3. **Yayınla** (`main` dalında, takip edilmeyen dosya yokken; notlar dosyası depo dışında dursun):
+   ```
+   .venv\Scripts\python.exe release_helper.py --skip-build --publish --notes-file "<notlar.md>"
+   ```
+   Commit, push ve GitHub release'i bu komut yapar.
 
 ## Notlar
 - Etiket mutlaka `vX.Y.Z` biçiminde olmalı ve `__version__`'dan büyük olmalı.

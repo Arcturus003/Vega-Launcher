@@ -56,9 +56,9 @@ class ServerInstanceTests(unittest.TestCase):
             self.assertFalse(ServerInstance.is_client_only_mod(name), name)
 
     # --- directory bootstrap ------------------------------------------------
-    def test_initialize_directory_writes_eula_and_defaults(self):
+    def test_initialize_directory_writes_defaults_but_accepts_no_eula(self):
         self.inst.initialize_directory()
-        self.assertEqual(self._read("eula.txt").strip(), "eula=true")
+        self.assertFalse(self.inst.eula_accepted())
         self.assertIn("server-port=25565", self._read("server.properties"))
 
     def test_has_launch_artifact(self):
@@ -66,13 +66,13 @@ class ServerInstanceTests(unittest.TestCase):
         _write(os.path.join(self.server_dir, "run.bat"), "java -jar x")
         self.assertTrue(self.inst.has_launch_artifact())
 
-    def test_ensure_boot_ready_flips_false_eula_and_fills_empty_props(self):
+    def test_ensure_boot_ready_keeps_a_refused_eula_and_fills_empty_props(self):
         _write(os.path.join(self.server_dir, "eula.txt"), "#by Mojang\neula=false\n")
         _write(os.path.join(self.server_dir, "server.properties"), "# only comments\n")
         self.inst.ensure_boot_ready()
-        eula = self._read("eula.txt")
-        self.assertIn("eula=true", eula)
-        self.assertNotIn("eula=false", eula)
+        self.assertFalse(self.inst.eula_accepted())
+        self.inst.accept_eula()
+        self.assertTrue(self.inst.eula_accepted())
         self.assertIn("max-players=20", self._read("server.properties"))
 
     def test_ensure_boot_ready_keeps_existing_props(self):
@@ -96,7 +96,7 @@ class ServerInstanceTests(unittest.TestCase):
         self.assertEqual(mods, ["create-6.0.6.jar"])
         self.assertTrue(os.path.exists(os.path.join(self.server_dir, "kubejs", "startup_scripts", "items.js")))
         self.assertTrue(os.path.exists(os.path.join(self.server_dir, "config", "create.toml")))
-        self.assertTrue(os.path.exists(os.path.join(self.server_dir, "eula.txt")))
+        self.assertFalse(self.inst.eula_accepted())
 
     def test_sync_mods_from_client(self):
         client = os.path.join(self.tmp.name, "client")

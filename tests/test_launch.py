@@ -193,6 +193,25 @@ class LaunchFlowTests(unittest.TestCase):
         self.assertIn("vault broken", self.w.statusBar().currentMessage())
         self.w.sound_mgr.play_error.assert_called_once()
 
+    def test_account_changed_during_validation_stays_changed(self):
+        checked = {"name": "Old", "id": "1", "type": "ms", "refresh_token": "r"}
+        answer = {"status": "ok", "refreshed_login": {"name": "Old", "id": "1", "access_token": "new"}}
+        self.w._token_val_thread = mock.Mock(ms_login=checked)
+        self.w.save_config = mock.Mock()
+        self.w._continue_launch = mock.Mock()
+        for now in ({}, {"name": "Other", "id": "2"}):
+            self._launching()
+            self.w.ms_login = dict(now)
+            self.w._on_token_validated(answer, "p", {})
+            self.assertEqual(self.w.ms_login, now)
+            self._assert_play_restored()
+        self.w.save_config.assert_not_called()
+        self.w._continue_launch.assert_not_called()
+        self.w.ms_login = checked
+        self.w._on_token_validated(answer, "p", {})
+        self.assertEqual(checked["access_token"], "new")
+        self.w._continue_launch.assert_called_once()
+
     def test_play_is_ignored_while_launching(self):
         self.w._is_launching = True
         with mock.patch.object(self.w, "get_selected_profile", create=True) as sel:

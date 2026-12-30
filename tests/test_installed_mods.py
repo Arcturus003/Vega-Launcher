@@ -82,6 +82,13 @@ class ResourcePackOptionsTests(unittest.TestCase):
         self.assertEqual(os.listdir(self.tmp.name), ["options.txt"])
 
 
+    def test_bytes_that_are_not_utf8_stay_as_they_are(self):
+        with open(self.options, "wb") as f:
+            f.write('resourcePacks:["Güzel.zip"]\nlastServer:ş\n'.encode("cp1254"))
+        im.set_resource_pack_enabled(self.options, "New.zip", True, legacy=True)
+        with open(self.options, "rb") as f:
+            self.assertEqual(f.read(), 'resourcePacks:["Güzel.zip","New.zip"]\nlastServer:ş\n'.encode("cp1254"))
+
     def test_before_1_13_packs_have_bare_names(self):
         with open(self.options, "w", encoding="utf-8") as f:
             f.write('resourcePacks:["Faithful.zip"]\n')
@@ -482,6 +489,74 @@ class InstalledModsPanelTests(unittest.TestCase):
         with mock.patch.object(im, "safe_open_path") as opened:
             self.panel.btn_shader_folder.click()
         opened.assert_called_once_with(sp_dir)
+
+    def test_a_world_in_use_is_not_backed_up(self):
+        os.makedirs(os.path.join(self.tmp.name, "saves", "Home"))
+        with mock.patch.object(self.panel, "_start_mod_workers"):
+            self.panel.load_mods(self.mods_dir)
+        self.panel.refresh_worlds()
+        self.panel.world_list.setCurrentRow(0)
+        with mock.patch("backup_manager.is_world_dir_locked", return_value=True) as locked, \
+             mock.patch.object(im, "WorldBackupThread") as thread, mock.patch.object(QMessageBox, "warning") as warned:
+            self.panel.backup_selected_world()
+            warned.assert_called_once()
+            thread.assert_not_called()
+            locked.return_value = False
+            self.panel.backup_selected_world()
+            thread.assert_called_once()
+
+    def test_a_world_being_backed_up_is_not_deleted(self):
+        saves = os.path.join(self.tmp.name, "saves")
+        for name in ("Home", "Other"):
+            os.makedirs(os.path.join(saves, name))
+        with mock.patch.object(self.panel, "_start_mod_workers"):
+            self.panel.load_mods(self.mods_dir)
+        self.panel.refresh_worlds()
+        self.panel._world_backup_thread = mock.Mock(w_path=os.path.join(saves, "Home"))
+        with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes), \
+             mock.patch.object(QMessageBox, "warning") as warned:
+            self.panel.world_list.setCurrentRow(0)
+            self.panel.delete_selected_world()
+            warned.assert_called_once()
+            self.assertEqual(sorted(os.listdir(saves)), ["Home", "Other"])
+            self.panel.world_list.setCurrentRow(1)  # another world can go
+            self.panel.delete_selected_world()
+            self.assertEqual(os.listdir(saves), ["Home"])
+            self.panel._world_backup_thread.isRunning.return_value = False
+            self.panel.world_list.setCurrentRow(0)
+            self.panel.delete_selected_world()
+        self.assertEqual(os.listdir(saves), [])
+
+    def test_a_deleted_mod_is_not_offered_as_an_update(self):
+        for name in ("a.jar", "b.jar"):
+            self._touch(name)
+        update = {"version": "2", "url": "u", "filename": "x.jar", "sha1": "s"}
+        with mock.patch.object(im.ModMetadataThread, "start"), mock.patch.object(im.ModUpdateCheckThread, "start") as check:
+            self.panel.load_mods(self.mods_dir, {"version": "1.20.1", "loader": "fabric", "path": self.tmp.name})
+            self.panel._on_updates_ready(self.panel._mod_load_gen, {"a.jar": update, "b.jar": update})
+            self.panel.refresh_list()
+            self.assertEqual(check.call_count, 1)  # nothing changed: the saved result is used
+            os.remove(os.path.join(self.mods_dir, "b.jar"))
+            os.utime(self.mods_dir, (1, 1))  # the clock may not have moved since the file was made
+            self.panel.refresh_list()
+            self.assertEqual(self.panel._update_files, {})
+            self.assertEqual(check.call_count, 2)
+
+    def test_world_size_counts_every_file(self):
+        world = os.path.join(self.tmp.name, "saves", "Big")
+        os.makedirs(world)
+        for i in range(2600):
+            with open(os.path.join(world, str(i)), "wb") as f:
+                f.write(b"x" * 1024)
+        got = []
+        scanner = im.WorldScannerThread(os.path.dirname(world))
+        scanner.worlds_scanned.connect(got.extend)
+        scanner.run()
+        self.assertAlmostEqual(got[0][2], 2600 / 1024)
+
+    def test_trash_icon_file_is_there(self):
+        from PySide6.QtCore import QSize
+        self.assertFalse(im.ui_icon("actions", "trash").pixmap(QSize(16, 16)).isNull())
 
     @unittest.skipUnless(os.name == "nt", "Windows file locks")
     def test_a_world_in_use_is_not_half_deleted(self):

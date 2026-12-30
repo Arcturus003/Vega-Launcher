@@ -360,6 +360,29 @@ class ForgeServerUpgradeTests(unittest.TestCase):
                 RuntimeProvisioner().provision_server_runtime("Forge (Mod)", mc, os.path.join(d, "server.jar"))
             return sorted(n for n in os.listdir(d) if os.path.isfile(os.path.join(d, n)))
 
+    def test_dropped_playit_download_keeps_the_working_file(self):
+        reply = mock.MagicMock(headers={"Content-Length": "100"})
+        reply.__enter__.return_value = reply
+        reply.iter_content.return_value = [b"half"]
+
+        def save(response, dest, *_):
+            return real_save(response, dest) if "playit" in dest else _touch(dest)
+        real_save = runtime_provisioner.save_response
+        with tempfile.TemporaryDirectory() as d:
+            jar = os.path.join(d, "plugins", "playit-purpur.jar")
+            os.makedirs(os.path.dirname(jar))
+            with open(jar, "wb") as f:
+                f.write(b"working")
+            logs = []
+            with mock.patch.object(runtime_provisioner.requests, "get", return_value=reply, create=True), \
+                    mock.patch("runtime_provisioner.save_response", side_effect=save), \
+                    mock.patch("urllib.request.urlopen", side_effect=lambda *a, **k: io.BytesIO(b"")):
+                RuntimeProvisioner().provision_server_runtime("Purpur (Plugin)", "1.21.1", os.path.join(d, "server.jar"),
+                                                              on_log=logs.append, lang="en")
+            self.assertIn("Could not auto-download Playit.gg: incomplete", " ".join(logs))
+            with open(jar, "rb") as f:
+                self.assertEqual(f.read(), b"working")
+
     def test_jar_that_run_bat_calls_keeps_its_name(self):
         shim = "forge-1.20.4-49.2.13-shim.jar"
         self.assertEqual(self._install("1.20.4", "49.2.13", "run.bat", shim), [shim, "run.bat"])

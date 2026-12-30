@@ -3,7 +3,6 @@ import glob
 import json
 import os
 import re
-import shutil
 import sys
 import tempfile
 import zipfile
@@ -71,6 +70,7 @@ class CloudBackupAdapter(Protocol):
         zip_path: str,
         on_stage: Optional[Callable[[str], None]] = None,
         on_progress: Optional[Callable[[int], None]] = None,
+        lang: str = "tr",
     ) -> CloudUploadResult: ...
 
 
@@ -420,14 +420,7 @@ class BackupManager:
                     after_archive()
 
             adapter = cloud_adapter or GoogleDriveBackupAdapter()
-            try:
-                upload_res = adapter.upload_archive(
-                    zip_path, on_stage=on_stage, on_progress=on_progress, lang=lang
-                )
-            except TypeError:
-                upload_res = adapter.upload_archive(
-                    zip_path, on_stage=on_stage, on_progress=on_progress
-                )
+            upload_res = adapter.upload_archive(zip_path, on_stage=on_stage, on_progress=on_progress, lang=lang)
             if upload_res.success:
                 if delete_local:
                     import time

@@ -139,19 +139,15 @@ class WorldScannerThread(QThread):
                 total_bytes = 0
                 level_dat = os.path.join(w_path, "level.dat")
                 latest_mtime = os.path.getmtime(level_dat) if os.path.exists(level_dat) else os.path.getmtime(w_path)
-                file_count = 0
                 for r, _, files in os.walk(w_path):
+                    if self.isInterruptionRequested():
+                        return
                     for f in files:
                         fp = os.path.join(r, f)
                         try:
                             total_bytes += os.path.getsize(fp)
                         except OSError:
                             pass
-                        file_count += 1
-                        if file_count > 2500:
-                            break
-                    if file_count > 2500:
-                        break
                 size_mb = total_bytes / (1024 * 1024)
                 dt_str = datetime.datetime.fromtimestamp(latest_mtime).strftime("%Y-%m-%d %H:%M")
                 results.append((w, w_path, size_mb, dt_str))
@@ -375,7 +371,7 @@ def read_enabled_resource_packs(options_path: str, legacy: bool = False) -> set[
     if not options_path or not os.path.isfile(options_path):
         return set()
     try:
-        with open(options_path, "r", encoding="utf-8", errors="replace") as f:
+        with open(options_path, "r", encoding="utf-8", errors="surrogateescape") as f:
             for line in f:
                 if line.startswith("resourcePacks:"):
                     packs = _parse_resource_packs_value(line.split(":", 1)[1])
@@ -388,14 +384,15 @@ def read_enabled_resource_packs(options_path: str, legacy: bool = False) -> set[
 
 
 def set_resource_pack_enabled(options_path: str, pack_name: str, enabled: bool, legacy: bool = False) -> list[str]:
-    """Atomically add/remove 'file/<pack_name>' (`legacy`: the bare name, before 1.13) in options.txt without touching other lines."""
+    """Atomically add/remove 'file/<pack_name>' (`legacy`: the bare name, before 1.13) in options.txt without touching other lines.
+    surrogateescape: old versions write the Windows code page, and those bytes must come back out unchanged."""
     import json
     import tempfile
 
     token = pack_name if legacy else f"file/{pack_name}"
     lines: list[str] = []
     if os.path.isfile(options_path):
-        with open(options_path, "r", encoding="utf-8", errors="replace") as f:
+        with open(options_path, "r", encoding="utf-8", errors="surrogateescape") as f:
             lines = f.read().splitlines(keepends=True)
     elif not enabled:
         return []
@@ -431,7 +428,7 @@ def set_resource_pack_enabled(options_path: str, pack_name: str, enabled: bool, 
     tmp_path = None
     try:
         with tempfile.NamedTemporaryFile(
-            "w", encoding="utf-8", dir=parent_dir, prefix=".options_", suffix=".tmp", delete=False, newline=""
+            "w", encoding="utf-8", errors="surrogateescape", dir=parent_dir, prefix=".options_", suffix=".tmp", delete=False, newline=""
         ) as tf:
             tmp_path = tf.name
             tf.write("".join(lines))
@@ -456,7 +453,7 @@ def _parse_kv_file(path: str) -> dict[str, str]:
     if not path or not os.path.isfile(path):
         return values
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
+        with open(path, "r", encoding="utf-8", errors="surrogateescape") as f:
             for line in f:
                 stripped = line.strip()
                 if not stripped or stripped.startswith(("#", "!")) or "=" not in line:
@@ -473,7 +470,7 @@ def _update_kv_file(path: str, updates: dict[str, str], prefix: str = ".shader_"
 
     lines: list[str] = []
     if os.path.isfile(path):
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
+        with open(path, "r", encoding="utf-8", errors="surrogateescape") as f:
             lines = f.read().splitlines(keepends=True)
 
     seen: set[str] = set()
@@ -498,7 +495,7 @@ def _update_kv_file(path: str, updates: dict[str, str], prefix: str = ".shader_"
     tmp_path = None
     try:
         with tempfile.NamedTemporaryFile(
-            "w", encoding="utf-8", dir=parent_dir, prefix=prefix, suffix=".tmp", delete=False, newline=""
+            "w", encoding="utf-8", errors="surrogateescape", dir=parent_dir, prefix=prefix, suffix=".tmp", delete=False, newline=""
         ) as tf:
             tmp_path = tf.name
             tf.write("".join(lines))
@@ -2232,7 +2229,7 @@ class InstalledModsPanel(QWidget):
         if not pdata:
             return  # Dungeons / no profile: nothing to check against Modrinth
         loader, mc_version = self._profile_target()
-        cache_key = (self.current_dir, getattr(self, "_last_dir_mtime", -1))
+        cache_key = (self.current_dir, os.path.getmtime(self.current_dir))  # read now: a deleted mod changed it
         if cache_key in _UPDATE_CACHE:
             self._update_cache_key = None
             self._on_updates_ready(gen, _UPDATE_CACHE[cache_key])
@@ -2587,6 +2584,13 @@ class InstalledModsPanel(QWidget):
             QMessageBox.warning(self, tx("Warning", "Uyarı"), tx("A backup is already in progress, please wait.", "Zaten devam eden bir yedekleme var, lütfen bekleyin."))
             return
 
+        from backup_manager import is_world_dir_locked
+        if is_world_dir_locked(w_path):  # files copied while the game writes them do not fit together
+            QMessageBox.warning(self, tx("World in Use", "Dünya Kullanımda"),
+                                tx("The world is open, so it was not backed up. Close the game and try again.",
+                                   "Dünya açık olduğu için yedeklenmedi. Oyunu kapatıp tekrar dene."))
+            return
+
         root = self._get_profile_root()
         backups_dir = os.path.join(root, "backups")
         os.makedirs(backups_dir, exist_ok=True)
@@ -2651,6 +2655,12 @@ class InstalledModsPanel(QWidget):
         saves_real = os.path.realpath(os.path.join(root, "saves"))
         w_real = os.path.realpath(w_path)
         if not (w_real.startswith(saves_real + os.sep) and os.path.isdir(w_real)):
+            return
+        backup = getattr(self, "_world_backup_thread", None)
+        if backup and backup.isRunning() and os.path.realpath(backup.w_path) == w_real:
+            QMessageBox.warning(self, tx("Warning", "Uyarı"),
+                                tx("This world is being backed up. Wait for the backup to finish, then delete it.",
+                                   "Bu dünya yedekleniyor. Yedek bitince silebilirsin."))
             return
         w_name = os.path.basename(w_real)
         msg = tx(f"Delete world '{w_name}' permanently?", f"'{w_name}' dünyasını kalıcı olarak silmek istediğinize emin misiniz?")

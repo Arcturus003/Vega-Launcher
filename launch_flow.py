@@ -138,13 +138,17 @@ class LaunchFlowMixin:
     def _on_token_validated(self, res, pid, pdata):
         self.statusBar().clearMessage()
 
+        checked = getattr(getattr(self, "_token_val_thread", None), "ms_login", None)
+        if checked is not None and self.ms_login is not checked:  # signed out or switched while the check ran
+            self._reset_play_button()
+            self.statusBar().showMessage(tx("The account was changed, so the game was not started. Press Play again.",
+                                            "Hesap değişti, bu yüzden oyun başlatılmadı. Tekrar Oyna'ya basın."))
+            return
+
         status = res.get("status")
         if status == "ok":
             if res.get("refreshed_login"):
-                if isinstance(self.ms_login, dict):
-                    self.ms_login.update(res["refreshed_login"])
-                else:
-                    self.ms_login = res["refreshed_login"]
+                self.ms_login.update(res["refreshed_login"])
                 self.save_config()
             self._continue_launch(pid, pdata)
         elif status == "offline":
@@ -417,8 +421,8 @@ class LaunchFlowMixin:
                     self.sound_mgr.play_levelup()
                 if pid in getattr(self, "profiles", {}) and self.launch_pipeline.is_loader_version(self.profiles[pid].get("version", "")):
                     self.profiles[pid]["version"] = result
-                    if hasattr(self, "save_config"):
-                        self.save_config()
+                if hasattr(self, "save_config"):
+                    self.save_config()  # also lists the profile in the official launcher, now that its engine exists
                 self._do_launch(options, result, mc_dir, pid, {**pdata, "version": result})
             else:
                 self._reset_play_button(error_sound=True)

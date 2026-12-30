@@ -16,7 +16,7 @@ from typing import Callable, Optional, Sequence
 
 from net import requests, save_response
 from PySide6.QtCore import QThread, Signal
-from curseforge_api import CurseForgeAPI, SearchHits
+from curseforge_api import CurseForgeAPI, SearchHits, cdn_key_headers
 from i18n import tx, is_en
 from version_info import __version__
 
@@ -237,6 +237,14 @@ def _write_pack_files(profile_dir: str, files: set[str]) -> None:
             json.dump(sorted(files), f)
     except OSError as err:  # the pack itself is installed; only the next update's clean-up suffers
         print(f"[Modpack] Could not save {path}: {err}")
+
+
+def _rename_pack_mod(mods_dir: str, old_name: str, new_name: str) -> None:
+    """A newer file of a pack's mod is still the pack's, not one the player added."""
+    profile_dir, folder = os.path.split(os.path.normpath(mods_dir))
+    files, old = _read_pack_files(profile_dir), "mods/" + old_name.removesuffix(".disabled")
+    if folder.lower() == "mods" and old in files:
+        _write_pack_files(profile_dir, files - {old} | {"mods/" + new_name.removesuffix(".disabled")})
 
 
 def _mod_names(profile_dir: str) -> set[str]:
@@ -619,6 +627,7 @@ def remove_replaced_mod(old_path: str, new_path: str) -> bool:
         except OSError:
             pass
         return False
+    _rename_pack_mod(os.path.dirname(old_path), os.path.basename(old_path), os.path.basename(new_path))
     return True
 
 
@@ -713,7 +722,8 @@ class ContentCatalog:
         selected_version_obj: Optional[dict] = None,
         current_version_id: Optional[str] = None,
     ) -> Optional[Artifact]:
-        """None when nothing matches. Raises ConnectionError when a pack's versions could not be asked for."""
+        """None when nothing matches; an empty url when the author allows downloads only on the website.
+        Raises ConnectionError when a pack's versions could not be asked for."""
         eff_loaders = list(policy.effective_loaders) if policy.effective_loaders else None
         if eff_loaders and len(eff_loaders) == 1:
             eff_loaders = eff_loaders[0]
@@ -738,12 +748,12 @@ class ContentCatalog:
                     break
             if not chosen:
                 chosen = files[0]
-            if chosen and chosen.get("url"):
+            if chosen:
                 return Artifact(
                     project_id=project_id,
                     version_id=selected_version_obj.get("id", ""),
                     filename=chosen.get("filename", "pack.mrpack"),
-                    url=chosen["url"],
+                    url=chosen.get("url") or "",
                     content_type=policy.content_type,
                 )
 
@@ -765,14 +775,14 @@ class ContentCatalog:
         else:
             return None
 
-        if not file_data or not file_data.get("url"):
+        if not file_data:
             return None
 
         return Artifact(
             project_id=project_id,
             version_id=file_data.get("version_id", ""),
             filename=file_data.get("filename", ""),
-            url=file_data["url"],
+            url=file_data.get("url") or "",
             content_type=ctype,
         )
 
@@ -816,6 +826,9 @@ class ContentCatalog:
                         msg += f" ve {ldr_lbl.capitalize()} motoru"
                     msg += " için uyumlu bir dosyası bulunamadı."
                 return InstallResult(ok=False, message=msg)
+            if not art.url:
+                return InstallResult(ok=False, message=tx("This file can only be downloaded from its CurseForge page.",
+                                                          "Bu dosya yalnızca CurseForge sayfasından indirilebilir.", lang))
         else:
             return InstallResult(
                 ok=False,
@@ -1026,7 +1039,7 @@ class ContentCatalog:
                     http_get = requests.get if use_patched_get else _get_session().get
                     with http_get(
                         cf_url,
-                        headers=ModrinthAPI.HEADERS,
+                        headers={**ModrinthAPI.HEADERS, **cdn_key_headers(cf_url)},
                         timeout=20,
                         allow_redirects=True,
                         stream=True,
@@ -1649,7 +1662,8 @@ class DownloadModpackThread(QThread):
         if not source:
             self.task_finished.emit(
                 False,
-                tx("Modpack download link not found.", "Modpack indirme bağlantısı bulunamadı.", self.lang),
+                tx("This pack can only be downloaded from its CurseForge page. Download the .zip there, then import it.",
+                   "Bu paket yalnızca CurseForge sayfasından indirilebilir. .zip dosyasını oradan indirip içe aktarın.", self.lang),
                 ""
             )
             return
@@ -1831,6 +1845,8 @@ def apply_mod_updates(mods_dir: str, updates: dict[str, dict[str, str]], downloa
                 except OSError as undo_error:
                     print(f"Geri alınamadı: {dst}: {undo_error}")
             return [], failed + done, held
+        for real in done:
+            _rename_pack_mod(mods_dir, real, downloads[real][0])
         for _src, dst in moves:
             if dst.endswith(".vega-old"):
                 try:

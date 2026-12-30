@@ -233,6 +233,23 @@ class ProfileSessionTests(_TempStore):
         with open(os.path.join(self.store.mc_dir, "launcher_profiles.json"), encoding="utf-8") as f:
             self.assertNotIn("vega_p", json.load(f)["profiles"])
 
+    def test_other_launchers_get_the_real_last_played_time(self):
+        for played, want in ((1700000000, "2023-11-14T22:13:20.000Z"), (None, "1970-01-01T00:00:00.000Z"),
+                             ("x", "1970-01-01T00:00:00.000Z"), (10 ** 30, "1970-01-01T00:00:00.000Z")):
+            self.store.sync_with_standard_launchers({"p": {"name": "A", "version": "1.21.1", "last_played": played}})
+            with open(os.path.join(self.store.mc_dir, "launcher_profiles.json"), encoding="utf-8") as f:
+                self.assertEqual(json.load(f)["profiles"]["vega_p"]["lastUsed"], want)
+
+    def test_modded_profile_is_never_exported_as_vanilla(self):
+        def exported():
+            self.store.sync_with_standard_launchers({"p": {"name": "A", "version": "1.21.1", "loader": "neoforge"}})
+            with open(os.path.join(self.store.mc_dir, "launcher_profiles.json"), encoding="utf-8") as f:
+                return json.load(f)["profiles"].get("vega_p", {}).get("lastVersionId")
+        self.assertIsNone(exported())  # its worlds would open without their mods
+        with mock.patch("runtime_provisioner.is_version_installed", return_value=True):
+            os.makedirs(os.path.join(self.store.mc_dir, "versions", "neoforge-21.1.9"))
+            self.assertEqual(exported(), "neoforge-21.1.9")
+
     def test_playtime_reports_only_what_was_saved(self):
         self.session.create_profile("p", {"name": "A", "ram": 2048}, self.login, self.settings)
         self.assertEqual(self.session.add_playtime("p", 90, self.login, self.settings), 90)

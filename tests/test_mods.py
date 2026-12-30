@@ -175,6 +175,21 @@ class InstallArtifactTests(_Tmp):
         self.assertEqual(mm.apply_mod_updates(self.mods, updates, download=download), (["a-1.jar", "c-1.jar"], [], {}))
         self.assertEqual(sorted(os.listdir(self.mods)), ["a-2.jar.disabled", "c-2.jar"])
 
+    def test_updated_pack_mod_is_not_taken_for_the_players_own(self):
+        new = b"PK\x05\x06" + b"\0" * 18  # an empty but valid jar
+        for n in ("a-1.jar.disabled", "sodium-0.5.jar", "mine-1.jar"):
+            _write(os.path.join(self.mods, n), new)
+        mm._write_pack_files(self.root, {"mods/a-1.jar", "mods/sodium-0.5.jar"})
+
+        def download(_url, dest):
+            _write(dest, new)
+            return True
+        info = {"url": "u", "filename": "a-2.jar", "sha1": hashlib.sha1(new).hexdigest()}
+        mm.apply_mod_updates(self.mods, {"a-1.jar": info}, download=download)
+        ContentCatalog(transport=_Transport()).install_artifact(self.root, self.policy, project_id="p", overwrite=True)
+        self.assertEqual(sorted(os.listdir(self.mods)), ["a-2.jar.disabled", "mine-1.jar", "sodium-0.6.jar"])
+        self.assertEqual(mm.mods_not_from_pack(self.root), ["mine-1.jar"])
+
     def test_disabled_mod_counts_as_installed(self):
         _write(os.path.join(self.mods, "sodium-0.5.jar.disabled"), b"old")
         cat = ContentCatalog(transport=_Transport())
@@ -302,6 +317,52 @@ class DependencyTests(_Tmp):
         with mock.patch.object(CurseForgeAPI, "_get", return_value=reply):
             deps = CurseForgeAPI.get_latest_version_file("1")["dependencies"]
         self.assertEqual([d["project_id"] for d in deps if d["dependency_type"] == "required"], ["7"])
+
+    def test_curseforge_key_goes_only_to_its_file_servers(self):
+        import curseforge_api
+        with mock.patch.object(curseforge_api, "API_KEY", "k"):
+            for url, sent in (("https://edge.forgecdn.net/files/1/2/a.jar", True), ("https://mediafilez.forgecdn.net/a.jar", True),
+                              ("http://edge.forgecdn.net/a.jar", False), ("https://evilforgecdn.net/a.jar", False),
+                              ("https://edge.forgecdn.net.evil.com/a.jar", False), ("https://cdn.modrinth.com/a.jar", False)):
+                self.assertEqual("x-api-key" in curseforge_api.cdn_key_headers(url), sent, url)
+            with mock.patch.object(curseforge_api.requests, "get", side_effect=OSError, create=True) as get:
+                curseforge_api.CurseForgeAPI.download_file("https://edge.forgecdn.net/a.jar", "x")
+            self.assertEqual(get.call_args.kwargs["headers"]["x-api-key"], "k")
+        with mock.patch.object(curseforge_api, "API_KEY", ""):
+            self.assertEqual(curseforge_api.cdn_key_headers("https://edge.forgecdn.net/a.jar"), {})
+
+    def test_file_the_author_keeps_on_curseforge_is_not_downloaded(self):
+        from curseforge_api import CurseForgeAPI
+        reply = mock.Mock()
+        reply.json.return_value = {"data": [{"id": 4567890, "fileName": "a.jar", "downloadUrl": None}]}
+        catalog = ContentCatalog(transport=CurseForgeAPI)
+        with mock.patch.object(CurseForgeAPI, "_get", return_value=reply), \
+                mock.patch.object(CurseForgeAPI, "download_file") as download:
+            res = catalog.install_artifact(self.root, CompatibilityPolicy("mod", "1.20.1", "forge"), project_id="1", lang="en")
+            self.assertIn("CurseForge page", res.message)
+            t = mm.DownloadModpackThread(self.root, project_id="1", policy=CompatibilityPolicy("modpack"), catalog=catalog, lang="en")
+            got = []
+            t.task_finished.connect(lambda ok, msg, _v: got.append((ok, msg)))
+            t.run()
+        self.assertFalse(res.ok)
+        self.assertFalse(got[0][0])
+        self.assertIn("CurseForge page", got[0][1])
+        download.assert_not_called()
+
+    def test_quilt_also_finds_fabric_mods_on_curseforge(self):
+        from curseforge_api import CurseForgeAPI
+        asked = []
+
+        def reply(url, params, **_):
+            asked.append(params)
+            fabric = params.get("modLoaderType") == 4
+            return mock.Mock(json=lambda: {"data": [{"id": 9, "fileName": "f.jar", "downloadUrl": "https://x/f.jar"}] if fabric else []})
+        with mock.patch.object(CurseForgeAPI, "_get", side_effect=reply):
+            found = CurseForgeAPI.get_latest_version_file("1", "1.20.1", ["quilt", "fabric"])
+            self.assertEqual(found["filename"], "f.jar")
+            self.assertEqual([p["modLoaderType"] for p in asked], [5, 4])
+            CurseForgeAPI.search_projects("x", "mod", loader=["quilt", "fabric"])
+            self.assertEqual(asked[-1]["modLoaderTypes"], "[5, 4]")
 
 
 class LatestFileTests(unittest.TestCase):

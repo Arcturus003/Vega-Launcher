@@ -501,7 +501,7 @@ class EditProfileDialog(QDialog):
 
                 QFrame {{
 
-                    background-image: url('{fwd}');
+                    background-image: url("{fwd}");
 
                     background-position: center;
 

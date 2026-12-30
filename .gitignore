@@ -8,6 +8,7 @@ __pycache__/
 build/
 build_out/
 *.spec
+!main.spec
 nuitka-crash-report.xml
 
 # Archives

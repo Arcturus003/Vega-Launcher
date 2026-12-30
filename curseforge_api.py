@@ -5,6 +5,7 @@ import re
 import html
 import sys
 import threading
+from urllib.parse import urlparse
 from typing import Optional, Sequence
 from net import requests, save_response
 from version_info import __version__
@@ -73,6 +74,17 @@ CATEGORY_MAPS = {
 }
 
 
+def cdn_key_headers(url: str) -> dict:
+    """CurseForge's file servers ask for the API key too; no other host may see it."""
+    parts = urlparse(url)
+    return {"x-api-key": API_KEY} if API_KEY and parts.scheme == "https" and (parts.hostname or "").endswith(".forgecdn.net") else {}
+
+
+def _loader_ids(loader) -> list[int]:
+    names = [loader] if isinstance(loader, str) else loader or ()
+    return [LOADER_IDS[n.lower()] for n in names if n.lower() in LOADER_IDS]
+
+
 class SearchHits(list):
     """One page of search results; `total` counts the hits on every page."""
     def __init__(self, hits=(), total=0):
@@ -134,11 +146,9 @@ class CurseForgeAPI:
         if version and version not in ("all", "detect"):
             params["gameVersion"] = version
 
-        if loader and project_type != "shader":
-            eff_loader = loader[0] if isinstance(loader, (list, tuple)) else str(loader)
-            ldr_key = str(eff_loader).lower()
-            if ldr_key in LOADER_IDS:
-                params["modLoaderType"] = LOADER_IDS[ldr_key]
+        loader_ids = _loader_ids(loader) if project_type != "shader" else []
+        if loader_ids:
+            params["modLoaderTypes"] = str(loader_ids)
 
         cat_map = CATEGORY_MAPS.get(project_type, CATEGORY_MAPS["modpack"])
         if category and category in cat_map:
@@ -278,16 +288,13 @@ class CurseForgeAPI:
         if game_version and game_version not in ("all", "detect"):
             params["gameVersion"] = game_version
 
-        if loader:
-            eff_loader = loader[0] if isinstance(loader, (list, tuple)) else str(loader)
-            ldr_key = str(eff_loader).lower()
-            if ldr_key in LOADER_IDS:
-                params["modLoaderType"] = LOADER_IDS[ldr_key]
-
         try:
-            r = cls._get(url, params=params, timeout=12)
-            r.raise_for_status()
-            raw_files = r.json().get("data", [])
+            for loader_id in _loader_ids(loader) or [None]:  # this address takes one loader: Quilt first, then Fabric
+                r = cls._get(url, params={**params, "modLoaderType": loader_id} if loader_id else params, timeout=12)
+                r.raise_for_status()
+                raw_files = r.json().get("data", [])
+                if raw_files:
+                    break
         except Exception as e:
             print(f"[CurseForgeAPI] get_project_versions error: {e}")
             return None  # "could not ask", which is not "no versions"
@@ -296,10 +303,7 @@ class CurseForgeAPI:
         for f in raw_files:
             fid = f["id"]
             fname = f.get("fileName") or f"file-{fid}.jar"
-            dl_url = f.get("downloadUrl")
-            if not dl_url:
-                # Direct Forge CDN convention
-                dl_url = f"https://edge.forgecdn.net/files/{fid // 1000}/{fid % 1000}/{fname}"
+            dl_url = f.get("downloadUrl")  # None: the author allows downloads only on the CurseForge website
 
             g_vers = [v for v in f.get("gameVersions", []) if re.match(r'^\d+\.\d+', v)]
             loaders = [v.lower() for v in f.get("gameVersions", []) if v.lower() in ("forge", "fabric", "quilt", "neoforge")]
@@ -391,7 +395,7 @@ class CurseForgeAPI:
         try:
             r = requests.get(
                 url,
-                headers={"User-Agent": f"VegaLauncher/{__version__}"},
+                headers={"User-Agent": f"VegaLauncher/{__version__}", **cdn_key_headers(url)},
                 stream=True,
                 timeout=30,
                 allow_redirects=True,

@@ -282,6 +282,18 @@ class ProfileAndConfigStore:
             except Exception as e:
                 print(f"[Config] sync_with_standard_launchers error: {e}")
 
+    @staticmethod
+    def _launchable_version(pdata: dict, mc_dir: str) -> Optional[str]:
+        """The version id another launcher must start. None while a modded profile's engine is not installed:
+        its base version would open the profile's worlds without their mods."""
+        version = str(pdata.get("version") or pdata.get("version_id") or "")
+        loader = (pdata.get("loader") or "").lower()
+        engines = ("fabric", "forge", "neoforge", "quilt", "optifine")
+        if loader not in engines or any(e in version.lower() for e in engines):
+            return version
+        from runtime_provisioner import DEFAULT_PROVISIONER
+        return DEFAULT_PROVISIONER.find_installed_loader_version(version, loader, mc_dir=mc_dir)
+
     def sync_with_standard_launchers(
         self,
         profiles: dict[str, dict],
@@ -289,6 +301,7 @@ class ProfileAndConfigStore:
     ) -> None:
         target_mc_dir = str(mc_dir) if mc_dir else self.mc_dir
         target_files = ["launcher_profiles.json", "tlauncher_profiles.json"]
+        versions = {pid: self._launchable_version(p, target_mc_dir) for pid, p in (profiles or {}).items() if isinstance(p, dict)}
 
         for file_name in target_files:
             file_path = os.path.join(target_mc_dir, file_name)
@@ -313,21 +326,24 @@ class ProfileAndConfigStore:
             for k in keys_to_remove:
                 del data["profiles"][k]
 
-            now_str = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+            def iso(ts) -> str:
+                return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
             for pid, pdata in (profiles or {}).items():
-                if not isinstance(pdata, dict):
+                if not isinstance(pdata, dict) or versions[pid] is None:
                     continue
                 profile_key = f"vega_{pid}"
                 ram_val = pdata.get("ram") or 4096
+                played = pdata.get("last_played")
+                played = played if isinstance(played, int) and 0 < played < 1 << 32 else 0  # hand-edited values reach here
                 profile_entry: dict[str, Any] = {
                     "name": f"[Vega] {pdata.get('name') or 'Unknown'}",
-                    "lastVersionId": pdata.get("version") or pdata.get("version_id") or "",
+                    "lastVersionId": versions[pid],
                     "gameDir": pdata.get("path") or "",
                     "javaArgs": f"-Xmx{ram_val}m -Xms512m -Duser.language=en -Duser.country=US",
                     "type": "custom",
-                    "created": now_str,
-                    "lastUsed": now_str,
+                    "created": iso(played),
+                    "lastUsed": iso(played),
                 }
                 p_path = pdata.get("path")
                 if p_path:

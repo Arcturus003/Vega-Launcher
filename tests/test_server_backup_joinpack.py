@@ -325,6 +325,17 @@ class JoinPackTests(unittest.TestCase):
             _write(os.path.join(self.srv, "run.bat"), f"java @user_jvm_args.txt @libraries/net/{folder}/win_args.txt %*".encode())
             self.assertEqual(detect_pack_runtime(self.srv), want)
 
+    def test_old_forge_ignores_the_forge_left_from_before_a_switch(self):
+        self._forge_server()  # 1.20.1 libraries
+        with zipfile.ZipFile(os.path.join(self.srv, "server.jar"), "w") as z:
+            z.writestr("META-INF/MANIFEST.MF", "Main-Class: net.minecraftforge.fml.relauncher.ServerLaunchWrapper\n"
+                                               "Class-Path: minecraft_server.1.12.2.jar\n")
+        self.assertEqual(detect_pack_runtime(self.srv), ("1.12.2", "forge", None))
+        with self.assertRaises(JoinPackError):
+            build_join_pack(self.srv, "S", "x", os.path.join(self.tmp.name, "p.mrpack"))
+        os.makedirs(os.path.join(self.srv, "libraries", "net", "minecraftforge", "forge", "1.12.2-14.23.5.2859"))
+        self.assertEqual(detect_pack_runtime(self.srv), ("1.12.2", "forge", "14.23.5.2859"))
+
     def test_detect_runtime_mixed_version_names_do_not_crash(self):
         base = os.path.join(self.srv, "libraries", "net", "fabricmc", "fabric-loader")
         for v in ("0.16.10", "0.16.beta", "0.15.11"):

@@ -62,6 +62,13 @@ def detect_pack_runtime(server_dir: str) -> tuple[Optional[str], Optional[str], 
         if not key or active.loader_version:
             return active.mc_version, key, active.loader_version if key else None
     libs = os.path.join(server_dir, "libraries")
+    if active and active.mc_version:
+        # old Forge does not name its own version; folders of another Minecraft are left from before a software switch
+        versions = _subdirs(libs, *dict(_LOADER_LIBS)[key])
+        if key == "forge":
+            mc = active.mc_version
+            versions = [v.removeprefix(f"{mc}-").removesuffix(f"-{mc}") for v in versions if v.startswith(f"{mc}-")]
+        return active.mc_version, key, max(versions, key=_version_key, default=None)
     dep_key, loader_version, forge_mc = None, None, None
     for key, parts in _LOADER_LIBS:
         if os.path.isdir(os.path.join(libs, *parts)):

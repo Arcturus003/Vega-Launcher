@@ -275,7 +275,7 @@ class AuthenticationVault:
 
         Returns a structured dict with keys:
           - status: 'ok' | 'network_error' | 'network_error_abort' | 'need_login'
-          - new_data / refreshed_login: refreshed account dict or None
+          - refreshed_login: refreshed account dict or None
           - error_msg: human-readable network/API error string
         """
         login_dict = cls.unprotect_account_for_runtime(ms_login) or {}
@@ -289,7 +289,7 @@ class AuthenticationVault:
             and login_dict.get("access_token") in ("0", "", None)
         )
         if acct_type == "offline" or is_legacy_offline:
-            return {"status": "ok", "new_data": None, "refreshed_login": None, "error_msg": ""}
+            return {"status": "ok", "refreshed_login": None, "error_msg": ""}
 
         token = login_dict.get("access_token", "")
         http = transport
@@ -304,18 +304,16 @@ class AuthenticationVault:
                     timeout=5,
                 )
                 if resp.status_code == 200:
-                    return {"status": "ok", "new_data": None, "refreshed_login": None, "error_msg": ""}
+                    return {"status": "ok", "refreshed_login": None, "error_msg": ""}
                 elif resp.status_code != 401:
                     return {
                         "status": "network_error",
-                        "new_data": None,
                         "refreshed_login": None,
                         "error_msg": f"HTTP {resp.status_code}",
                     }
             except Exception as e:
                 return {
                     "status": "network_error",
-                    "new_data": None,
                     "refreshed_login": None,
                     "error_msg": str(e),
                 }
@@ -327,7 +325,6 @@ class AuthenticationVault:
                 if new_login_data and "access_token" in new_login_data:
                     return {
                         "status": "ok",
-                        "new_data": new_login_data,
                         "refreshed_login": new_login_data,
                         "error_msg": "",
                     }
@@ -352,12 +349,11 @@ class AuthenticationVault:
                 ):
                     return {
                         "status": "network_error_abort",
-                        "new_data": None,
                         "refreshed_login": None,
                         "error_msg": str(e),
                     }
 
-        return {"status": "need_login", "new_data": None, "refreshed_login": None, "error_msg": ""}
+        return {"status": "need_login", "refreshed_login": None, "error_msg": ""}
 
 
 DEFAULT_AUTH_VAULT = AuthenticationVault()

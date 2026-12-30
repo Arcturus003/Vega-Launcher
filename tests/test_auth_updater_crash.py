@@ -120,7 +120,7 @@ class AuthTests(unittest.TestCase):
     def test_expired_token_refreshes(self):
         fresh = {"access_token": "new"}
         res = self._validate(self.login, 401, refresh=lambda *a: fresh)
-        self.assertEqual((res["status"], res["new_data"]), ("ok", fresh))
+        self.assertEqual((res["status"], res["refreshed_login"]), ("ok", fresh))
 
     def test_rejected_refresh_needs_login(self):
         def refresh(*a):
@@ -295,6 +295,7 @@ class UpdaterTests(unittest.TestCase):
 
 class _Blocking(QThread):
     preview_loaded = Signal(str, bytes)
+    code_ready = Signal(str, str)
     finished_login = Signal(bool, object, str)
 
     def __init__(self, release):
@@ -322,6 +323,9 @@ class AuthDialogTests(unittest.TestCase):
             d._on_code_ready("ABCD", "https://ms/link")
         self.assertEqual(opened.call_args[0][0].toString(), "https://ms/link?otc=ABCD")
         self.assertEqual((d.lbl_code.text(), d.code_row.isHidden()), ("ABCD", False))
+        with mock.patch("auth_window.QApplication.clipboard") as clipboard:
+            d.btn_other_account.click()
+        clipboard().setText.assert_called_once_with("https://ms/link?otc=ABCD")
         d._on_login_finished(False, None, "no Xbox profile")
         self.assertEqual((d.lbl_ms_status.text(), d.code_row.isHidden(), d._user_code), ("no Xbox profile", True, ""))
         self.assertTrue(d.btn_open_browser.isEnabled())
@@ -348,8 +352,12 @@ class AuthDialogTests(unittest.TestCase):
         worker = _Blocking(release)
         worker.setParent(d)
         worker.start()
+        worker.code_ready.connect(d._on_code_ready)
         d._login_worker = worker
         d.reject()
+        with mock.patch("auth_window.QDesktopServices.openUrl") as opened:
+            worker.code_ready.emit("ABCD", "https://ms/link")  # the code arrives after the user gave up
+        opened.assert_not_called()
         self.assertTrue(worker.cancelled)
         self.assertIsNone(worker.parent())
         self.assertIn(worker, ui_components._PARKED_THREADS)

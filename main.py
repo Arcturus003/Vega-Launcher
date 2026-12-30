@@ -1003,36 +1003,13 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
                 self._fit_profiles_split()
             else:
                 self.right_stack.hide()
-        elif key == "packs":
-            # Modpack tab: drawer is closed unless a card is actively selected for the open detail_panel
-            sel_card = getattr(self.pack_browser, 'selected_card', None)
-            cur_proj = getattr(self.detail_panel, 'current_project', None)
-            sel_data = getattr(sel_card, 'data', None) if sel_card is not None else None
-            same_proj = (
-                sel_card is not None
-                and (
-                    not isinstance(cur_proj, dict)
-                    or not isinstance(sel_data, dict)
-                    or (cur_proj.get("project_id") or cur_proj.get("id") or cur_proj.get("slug"))
-                    == (sel_data.get("project_id") or sel_data.get("id") or sel_data.get("slug"))
-                )
-            )
-            if sel_card and same_proj and self.right_stack.isVisible() and self.right_stack.currentWidget() == self.detail_panel:
-                self.pack_browser.set_columns(3)
-                self.right_stack.show()
-            else:
-                self.right_stack.hide()
-                self.pack_browser.set_columns(4)
-                if hasattr(self.pack_browser, 'clear_selection'):
-                    self.pack_browser.clear_selection()
-            self.pack_browser.refresh_if_needed()
         elif key in ["server", "settings"]:
             self.right_stack.hide()
             if key == "settings":
                 self._refresh_account_status_label()
         else:
-            # Store/search tabs (mods / shaders)
-            browser = self.mod_browser if key == "mods" else self.shader_browser
+            # Store tabs: the drawer stays closed unless it shows this tab's selected card
+            browser = {"packs": self.pack_browser, "mods": self.mod_browser}.get(key, self.shader_browser)
             sel_card = getattr(browser, 'selected_card', None)
             cur_proj = getattr(self.detail_panel, 'current_project', None)
             sel_data = getattr(sel_card, 'data', None) if sel_card is not None else None
@@ -1053,8 +1030,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
                 browser.set_columns(4)
                 if hasattr(browser, 'clear_selection'):
                     browser.clear_selection()
-            if key == "mods": self.mod_browser.refresh_if_needed()
-            elif key == "shaders": self.shader_browser.refresh_if_needed()
+            browser.refresh_if_needed()
 
     def on_browser_item_selected(self, data):
         prev = getattr(self.detail_panel, "current_project", None)
@@ -1186,7 +1162,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
 
                 QFrame#HeroCard {{
 
-                    background-image: url('{fwd}');
+                    background-image: url("{fwd}");
 
                     background-position: center;
 

@@ -229,7 +229,7 @@ class PlayerStatus:
 class ServerInstance:
     """
     Deep module representing a local Minecraft server directory (`servers/<name>/`).
-    Encapsulates eula.txt & server.properties bootstrapping, round-trip ServerProperties
+    Encapsulates eula.txt consent, server.properties bootstrapping, round-trip ServerProperties
     parsing/saving, client-to-server mod blacklist synchronization, and usercache/ops inspection.
     """
 
@@ -247,8 +247,6 @@ class ServerInstance:
         if not self.server_dir:
             return
         os.makedirs(self.server_dir, exist_ok=True)
-        with open(os.path.join(self.server_dir, "eula.txt"), "w", encoding="utf-8") as f:
-            f.write("eula=true\n")
         with open(os.path.join(self.server_dir, "server.properties"), "w", encoding="utf-8") as f:
             f.write(DEFAULT_SERVER_PROPERTIES)
 
@@ -313,33 +311,22 @@ class ServerInstance:
         bat_path = os.path.join(self.server_dir, "run.bat")
         return os.path.exists(jar_path) or os.path.exists(bat_path)
 
+    def eula_accepted(self) -> bool:
+        try:
+            with open(os.path.join(self.server_dir, "eula.txt"), encoding="utf-8", errors="replace") as f:
+                return bool(re.search(r"^\s*eula\s*=\s*true\s*$", f.read(), re.IGNORECASE | re.MULTILINE))
+        except OSError:
+            return False
+
+    def accept_eula(self) -> None:
+        """Only after the user agreed to Mojang's terms."""
+        with open(os.path.join(self.server_dir, "eula.txt"), "w", encoding="utf-8") as f:
+            f.write("eula=true\n")
+
     def ensure_boot_ready(self) -> None:
         if not self.server_dir:
             return
         os.makedirs(self.server_dir, exist_ok=True)
-        eula_path = os.path.join(self.server_dir, "eula.txt")
-        if not os.path.exists(eula_path):
-            with open(eula_path, "w", encoding="utf-8") as f:
-                f.write("eula=true\n")
-        else:
-            try:
-                with open(eula_path, "r", encoding="utf-8") as f:
-                    content = f.read()
-                if re.search(r"eula\s*=\s*(false|0|no|\s*$)", content, flags=re.IGNORECASE | re.MULTILINE):
-                    content = re.sub(
-                        r"eula\s*=\s*(false|0|no|\s*$)",
-                        "eula=true",
-                        content,
-                        flags=re.IGNORECASE | re.MULTILINE,
-                    )
-                    with open(eula_path, "w", encoding="utf-8") as f:
-                        f.write(content)
-                elif not re.search(r"eula\s*=\s*true", content, flags=re.IGNORECASE):
-                    with open(eula_path, "a", encoding="utf-8") as f:
-                        f.write("\neula=true\n")
-            except Exception:
-                pass
-
         props_path = os.path.join(self.server_dir, "server.properties")
         needs_props = False
         if not os.path.exists(props_path) or os.path.getsize(props_path) == 0:

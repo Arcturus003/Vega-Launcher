@@ -9,6 +9,7 @@ from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QThread  # noqa: E402
+from PySide6.QtGui import QColor, QImage  # noqa: E402
 from PySide6.QtWidgets import QApplication, QProgressDialog  # noqa: E402
 
 import i18n  # noqa: E402
@@ -135,6 +136,24 @@ class WindowTests(unittest.TestCase):
         w.save_config()
         self.assertEqual(self._config()["settings"]["theme"], "x")
 
+    def test_banner_in_a_folder_with_an_apostrophe_is_drawn(self):
+        from profile_dialogs import EditProfileDialog
+        folder = os.path.join(self.tmp.name, "Arda'nın Resimleri")
+        os.makedirs(folder)
+        banner = os.path.join(folder, "banner.png")
+        image = QImage(64, 64, QImage.Format_RGB32)
+        image.fill(QColor("#00ff00"))
+        self.assertTrue(image.save(banner))
+        self.w._update_hero_card_banner({"banner": banner})
+        self.addCleanup(self.w._update_hero_card_banner)
+        dialog = EditProfileDialog("Pack", 2048, "", banner, self.w)
+        self.addCleanup(dialog.deleteLater)
+        for card in (self.w.hero_card, dialog.banner_preview):
+            card.resize(300, 120)
+            shot = card.grab().toImage()
+            colors = {shot.pixelColor(x, y).name() for x in range(0, shot.width(), 4) for y in range(0, shot.height(), 4)}
+            self.assertIn("#00ff00", colors)
+
     def _two_profiles(self):
         for n in ("İstanbul", "IŞIK"):
             path = os.path.join(self.w.profiles_dir, n)
@@ -200,6 +219,19 @@ class WindowTests(unittest.TestCase):
         self.assertTrue(w.right_stack.isHidden())
         w.switch_tab("home")
         self.assertFalse(w.right_stack.isHidden())
+        w.switch_tab("server")
+
+    def test_store_tabs_open_with_the_drawer_closed(self):
+        w = self.w
+        browsers = {"packs": w.pack_browser, "mods": w.mod_browser, "shaders": w.shader_browser}
+        for key, browser in browsers.items():
+            w.right_stack.show()
+            with mock.patch.object(browser, "refresh_if_needed") as refresh, mock.patch.object(browser, "set_columns") as columns:
+                w.switch_tab(key)
+            refresh.assert_called_once()
+            columns.assert_called_once_with(4)
+            self.assertTrue(w.right_stack.isHidden())
+            self.assertIs(w.stack.currentWidget(), browser)
         w.switch_tab("server")
 
     def test_cancelled_modpack_install_leaves_no_profile_folder(self):
