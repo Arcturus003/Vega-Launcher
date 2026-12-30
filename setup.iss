@@ -1,5 +1,5 @@
 ﻿; MyAppVersion version_info.py icindeki __version__ ile AYNI olmalidir (bkz. RELEASING.md)
-#define MyAppVersion "3.1.2"
+#define MyAppVersion "3.2.0"
 ; Onizleme derlemeleri bunlari /D ile degistirir; gercek kurulumda dokunma.
 #ifndef MyAppId
   #define MyAppId "Vega Launcher"
@@ -61,8 +61,8 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [CustomMessages]
 ; Her surumde guncelle: guncelleme ekranindaki "Bu surumde" notlari (%n = yeni satir)
-turkish.WhatsNew=· Giriş ekranına "Başka hesap kullan" düğmesi eklendi%n· Quilt profillerinde CurseForge'daki Fabric modları da bulunuyor%n· Klasör adında kesme işareti olan profil resimleri artık görünüyor
-english.WhatsNew=· Added a "Use another account" button to the sign-in window%n· Quilt profiles now also find Fabric mods on CurseForge%n· Profile banners in folders with an apostrophe now show up
+turkish.WhatsNew=· Playit ile her sürümdeki sunucuya, izninle internet adresi%n· Sunucular için beyaz liste penceresi%n· Kaza Dedektifi suçlu modu daha doğru buluyor
+english.WhatsNew=· Internet address for servers of any version with Playit, if you allow it%n· Whitelist window for servers%n· Crash Detective finds the faulty mod more reliably
 
 turkish.WindowTitle=Vega Launcher Kurulumu
 english.WindowTitle=Vega Launcher Setup
