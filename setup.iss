@@ -1,5 +1,5 @@
 ﻿; MyAppVersion version_info.py icindeki __version__ ile AYNI olmalidir (bkz. RELEASING.md)
-#define MyAppVersion "3.2.0"
+#define MyAppVersion "3.2.1"
 ; Onizleme derlemeleri bunlari /D ile degistirir; gercek kurulumda dokunma.
 #ifndef MyAppId
   #define MyAppId "Vega Launcher"
@@ -61,8 +61,8 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [CustomMessages]
 ; Her surumde guncelle: guncelleme ekranindaki "Bu surumde" notlari (%n = yeni satir)
-turkish.WhatsNew=· Playit ile her sürümdeki sunucuya, izninle internet adresi%n· Sunucular için beyaz liste penceresi%n· Kaza Dedektifi suçlu modu daha doğru buluyor
-english.WhatsNew=· Internet address for servers of any version with Playit, if you allow it%n· Whitelist window for servers%n· Crash Detective finds the faulty mod more reliably
+turkish.WhatsNew=· Oyun, iki ekran kartlı laptoplarda güçlü kartı tercih ediyor%n· Mod paketi sunucuları, açılışı bozan istemci modlarını ayırıp yeniden başlıyor%n· Yarıda kalan indirmeler kendiliğinden yeniden deneniyor
+english.WhatsNew=· The game prefers the faster GPU on laptops with two graphics cards%n· Modpack servers set aside client-only mods that break the start, then start again%n· Interrupted downloads are retried automatically
 
 turkish.WindowTitle=Vega Launcher Kurulumu
 english.WindowTitle=Vega Launcher Setup
