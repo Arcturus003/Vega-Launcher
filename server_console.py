@@ -1,9 +1,11 @@
 import os
 import re
 import time
+from collections import deque
 from PySide6.QtWidgets import (QCheckBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QMessageBox, QPushButton, QVBoxLayout, QWidget, QFrame)
 from PySide6.QtCore import Qt, QSize, QTimer
+from PySide6.QtGui import QColor, QTextCharFormat, QTextCursor
 from server_console_parser import ServerConsoleParser
 from server_process_coordinator import ServerProcessCoordinator
 from i18n import tx
@@ -104,17 +106,33 @@ class ServerConsoleMixin:
                 return False
         return True
 
-    def _format_log_html(self, text):
-        parser = getattr(self, "console_parser", None) or ServerConsoleParser
-        return parser.format_html(text)
+    def _show_lines(self, lines):
+        """Add lines to both consoles in one edit: one by one, a mod that logs thousands a second froze the window."""
+        for widget in (self.console_output, getattr(self, "mini_console", None)):
+            if widget is None or not lines:
+                continue
+            sb = widget.verticalScrollBar()
+            prev_val = sb.value()
+            cursor = QTextCursor(widget.document())
+            cursor.movePosition(QTextCursor.End)
+            cursor.beginEditBlock()
+            first = widget.document().isEmpty()
+            for text in lines:
+                if not first:
+                    cursor.insertBlock()
+                first = False
+                fmt = QTextCharFormat()
+                fmt.setForeground(QColor(ServerConsoleParser.line_color(text)))
+                cursor.insertText(text, fmt)
+            cursor.endEditBlock()
+            sb.setValue(sb.maximum() if getattr(self, "_autoscroll_enabled", True) else prev_val)
 
-    def _append_console_html(self, widget, colored_html):
-        autoscroll = getattr(self, "_autoscroll_enabled", True)
-        sb = widget.verticalScrollBar()
-        prev_val = sb.value() if sb is not None else 0
-        widget.appendHtml(colored_html)
-        if sb is not None:
-            sb.setValue(sb.maximum() if autoscroll else prev_val)
+    def _flush_console(self):
+        """Show what log() collected, and keep collecting for a moment if there was anything."""
+        lines, self._waiting_lines = list(self._waiting_lines), deque(maxlen=5000)  # console_output shows 5000 at most
+        if lines:
+            self._show_lines(lines)
+            self._flush_timer.start()
 
     def _schedule_filter_counts(self):
         """Recount at most four times a second: it reads the whole history, and a modpack start logs thousands of lines."""
@@ -131,7 +149,7 @@ class ServerConsoleMixin:
         if not hasattr(self, "chk_info"):
             return
         c_info = c_warn = c_error = 0
-        for entry in getattr(self, "_log_history", []):
+        for entry in self.console_parser.history:
             lvl = self._classify_log(entry)
             if lvl == "INFO":
                 c_info += 1
@@ -202,12 +220,8 @@ class ServerConsoleMixin:
         self.console_output.clear()
         if hasattr(self, 'mini_console'):
             self.mini_console.clear()
-        for entry in getattr(self, '_log_history', []):
-            if self._passes_log_filter(entry):
-                colored_html = self._format_log_html(entry)
-                self._append_console_html(self.console_output, colored_html)
-                if hasattr(self, 'mini_console'):
-                    self._append_console_html(self.mini_console, colored_html)
+        self._waiting_lines.clear()  # they are in the history too
+        self._show_lines([entry for entry in self.console_parser.history if self._passes_log_filter(entry)])
 
     def _prune_overload_events(self, now=None):
         now = time.monotonic() if now is None else now
@@ -317,7 +331,6 @@ class ServerConsoleMixin:
             self._update_tps_card()
 
         events = self.process_coordinator.handle_stdout_line(text)
-        self._log_history = self.console_parser.history
         self._schedule_filter_counts()
 
         for ev in events:
@@ -373,10 +386,9 @@ class ServerConsoleMixin:
         if not self._passes_log_filter(text):
             return
 
-        colored_html = self.console_parser.format_html(text)
-        self._append_console_html(self.console_output, colored_html)
-        if hasattr(self, 'mini_console'):
-            self._append_console_html(self.mini_console, colored_html)
+        self._waiting_lines.append(text)
+        if not self._flush_timer.isActive():
+            self._flush_console()
 
     def _send_server_command(self, cmd: str) -> bool:
         clean = (cmd or "").strip()

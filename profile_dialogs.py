@@ -989,8 +989,6 @@ class AddProfileDialog(QDialog):
         }
 
 class ProfileWidget(QWidget):
-    update_clicked = Signal(str)
-
     def __init__(self, name, version, ram, profile_id, icon="", parent=None, lang="tr"):
         super().__init__(parent)
         self.profile_id = profile_id
@@ -1053,13 +1051,6 @@ class ProfileWidget(QWidget):
         meta_layout.addWidget(sep)
         meta_layout.addWidget(r_badge)
 
-        self.update_btn = QPushButton(tx("Update", "Güncelle", lang))
-        self.update_btn.setStyleSheet("background: #D97706; color: white; font-weight: 700; border-radius: 6px; padding: 2px 8px; font-size: 11px;")
-        self.update_btn.setVisible(False)
-        self.update_btn.setCursor(Qt.PointingHandCursor)
-        self.update_btn.clicked.connect(lambda checked=False: self.update_clicked.emit(self.profile_id))
-        meta_layout.addWidget(self.update_btn)
-
         meta_layout.addStretch()
 
         info_layout.addLayout(meta_layout)
@@ -1115,8 +1106,6 @@ class ProfileWidget(QWidget):
 
     def set_language(self, lang="tr"):
         self.lang = lang
-        if hasattr(self, "update_btn"):
-            self.update_btn.setText(tx("Update", "Güncelle", lang))
 
     def sizeHint(self):
         from PySide6.QtCore import QSize

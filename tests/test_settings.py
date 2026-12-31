@@ -10,6 +10,7 @@ from PySide6.QtCore import QThread, Signal  # noqa: E402
 from PySide6.QtGui import QColor, QImage  # noqa: E402
 from PySide6.QtWidgets import QApplication, QProgressDialog, QPushButton  # noqa: E402
 
+import content_browser  # noqa: E402
 import java_provisioner  # noqa: E402
 import settings_page  # noqa: E402
 import theme_manager  # noqa: E402
@@ -121,6 +122,12 @@ class SettingsWindowTests(unittest.TestCase):
         cls.env.stop()
         cls.tmp.cleanup()
 
+    def test_java_path_pasted_with_quotes_is_saved_without_them(self):
+        w = self.w
+        w.line_java_path.setText('"C:\\Program Files\\Java\\bin\\java.exe"')  # Explorer's "Copy as path"
+        self.addCleanup(w.line_java_path.clear)
+        self.assertEqual(w.settings["java_path"], "C:\\Program Files\\Java\\bin\\java.exe")
+
     def test_apply_ram_keeps_selected_profile(self):
         w = self.w
         for pid in ("a", "b"):
@@ -156,6 +163,19 @@ class SettingsWindowTests(unittest.TestCase):
             self.w.closeEvent(mock.Mock())
         self.assertIn(th, stopped)
         world_backup.assert_called_once()
+        th.release.set()
+        self.assertTrue(QThread.wait(th, 5000))
+
+    def test_featured_icon_threads_are_stopped_on_close(self):
+        th = _Download()
+        th.start()
+        content_browser._track_browser_thread(th)
+        stopped = []
+        with mock.patch("main.park_thread", lambda t, *s: stopped.append(t)), \
+             mock.patch.object(th, "wait", return_value=False), \
+             mock.patch.object(self.w.installed_mods_panel, "finish_backup_for_exit"):
+            self.w.closeEvent(mock.Mock())
+        self.assertEqual(stopped.count(th), 1)
         th.release.set()
         self.assertTrue(QThread.wait(th, 5000))
 

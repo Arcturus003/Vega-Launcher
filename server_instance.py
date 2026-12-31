@@ -63,7 +63,6 @@ CLIENT_MODS_BLACKLIST = (
     "immediatelyfast",
     "xaero",
     "blur",
-    "dynamiclights",
     "badoptimizations",
     "crashassistant",
     "memorysweep",  # declares both sides but keeps loading client classes on a server (log spam every second)
@@ -188,19 +187,27 @@ def pack_dirs(profile_dir: str) -> list[str]:
     """Top-level folders of a profile that a server of the same pack needs."""
     def _wanted(name: str) -> bool:
         low = name.lower()
-        return low not in NOT_PACK_DIRS and not low.startswith((".", "mods", "world", "xaero")) \
-            and not re.search(r"backup|yedek|cache", low)
+        return low not in NOT_PACK_DIRS and not low.startswith((".", "mods", "xaero")) \
+            and not re.search(r"^world\b|^world_|backup|yedek|cache", low)  # but "worldshape" is a mod's data
     return sorted(n for n in os.listdir(profile_dir) if _wanted(n) and os.path.isdir(os.path.join(profile_dir, n)))
+
+
+_FATAL = re.compile(r'Exception in thread "main"|Failed to start the minecraft server'
+                    r'|Encountered an unexpected exception|---- Minecraft Crash Report ----')
+
+
+def fatal_part(text: str) -> str:
+    """The console or crash report from the exception that ended the start; empty when nothing did."""
+    fatal = [m.end() for m in _FATAL.finditer(text)]
+    return text[fatal[-1]:] if fatal else ""
 
 
 def client_mod_in_trace(text: str, mods_dir: str, names) -> set[str]:
     """The jar whose code asked for a client class in the exception that ended the start (Sodium stops the server before
     any report is written, so only the stack trace tells). `text` is the console or a plain crash report."""
-    fatal = [m.end() for m in re.finditer(r'Exception in thread "main"|Failed to start the minecraft server'
-                                          r'|Encountered an unexpected exception|---- Minecraft Crash Report ----', text)]
-    if not fatal:
+    text = fatal_part(text).split("-- System Details --")[0]
+    if not text:
         return set()
-    text = text[fatal[-1]:].split("-- System Details --")[0]
     if _MIXIN_OF.search(text):
         return _mixin_jars(text, mods_dir, names) if _CLIENT_CLASS.search(text) else set()
     from mod_metadata import read_mod_requirements
@@ -250,7 +257,8 @@ def _blocks_joining(jar: str) -> bool:
             for name in z.namelist():
                 if name.endswith(".class"):
                     code = z.read(name)
-                    if b"net/minecraftforge/network/NetworkRegistry" in code or (
+                    # fml/network: Minecraft 1.13-1.16
+                    if re.search(rb"net/minecraftforge/(?:fml/)?network/NetworkRegistry", code) or (
                             b"net/neoforged/neoforge/network/registration/PayloadRegistrar" in code
                             and b"\x00\x08optional" not in code):  # the call to PayloadRegistrar.optional()
                         return True
@@ -331,6 +339,25 @@ def _adds_content(jar: str) -> bool:
         return True
 
 
+def _declares_client_only(jar: str) -> bool:
+    """The author wrote clientSideOnly in the file: Forge does not run the mod on a server even when it is there. A jar can
+    hold several 1.12 mods, so all must say it. One with an API stays: other mods use its classes (Chisel: CTM)."""
+    try:
+        with zipfile.ZipFile(jar) as z:
+            names = z.namelist()
+            for toml in ("META-INF/mods.toml", "META-INF/neoforge.mods.toml"):
+                if toml in names:
+                    return bool(re.search(rb'(?im)^\s*clientSideOnly\s*=\s*"?true', z.read(toml)))
+            if "mcmod.info" not in names or any("/api/" in n for n in names):
+                return False
+            # shortcut: an explicit "clientSideOnly = false" reads as true; parse the annotation if such a mod turns up
+            mods = [code for code in (z.read(n) for n in names if n.endswith(".class"))
+                    if b"Lnet/minecraftforge/fml/common/Mod;" in code]
+            return bool(mods) and all(b"clientSideOnly" in code for code in mods)
+    except Exception:
+        return False
+
+
 def client_mods_in_crash(text: str, mods_dir: str, names) -> set[str]:
     """Jars a mod loading report blames because they need classes only the game client has."""
     jars = set()
@@ -354,24 +381,37 @@ def client_mods_in_crash(text: str, mods_dir: str, names) -> set[str]:
     return jars
 
 
-def find_client_only_mods(mods_dir: str, names, transport=None) -> set[str]:
+def failed_mods_in_table(report: str) -> set[str]:
+    """Forge up to 1.12 lists every mod with its states, E for the ones that failed: "UE craftpresence{..} [..] (x.jar)"
+    or "| UE | craftpresence | .. | x.jar |". Read only when a client class was missing; the trace often names no mod."""
+    head = report.split("-- System Details --")[0]
+    if not _CLIENT_CLASS.search(head):
+        return set()
+    return {m.group(1).strip() for m in re.finditer(r"^[ \t|]*[ULCHIJAD]+E[ \t|].*?[(|]([^|\n]*?\.jar)(?:\)|[ \t]*\|)", report, re.M)}
+
+
+def find_client_only_mods(mods_dir: str, names, transport=None, known=()) -> set[str]:
     """Entries of mods_dir that must not run on a server: known client mods by name, archives that are
-    not mods at all (shader/resource packs) or are Fabric client mods, and mods Modrinth marks client_only.
+    not mods at all (shader/resource packs) or are Fabric client mods, and mods that Modrinth, the file itself or
+    our researched list calls client-only.
     Any of these makes a dedicated server fail to start or spam errors. Network failures only skip the
-    Modrinth step, never block the copy."""
+    Modrinth step, never block the copy; `known`, the names found last time, then stands in for its answer."""
     from mod_manager import content_kind
-    bad, jars = set(), {}
+    bad, fabric_client, jars = set(), set(), {}
     for name in names:
         path = os.path.join(mods_dir, name)
         if ServerInstance.is_client_only_mod(name):
             bad.add(name)
         elif os.path.isfile(path) and name.lower().endswith((".jar", ".zip")):
-            if content_kind(path) != "mod":
+            kind = content_kind(path)
+            if kind == "client_mod":
+                fabric_client.add(name)
+            elif kind != "mod":
                 bad.add(name)
             elif name.lower().endswith(".jar"):
                 jars[name] = path
     if not jars:
-        return bad
+        return bad | fabric_client
     try:
         import hashlib
         if transport is None:
@@ -387,6 +427,7 @@ def find_client_only_mods(mods_dir: str, names, transport=None) -> set[str]:
         versions = transport.get_versions_by_hashes(list(by_hash), algorithm="sha512") or {}
     except Exception:
         versions = {}
+        bad |= set(known) & set(jars)
     owner, client_label, server_side = {}, set(), set()
     for h, v in versions.items():
         if h not in by_hash or not isinstance(v, dict):
@@ -405,10 +446,15 @@ def find_client_only_mods(mods_dir: str, names, transport=None) -> set[str]:
             if isinstance(p, dict) and p.get("id") in owner and "client_only" in (p.get("environment") or []):
                 client_label.add(owner[p["id"]])
     except Exception:
-        pass
+        bad |= set(known) & set(jars)
+    from client_mod_names import is_listed_client_mod
+    client_label |= {n for n, path in jars.items()
+                     if n not in server_side and is_listed_client_mod(n) or _declares_client_only(path)}
     # Labels are typed by people. What is inside the file wins: items, or a network channel the players need.
     content = {n for n, path in jars.items() if _adds_content(path)}
     client_label = {n for n in client_label - content if not _blocks_joining(jars[n])}
+    # Fabric itself switches off its client mods on a server, but a mod that requires one (Chipped: CTM) needs the file there.
+    client_label |= fabric_client
     bad |= client_label - _needed_by(mods_dir, (server_side | content) - bad, client_label)
     return bad | _dependents_of(mods_dir, names, bad)
 
@@ -610,14 +656,17 @@ class ServerInstance:
         except UnicodeError:
             pass  # a file in another encoding: read_properties could not read it either
 
-    def import_from_client_profile(self, client_dir: str | Path) -> None:
+    def import_from_client_profile(self, client_dir: str | Path, profile_id: str = "") -> None:
         c_dir = str(client_dir)
         self.initialize_directory()
+        self._write_names("vega_synced_dirs.json", [])  # cut short (launcher closed), the next start copies what is missing
+        if profile_id:  # the server may get any name, and the profile another one later
+            self.write_profile_id(profile_id)
 
         mods_dir = os.path.join(c_dir, "mods")
         target_mods = os.path.join(self.server_dir, "mods")
         if os.path.exists(mods_dir):
-            skip = find_client_only_mods(mods_dir, os.listdir(mods_dir))
+            skip = self._client_only_mods(mods_dir, os.listdir(mods_dir))
 
             def _ignore_client_mods(dir_path, filenames):
                 if os.path.normcase(os.path.abspath(dir_path)) != os.path.normcase(os.path.abspath(mods_dir)):
@@ -625,7 +674,6 @@ class ServerInstance:
                 return [f for f in filenames if f in skip]
 
             shutil.copytree(mods_dir, target_mods, dirs_exist_ok=True, ignore=_ignore_client_mods)
-            self._write_synced_mods(f for f in os.listdir(mods_dir) if os.path.isfile(os.path.join(target_mods, f)))
         else:
             os.makedirs(target_mods, exist_ok=True)
 
@@ -634,6 +682,39 @@ class ServerInstance:
         for name in names:
             shutil.copytree(os.path.join(c_dir, name), os.path.join(self.server_dir, name), dirs_exist_ok=True)
         self._write_names("vega_synced_dirs.json", names)
+
+        if self.count_content_and_backups()[0]:  # flying mod items get players kicked otherwise; most packs' own servers allow it
+            self._update_property_file({"allow-flight": "true"})
+        from mod_manager import SERVER_ONLY_DIR
+        extra = os.path.join(c_dir, SERVER_ONLY_DIR)
+        if os.path.isdir(extra):  # never eula.txt: only the user can accept it
+            shutil.copytree(extra, self.server_dir, dirs_exist_ok=True, ignore=shutil.ignore_patterns("eula.txt", "vega_*.json"))
+        from launch_pipeline import recommended_ram_mb
+        self.write_ram_gb(max(self.DEFAULT_RAM_GB, recommended_ram_mb(self.server_dir) // 1024))
+        self._write_synced_mods(f for f in self._profile_mods(c_dir) if os.path.isfile(os.path.join(target_mods, f)))
+
+    @staticmethod
+    def _profile_mods(client_dir: str) -> dict[str, str]:
+        """{name: path} of what a server of this profile can get: its mods/ and the pack's server-only mods."""
+        from mod_manager import SERVER_ONLY_DIR
+        found = {}
+        for folder in (os.path.join(client_dir, SERVER_ONLY_DIR, "mods"), os.path.join(client_dir, "mods")):
+            if os.path.isdir(folder):
+                found.update((n, os.path.join(folder, n)) for n in os.listdir(folder))
+        return found
+
+    def _client_only_mods(self, mods_dir: str, names) -> set[str]:
+        """find_client_only_mods for the profile's mods. Remembers the answer: without internet, a mod left out before
+        would otherwise come back and could crash the server."""
+        file_name = "vega_client_mods.json"
+        try:
+            with open(os.path.join(self.server_dir, file_name), encoding="utf-8") as f:
+                known = set(json.load(f))
+        except (OSError, ValueError, TypeError):
+            known = set()
+        found = find_client_only_mods(mods_dir, names, known=known)
+        self._write_names(file_name, found)
+        return found
 
     @staticmethod
     def _pack_update_running(client_dir: str | Path) -> bool:
@@ -684,7 +765,7 @@ class ServerInstance:
         s_mods = os.path.join(self.server_dir, "mods")
         names = os.listdir(s_mods) if os.path.isdir(s_mods) else []
         blamed = (client_mods_in_crash(crash_text, s_mods, names) or client_mod_in_trace(crash_text, s_mods, names)
-                  or client_mod_in_trace(console, s_mods, names)) & set(names)
+                  or client_mod_in_trace(console, s_mods, names) or failed_mods_in_table(crash_text)) & set(names)
         if not blamed:
             return [], []
         world = self._played_world_data()
@@ -721,7 +802,7 @@ class ServerInstance:
         path = os.path.join(self.server_dir, file_name)
         with open(path + ".tmp", "w", encoding="utf-8") as f:
             json.dump(sorted(names), f)
-        os.replace(path + ".tmp", path)
+        replace_file(path + ".tmp", path)
 
     def sync_mods_from_client(self, client_dir: str | Path) -> SyncDiff:
         c_mods = os.path.join(str(client_dir), "mods")
@@ -731,12 +812,13 @@ class ServerInstance:
 
         mods_folder_lost = not os.path.isdir(s_mods)
         os.makedirs(s_mods, exist_ok=True)
-        client_mods = set(os.listdir(c_mods))
+        sources = self._profile_mods(str(client_dir))
+        client_mods, own_mods = set(sources), set(os.listdir(c_mods))
         server_mods = set(os.listdir(s_mods))
         added = 0
         removed = 0
         failed = []
-        client_skip = find_client_only_mods(c_mods, client_mods)
+        client_skip = self._client_only_mods(c_mods, own_mods)
         # same-named files were just checked on the client side; only the server's own extras need a look
         server_bad = (client_skip & server_mods) | find_client_only_mods(s_mods, server_mods - client_mods)
 
@@ -746,7 +828,11 @@ class ServerInstance:
                     continue
                 try:
                     s_path = os.path.join(s_mods, f_name)
-                    if os.path.isdir(s_path):
+                    if f_name not in client_mods:  # the only copy there is: set aside, never deleted
+                        aside = os.path.join(self.server_dir, CLIENT_MODS_DIR)
+                        os.makedirs(aside, exist_ok=True)
+                        os.replace(s_path, os.path.join(aside, f_name))
+                    elif os.path.isdir(s_path):
                         shutil.rmtree(s_path)
                     else:
                         os.remove(s_path)
@@ -765,7 +851,7 @@ class ServerInstance:
         # shortcut: remembered by file name, so a client update of that mod brings it back; compare mod ids if that annoys
         removed_here = set() if mods_folder_lost else (synced & client_mods) - server_mods
         still_there = set()
-        if client_mods:
+        if own_mods:
             for f_name in (synced & server_mods) - client_mods - server_bad:
                 try:
                     os.remove(os.path.join(s_mods, f_name))
@@ -786,7 +872,7 @@ class ServerInstance:
                     for f in (client_mods - client_skip - removed_here):
                         if not f.lower().endswith(".jar"):
                             continue
-                        mid = read_mod_id(os.path.join(c_mods, f))
+                        mid = read_mod_id(sources[f])
                         if mid in wanted:
                             active_ids.add(mid)
                             if len(active_ids) == len(wanted):
@@ -804,7 +890,7 @@ class ServerInstance:
         for f_name in client_mods:
             if f_name in client_skip or f_name in removed_here:
                 continue
-            c_path = os.path.join(c_mods, f_name)
+            c_path = sources[f_name]
             s_path = os.path.join(s_mods, f_name)
             if os.path.isfile(c_path):
                 try:

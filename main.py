@@ -66,6 +66,7 @@ from profile_dialogs import (
 from content_browser import (
     DetailPanel,
     ModrinthBrowser,
+    _ACTIVE_BROWSER_THREADS,
 )
 
 
@@ -1108,11 +1109,6 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
                 icon=pdata.get('icon', ''),
                 lang=lang,
             )
-            widget.update_clicked.connect(self.on_profile_update_clicked)
-
-            if hasattr(self, 'available_updates') and pid in self.available_updates:
-                widget.update_btn.setVisible(True)
-                widget.new_version_id = self.available_updates[pid]
 
             from PySide6.QtCore import QSize
             item.setSizeHint(QSize(100, 54))
@@ -1906,10 +1902,6 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
                     if hasattr(self, 'available_updates') and profile_id in self.available_updates:
                         del self.available_updates[profile_id]
                         self.pack_browser.refresh_update_buttons()
-
-                    widget = self._get_profile_widget(profile_id)
-                    if widget and hasattr(widget, "update_btn"):
-                        widget.update_btn.setVisible(False)
                 else:
                     profile_id = str(uuid.uuid4())
                     new_prof = {
@@ -2038,21 +2030,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         if not hasattr(self, 'available_updates'):
             self.available_updates = {}
         self.available_updates[profile_id] = latest_version_id
-
-        # Update ProfileWidget
-        widget = self._get_profile_widget(profile_id)
-        if widget and hasattr(widget, "update_btn"):
-            widget.update_btn.setVisible(True)
-            widget.new_version_id = latest_version_id
-
         self.pack_browser.refresh_update_buttons()
-
-    def on_profile_update_clicked(self, profile_id):
-        widget = self._get_profile_widget(profile_id)
-        if widget and hasattr(widget, "new_version_id"):
-            pdata = self.profiles.get(profile_id)
-            if pdata:
-                self.update_modpack(profile_id, pdata.get("project_id"), widget.new_version_id)
 
     def on_browser_update_requested(self, data):
         project_id = data.get("project_id")
@@ -2158,7 +2136,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
 
         dp = getattr(self, 'detail_panel', None)
         if dp:
-            threads_to_stop.extend(getattr(dp, 'img_threads', []) + getattr(dp, '_api_threads', []))
+            threads_to_stop.extend(getattr(dp, 'img_threads', []))
         imp = getattr(self, 'installed_mods_panel', None)
         if imp and hasattr(imp, 'finish_backup_for_exit'):
             try:
@@ -2167,10 +2145,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
                 print(f"[Exit] World backup: {e}")
         if imp and getattr(imp, '_world_backup_thread', None):
             threads_to_stop.append(imp._world_backup_thread)
-        for browser_attr in ['pack_browser', 'mod_browser', 'shader_browser']:
-            b = getattr(self, browser_attr, None)
-            if b:
-                threads_to_stop.extend(getattr(b, '_search_threads', []))
+        threads_to_stop.extend(_ACTIVE_BROWSER_THREADS)  # searches, details and the featured packs with their icons
 
         updater = getattr(self, '_app_updater', None)
         if updater:

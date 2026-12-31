@@ -1,5 +1,6 @@
 import subprocess
 import os
+import re
 import time
 from PySide6.QtCore import QThread, Signal
 from i18n import tx
@@ -38,7 +39,6 @@ class MinecraftServerThread(QThread):
             lines = []
             if os.path.exists(path):
                 with open(path, "r", encoding="utf-8", errors="replace") as f:
-                    import re
                     # drop only -Xms/-Xmx tokens; other flags on the same line stay
                     lines = [ln if ln.lstrip().startswith("#") else re.sub(r'(?:^|\s)-Xm[sx]\S*', '', ln).strip()
                              for ln in f.read().splitlines()]
@@ -161,7 +161,33 @@ class MinecraftServerThread(QThread):
             f"{names}. They stay in your game profile.",
             f"[BİLGİ] Şu modlar yalnızca oyuncunun bilgisayarında çalışıyor, bu yüzden sunucudaki '{CLIENT_MODS_DIR}' klasörüne "
             f"taşındı: {names}. Oyun profilinde duruyorlar.", self.lang))
-        if self._stop_requested:  # Stop was pressed during the repair
+        return self._announce_restart()
+
+    def _file_was_locked(self, locked: list) -> bool:
+        """After a failed start: True when another program (perhaps an antivirus) held a file for a moment.
+        locked: the files of the earlier tries; each try gets past one, so the same file twice means it stays locked."""
+        from server_instance import fatal_part
+        found = re.search(r"java\.nio\.file\.FileSystemException: (.+?): ", fatal_part("\n".join(self._parser.history)))
+        if not found or found[1] in locked or len(locked) >= 6:
+            return False
+        locked.append(found[1])
+        self.log_ready.emit(tx("[INFO] Another program (such as an antivirus) was using one of the server's files at that moment.",
+                               "[BİLGİ] Sunucunun bir dosyasını o anda başka bir program (örneğin virüs koruması) kullanıyordu.", self.lang))
+        return self._announce_restart()
+
+    def _loading_slipped(self, slips: list) -> bool:
+        """After a failed start: True when old Forge met one of the game's own names untranslated ("field_186802_b") while
+        loading classes. RLCraft does so now and then; the world is not open yet, and the next start works."""
+        launch = "\n".join(self._parser.history).rpartition("[LaunchWrapper]: Unable to launch")
+        if len(slips) >= 2 or not launch[1] or not re.search(r"NoSuch(?:Field|Method)Error: (?:field|func)_\d+", launch[2]):
+            return False
+        slips.append(1)
+        self.log_ready.emit(tx("[INFO] Forge failed while loading the game. This can happen by chance with large packs.",
+                               "[BİLGİ] Forge oyunu yüklerken hata verdi. Büyük paketlerde bu ara sıra şans eseri olabiliyor.", self.lang))
+        return self._announce_restart()
+
+    def _announce_restart(self) -> bool:
+        if self._stop_requested:  # Stop was pressed meanwhile
             return False
         self.log_ready.emit(tx("[INFO] Starting the server again...", "[BİLGİ] Sunucu yeniden başlatılıyor...", self.lang))
         self._parser.reset()
@@ -213,7 +239,6 @@ class MinecraftServerThread(QThread):
                 with open(run_bat, 'r', encoding='utf-8') as f:
                     content = f.read()
                 if "pause" in content.lower():
-                    import re
                     content = re.sub(r'(?im)^\s*@?pause\s*$', '', content)
                     with open(run_bat, 'w', encoding='utf-8') as f:
                         f.write(content)
@@ -235,6 +260,7 @@ class MinecraftServerThread(QThread):
             ]
 
         exit_code = 0
+        locked, slips = [], []
         try:
             while True:
                 if self._stop_requested:  # Stop was pressed while mods were being copied
@@ -317,7 +343,9 @@ class MinecraftServerThread(QThread):
                     self._kill_tree()
                     exit_code = -1
                 # Some mods crash right after "Done", so being online proves nothing; a played session is never repeated
-                if played or not self._set_aside_client_mods(started):
+                if played:
+                    break
+                if not (self._set_aside_client_mods(started) or self._file_was_locked(locked) or self._loading_slipped(slips)):
                     break
         except Exception as e:
             exit_code = 1

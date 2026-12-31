@@ -177,6 +177,12 @@ class ProfileAndConfigStore:
                     loaded_settings = data.get("settings", {})
                     if isinstance(loaded_settings, dict):
                         settings.update(loaded_settings)
+                        for key, default in DEFAULT_SETTINGS.items():  # a hand-edited value must not stop the launcher from starting
+                            if type(settings[key]) is not type(default):
+                                try:
+                                    settings[key] = int(settings[key]) if type(default) is int else default
+                                except (TypeError, ValueError, OverflowError):
+                                    settings[key] = default
                     if isinstance(raw_profiles, dict):
                         profiles = raw_profiles
                     if isinstance(raw_ms_login, dict):
@@ -227,10 +233,7 @@ class ProfileAndConfigStore:
             for p in profiles.values()
             if isinstance(p, dict)
         }
-        try:
-            def_ram = int(settings.get("default_ram", 4096) or 4096)
-        except (TypeError, ValueError):  # a hand-edited value must not stop the launcher from starting
-            def_ram = 4096
+        def_ram = settings["default_ram"] or 4096
         if os.path.exists(self.profiles_dir):
             for d in os.listdir(self.profiles_dir):
                 full_d = os.path.join(self.profiles_dir, d)

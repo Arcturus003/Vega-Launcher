@@ -1,3 +1,4 @@
+from collections import deque
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QSpinBox,
                                QPlainTextEdit, QLineEdit, QComboBox, QListWidget, QCheckBox,
                                QProgressBar, QFrame, QSizePolicy, QScrollArea)
@@ -1024,7 +1025,11 @@ class ServerPagesMixin:
 
         card_layout.addWidget(filter_bar)
 
-        self._log_history = []
+        self._waiting_lines = deque(maxlen=5000)
+        self._flush_timer = QTimer(self)
+        self._flush_timer.setSingleShot(True)
+        self._flush_timer.setInterval(100)
+        self._flush_timer.timeout.connect(self._flush_console)
         self.chk_info.toggled.connect(lambda val=False: self._on_filter_toggled("info", val))
         self.chk_warn.toggled.connect(lambda val=False: self._on_filter_toggled("warn", val))
         self.chk_error.toggled.connect(lambda val=False: self._on_filter_toggled("error", val))

@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import shutil
@@ -6,7 +7,7 @@ import unittest
 import zipfile
 from unittest import mock
 
-from server_instance import ServerInstance, ServerProperties, find_client_only_mods, offline_player_id
+from server_instance import ServerInstance, ServerProperties, SyncDiff, find_client_only_mods, offline_player_id
 
 
 def _write(path, data, mode="w"):
@@ -56,6 +57,64 @@ class ServerInstanceTests(unittest.TestCase):
             self.assertTrue(ServerInstance.is_client_only_mod(name), name)
         for name in shared:
             self.assertFalse(ServerInstance.is_client_only_mod(name), name)
+
+    def test_researched_names_match_whole_mod_names_only(self):
+        from client_mod_names import is_listed_client_mod as listed
+        for name in ("MouseTweaks-2.10-mc1.12.2.jar", "Toast Control-1.12.2-1.8.1.jar", "Toast%20Control-1.12.2.jar", "[1.12.2]betterfps-1.4.jar",
+                     "Controlling-forge-1.20.1-12.0.2.jar", "extremeSoundMuffler-3.18_1.16.5.jar", "zoomify.jar", "3dskinlayers-forge-1.6.jar"):
+            self.assertTrue(listed(name), name)
+        # a server side, blocks other mods need, or only the start of another mod's name
+        for name in ("appleskin-forge-mc1.20.1-2.5.1.jar", "CTM-MC1.12.2-1.0.2.31.jar", "Ping-Wheel-1.13.1-forge-1.20.1.jar", "lazydfu-0.1.2.jar",
+                     "ftb-backups-2.1.2.2.jar", "sound-physics-remastered-forge-1.20.1.jar", "guideme-21.1.22.jar", "blurry-blocks-1.0.jar",
+                     "controlling_machines-1.0.jar", "create-1.20.1-6.0.6.jar", "jei-1.20.1.jar", "VanillaFix-1.0.10.jar"):
+            self.assertFalse(listed(name), name)
+
+    def test_a_listed_name_is_only_a_candidate(self):
+        mods = self._client_mods_dir()
+        toml = lambda mod, needs="": f'[[mods]]\nmodId="{mod}"\n' + (f'[[dependencies.{mod}]]\nmodId="{needs}"\nmandatory=true\n' if needs else "")
+        jars = {"mousetweaks-1.0.jar": {"META-INF/mods.toml": toml("mousetweaks")},
+                "toastcontrol-1.0.jar": {"META-INF/mods.toml": toml("toastcontrol"), "data/toastcontrol/recipes/a.json": "{}"},
+                "controlling-1.0.jar": {"META-INF/mods.toml": toml("controlling")},
+                "blocks-1.0.jar": {"META-INF/mods.toml": toml("blocks", "controlling"), "data/blocks/recipes/a.json": "{}"},
+                "zoomify-1.0.jar": {"META-INF/mods.toml": toml("zoomify")},
+                # AtomicStryker's: the server places invisible light blocks. Others with this name only draw light.
+                "dynamiclights-1.21.1.2NF.jar": {"META-INF/mods.toml": toml("dynamiclights"), "assets/dynamiclights/blockstates/lit_air.json": "{}"},
+                "betterf3-1.0.jar": {"META-INF/mods.toml": toml("betterf3"), "a/N.class": b"net/minecraftforge/fml/network/NetworkRegistry"}}
+        for name, files in jars.items():
+            _archive(os.path.join(mods, name), files)
+        with open(os.path.join(mods, "zoomify-1.0.jar"), "rb") as f:
+            zoomify = hashlib.sha512(f.read()).hexdigest()
+        modrinth = mock.Mock()
+        modrinth.get_versions_by_hashes.return_value = {zoomify: {"project_id": "z", "environment": "client_and_server"}}
+        modrinth.get_projects.return_value = []
+        self.assertEqual(find_client_only_mods(mods, list(jars), modrinth), {"mousetweaks-1.0.jar"})
+        modrinth.get_versions_by_hashes.side_effect = OSError("offline")
+        self.assertIn("mousetweaks-1.0.jar", find_client_only_mods(mods, list(jars), modrinth))
+
+    def test_a_client_mod_only_the_server_has_is_set_aside_not_deleted(self):
+        client = os.path.dirname(self._client_mods_dir())
+        for folder in (os.path.join(client, "mods"), os.path.join(self.server_dir, "mods")):
+            _archive(os.path.join(folder, "mousetweaks-1.0.jar"), {"a/A.class": b"x"})
+        _archive(os.path.join(self.server_dir, "mods", "zoomify-1.0.jar"), {"a/A.class": b"x"})
+        with mock.patch("mod_manager.ModrinthAPI.get_versions_by_hashes", return_value={}), \
+             mock.patch("mod_manager.ModrinthAPI.get_projects", return_value=[]):
+            self.inst.sync_mods_from_client(client)
+        self.assertFalse([n for n in os.listdir(os.path.join(self.server_dir, "mods")) if n.startswith(("mouse", "zoom"))])
+        self.assertEqual(os.listdir(os.path.join(self.server_dir, "mods_sadece_istemci")), ["zoomify-1.0.jar"])
+
+    def test_a_file_that_says_client_side_only_stays_out(self):
+        mods = self._client_mods_dir()
+        mod, only = b"Lnet/minecraftforge/fml/common/Mod;", b"clientSideOnly"
+        jars = {"eyes.jar": {"mcmod.info": "[]", "a/Eyes.class": mod + only},
+                "tweaker.jar": {"mcmod.info": "[]", "a/Main.class": mod, "a/Gui.class": mod + only},  # one jar, two mods
+                "ctmlike.jar": {"mcmod.info": "[]", "a/Ctm.class": mod + only, "a/api/IFacade.class": b"x"},
+                "new.jar": {"META-INF/mods.toml": 'clientSideOnly=true\n[[mods]]\nmodId="new"'},
+                "normal.jar": {"META-INF/mods.toml": '#clientSideOnly=true\n[[mods]]\nmodId="normal"'}}
+        for name, files in jars.items():
+            _archive(os.path.join(mods, name), files)
+        modrinth = mock.Mock()
+        modrinth.get_versions_by_hashes.return_value, modrinth.get_projects.return_value = {}, []
+        self.assertEqual(find_client_only_mods(mods, list(jars), modrinth), {"eyes.jar", "new.jar"})
 
     # --- directory bootstrap ------------------------------------------------
     def test_initialize_directory_writes_defaults_but_accepts_no_eula(self):
@@ -129,6 +188,90 @@ class ServerInstanceTests(unittest.TestCase):
         )
         with zipfile.ZipFile(os.path.join(s_mods, "create-6.0.6.jar")) as z:
             self.assertEqual(z.read("a/A.class"), b"new-bytes-longer")
+
+    def test_the_packs_server_only_files_reach_the_server_and_stay(self):
+        client = os.path.join(self.tmp.name, "client")
+        only = os.path.join(client, "mods_sadece_sunucu")
+        _mod(os.path.join(client, "mods", "create.jar"))
+        _mod(os.path.join(only, "mods", "krypton.jar"))
+        _write(os.path.join(only, "server.properties"), "level-type=skyblock\n")
+        _write(os.path.join(only, "eula.txt"), "eula=true\n")
+        s_mods = os.path.join(self.server_dir, "mods")
+
+        self.inst.import_from_client_profile(client)
+        self.assertEqual(sorted(os.listdir(s_mods)), ["create.jar", "krypton.jar"])
+        self.assertIn("level-type=skyblock", self._read("server.properties"))
+        self.assertFalse(self.inst.eula_accepted())  # a pack cannot accept it for the user
+        self.assertFalse(os.path.exists(os.path.join(self.server_dir, "mods_sadece_sunucu")))
+        self.assertEqual(self.inst.sync_mods_from_client(client), SyncDiff())
+
+        os.remove(os.path.join(only, "mods", "krypton.jar"))  # the pack's next version dropped it
+        self.inst.sync_mods_from_client(client)
+        self.assertEqual(os.listdir(s_mods), ["create.jar"])
+
+    def test_an_import_cut_short_is_completed_by_the_next_start(self):
+        client = os.path.join(self.tmp.name, "client")
+        for name in ("a.jar", "b.jar"):
+            _mod(os.path.join(client, "mods", name), name)
+        for name in ("config", "kubejs"):
+            _write(os.path.join(client, name, "x.toml"), "pack")
+        real = shutil.copytree
+
+        def closed(src, dst, **kwargs):
+            if os.path.basename(src) == "config":
+                raise KeyboardInterrupt
+            return real(src, dst, **kwargs)
+
+        with mock.patch("server_instance.shutil.copytree", side_effect=closed), self.assertRaises(KeyboardInterrupt):
+            self.inst.import_from_client_profile(client, "p1")
+        self.assertEqual(self.inst.read_profile_id(), "p1")
+        self.assertEqual(self.inst.sync_mods_from_client(client).failed, ())
+        self.assertEqual(self.inst.add_missing_pack_dirs(client), ["config", "kubejs"])
+        self.assertEqual(self._read("config/x.toml"), "pack")
+        self.assertEqual(self.inst.add_missing_pack_dirs(client), [])
+
+    def test_a_fabric_client_mod_that_a_block_mod_requires_stays(self):
+        mods = os.path.join(self.tmp.name, "mods")
+        for name in ("ctm", "zoom"):
+            _archive(os.path.join(mods, name + ".jar"), {"fabric.mod.json": json.dumps({"id": name, "environment": "client"})})
+        _archive(os.path.join(mods, "chipped.jar"), {"fabric.mod.json": json.dumps({"id": "chipped", "depends": {"ctm": "*"}}),
+                                                     "assets/chipped/blockstates/a.json": "{}"})
+        self.assertEqual(find_client_only_mods(mods, os.listdir(mods)), {"zoom.jar"})
+
+    def test_a_mods_folder_named_like_a_world_goes_to_the_server(self):
+        from server_instance import pack_dirs
+        for name in ("world", "world_nether", "world-old", "world 2", "worldshape"):
+            os.makedirs(os.path.join(self.tmp.name, "p", name))
+        self.assertEqual(pack_dirs(os.path.join(self.tmp.name, "p")), ["worldshape"])
+
+    def test_a_modpack_server_gets_enough_memory_and_allows_flying(self):
+        client = os.path.join(self.tmp.name, "client")
+        for i in range(100):
+            _write(os.path.join(client, "mods", f"m{i}.jar"), "x")
+        with mock.patch("server_instance.find_client_only_mods", return_value=set()), \
+                mock.patch("psutil.virtual_memory", return_value=mock.Mock(total=16 << 30)):
+            self.inst.import_from_client_profile(client)
+        self.assertEqual(self.inst.read_ram_gb(), 6)
+        self.assertIn("allow-flight=true", self._read("server.properties"))
+
+        os.makedirs(os.path.join(self.tmp.name, "vanilla"))
+        plain = ServerInstance(os.path.join(self.tmp.name, "plain"))
+        plain.import_from_client_profile(os.path.join(self.tmp.name, "vanilla"))
+        self.assertEqual(plain.read_ram_gb(), 4)
+        self.assertIn("allow-flight=false", open(os.path.join(plain.server_dir, "server.properties"), encoding="utf-8").read())
+
+    def test_a_client_mod_does_not_come_back_without_internet(self):
+        client = os.path.join(self.tmp.name, "client")
+        for name in ("create.jar", "culling.jar"):
+            _mod(os.path.join(client, "mods", name), name)
+        with open(os.path.join(client, "mods", "culling.jar"), "rb") as f:
+            answer = {hashlib.sha512(f.read()).hexdigest(): {"project_id": "p", "environment": "client_only"}}
+        with mock.patch("mod_manager.ModrinthAPI.get_versions_by_hashes", return_value=answer), \
+                mock.patch("mod_manager.ModrinthAPI.get_projects", return_value=[]):
+            self.inst.import_from_client_profile(client)
+        for _ in range(2):  # setUp: offline
+            self.inst.sync_mods_from_client(client)
+            self.assertEqual(os.listdir(os.path.join(self.server_dir, "mods")), ["create.jar"])
 
     def test_sync_names_the_mods_it_could_not_copy(self):
         client = os.path.join(self.tmp.name, "client")
@@ -371,6 +514,21 @@ class ServerInstanceTests(unittest.TestCase):
                  "\tException message: x.ClassMetadataNotFoundException: net.minecraft.client.Minecraft\nStacktrace:\n")
         self.assertEqual(self.inst.set_aside_client_mods(crash)[0], ["camera.jar"])
         self.assertEqual(os.listdir(mods), ["create.jar"])
+
+    def test_old_forge_marks_the_failed_mods_in_its_table(self):
+        mods = os.path.join(self.server_dir, "mods")
+        rows = {"1.7.10": ("\tUC\tchisel{2.9} [Chisel] (chisel.jar) \n\tUE\tpresence{v1} [Presence] (presence.jar) \n", ),
+                "1.12.2": ("\t| LC     | chisel   | 2.9 | chisel.jar   | None |\n\t| LCE    | presence | 1   | presence.jar | None |\n", )}
+        crash = ("---- Minecraft Crash Report ----\ncpw.mods.fml.common.LoaderException: java.lang.NoClassDefFoundError: {}\n"
+                 "\tat cpw.mods.fml.common.Loader.loadMods(Loader.java:544)\n-- System Details --\nDetails:\n")
+        for version, (table,) in rows.items():
+            with self.subTest(version):
+                for name in ("chisel", "presence"):
+                    _archive(os.path.join(mods, name + ".jar"), {name + "/Main.class": b"x"})
+                self.assertEqual(self.inst.set_aside_client_mods(crash.format("some/lib/Missing") + table), ([], []))
+                self.assertEqual(self.inst.set_aside_client_mods(
+                    crash.format("net/minecraft/client/entity/EntityClientPlayerMP") + table), (["presence.jar"], []))
+                self.assertTrue(os.path.exists(os.path.join(mods, "chisel.jar")))
 
     def test_older_mixin_messages_name_the_culprit_by_its_config_file(self):
         mods = os.path.join(self.server_dir, "mods")

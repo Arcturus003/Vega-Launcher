@@ -28,11 +28,8 @@ class ConsoleParserTests(unittest.TestCase):
         for text, level in cases.items():
             self.assertEqual(ServerConsoleParser.classify_log_level(text), level, text)
 
-    def test_format_html_escapes_and_colors(self):
-        out = ServerConsoleParser.format_html("[ERROR] <script>&")
-        self.assertIn("&lt;script&gt;&amp;", out)
-        self.assertIn("#EF4444", out)
-        self.assertNotIn("<script>", out)
+    def test_errors_are_red(self):
+        self.assertEqual(ServerConsoleParser.line_color("[ERROR] x"), "#EF4444")
 
     def test_lifecycle_events(self):
         self.assertEqual(_types(self.p.feed_line('[Server/INFO]: Done (12.3s)! For help, type "help"')), ["online"])
@@ -80,6 +77,12 @@ class ConsoleParserTests(unittest.TestCase):
         self.assertIn("start_failed", _types(self.p.feed_line(line)))
         self.assertIn("start_failed", _types(self.p.feed_line("[15:06:46] [main/ERROR] [minecraft/Main]: Failed to start the minecraft server")))
         self.assertNotIn("start_failed", _types(self.p.feed_line("[Server thread/INFO]: <Bob> Failed to start the minecraft server")))
+        for saved in ("[19:34:29] [Server thread/ERROR] [minecraft/MinecraftServer]: This crash report has been saved to: C:\\a.txt",
+                      "[19:30:20] [Server thread/ERROR]: This crash report has been saved to: C:\\a.txt"):
+            self.p.reset()
+            self.assertIn("start_failed", _types(self.p.feed_line(saved)))
+            self.p.feed_line("[Server thread/INFO]: Done (1s)! For help")
+            self.assertNotIn("start_failed", _types(self.p.feed_line(saved)))  # its world may still be saving
         self.assertNotIn("start_failed", _types(self.p.feed_line("[Server thread/INFO]: [Bob] Failed to start the minecraft server")))
 
     def test_chat_cannot_fake_a_failed_start_or_a_join(self):

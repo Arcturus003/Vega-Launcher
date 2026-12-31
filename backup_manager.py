@@ -1,6 +1,7 @@
 import datetime
 import glob
 import json
+import mmap
 import os
 import re
 import sys
@@ -318,6 +319,26 @@ def is_world_dir_locked(world_dir: str) -> bool:
         return True
 
 
+def _add_to_zip(zipf: zipfile.ZipFile, path: str, arcname: str) -> None:
+    """Add one file, also a database that a running plugin holds locked (LuckPerms): Windows refuses to read it,
+    but not to map it into memory."""
+    with open(path, "rb") as f:
+        try:
+            f.read(1)
+        except PermissionError:
+            info = zipfile.ZipInfo.from_file(path, arcname, strict_timestamps=False)
+            info.compress_type = zipf.compression
+            data = b""
+            if info.file_size:
+                # shortcut: the whole file goes through memory, since a mapping kept open stops the plugin from
+                # shrinking its file; copy in parts if locked databases of several GB turn up
+                with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as view:
+                    data = view[:]
+            zipf.writestr(info, data)
+            return
+    zipf.write(path, arcname)
+
+
 class BackupManager:
     """Deep module encapsulating server/world ZIP backup creation, ZipSlip-safe restore, and cloud upload coordination."""
 
@@ -329,7 +350,7 @@ class BackupManager:
         try:
             with zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED, strict_timestamps=False) as zipf:
                 for i, (file_path, arcname) in enumerate(files):
-                    zipf.write(file_path, arcname)
+                    _add_to_zip(zipf, file_path, arcname)
                     if on_file:
                         on_file(i + 1)
             os.replace(part, zip_path)

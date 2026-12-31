@@ -303,6 +303,27 @@ class BackupTests(unittest.TestCase):
             with zipfile.ZipFile(p) as z:
                 self.assertFalse([n for n in z.namelist() if n.endswith("session.lock")])
 
+    @unittest.skipUnless(os.name == "nt", "Windows file locks")
+    def test_database_locked_by_a_running_plugin_is_backed_up(self):
+        import msvcrt
+        db = os.path.join(self.srv, "plugins", "LuckPerms", "luckperms-h2-v2.mv.db")
+        _write(db, b"y" * 200_000)
+        empty = os.path.join(self.srv, "plugins", "LuckPerms", "db.lock")
+        _write(empty, b"")
+        with open(db, "r+b") as f, open(empty, "r+b") as lock:
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 200_000)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            try:
+                path = BackupManager.create_server_archive(self.srv)
+            finally:
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 200_000)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+        with zipfile.ZipFile(path) as z:
+            self.assertIsNone(z.testzip())
+            self.assertEqual(z.read("plugins/LuckPerms/luckperms-h2-v2.mv.db"), b"y" * 200_000)
+            self.assertEqual(z.read("plugins/LuckPerms/db.lock"), b"")
+
     def test_failed_backup_leaves_no_half_zip(self):
         files = [(os.path.join(self.srv, "ops.json"), "ops.json"), (os.path.join(self.srv, "gone"), "gone")]
         with self.assertRaises(OSError):

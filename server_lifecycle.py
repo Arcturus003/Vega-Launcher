@@ -2,9 +2,13 @@ import json
 import os
 import time
 from dataclasses import asdict
+from typing import Optional
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QDialog, QMessageBox
 import playit_agent
+from mc_versions import parse_mc_semver
+from runtime_provisioner import RuntimeProvisioner
+from server_downloader import ServerSoftwareDialog
 from server_thread import MinecraftServerThread
 from sound_manager import ui_sound
 from server_process_coordinator import ServerProcessCoordinator
@@ -143,7 +147,10 @@ class ServerLifecycleMixin:
             tied_id = inst.read_profile_id()
             profile_id, matched_profile = store.find_client_profile_for_server(server_name, tied_id)
             if matched_profile:
-                self._pending_sync_client_path = matched_profile.get("path", "") or None
+                sync = self._follow_profile_version(store, matched_profile)
+                if sync is None:
+                    return
+                self._pending_sync_client_path = (matched_profile.get("path", "") or None) if sync else None
                 if not tied_id:
                     inst.write_profile_id(profile_id)
             elif tied_id:
@@ -155,6 +162,40 @@ class ServerLifecycleMixin:
             self.log(tx(f"[ERROR] Profile sync read error: {e}", f"[HATA] Profil senkronizasyon okuma hatası: {e}"))
 
         self._do_start_server()
+
+    def _follow_profile_version(self, store, profile) -> Optional[bool]:
+        """A pack update can move the profile to a newer Minecraft version, and its new mods stop this server's old engine
+        from starting. True: copy the profile's mods; False: start with the server's own; None: do not start."""
+        server = RuntimeProvisioner.active_server_engine(self.server_dir)
+        wanted = RuntimeProvisioner.detect_client_runtime(profile)
+        label = {"fabric": "Fabric", "quilt": "Fabric", "forge": "Forge", "neoforge": "NeoForge"}.get(wanted.loader)
+        if (not label or not (profile.get("version") or profile.get("game_version"))
+                or not server or not server.mc_version or server.loader not in ("fabric", "forge", "neoforge")
+                or parse_mc_semver(wanted.mc_version) <= parse_mc_semver(server.mc_version)
+                # the import may have chosen the version of the mods over the profile's own record
+                or RuntimeProvisioner.guess_mc_version_from_mods(os.path.join(profile.get("path") or "", "mods")) == server.mc_version):
+            return True
+        old, new = server.mc_version, wanted.mc_version
+        answer = QMessageBox.question(
+            self, tx("The modpack has a new Minecraft version", "Modpaketi yeni Minecraft sürümüne geçmiş"),
+            tx(f"The profile now uses Minecraft {new}, but this server runs {old}. Players with the updated pack cannot join it.\n\n"
+               f"Yes: update the server to {new} and copy the new mods. The world is converted and cannot go back, so take a backup first.\n"
+               f"No: start with the old version and the server's current mods.\n"
+               f"Cancel: do not start.",
+               f"Profil artık Minecraft {new} kullanıyor, bu sunucu ise {old}. Paketi güncelleyen oyuncular sunucuya giremez.\n\n"
+               f"Evet: sunucuyu {new} sürümüne geçir ve yeni modları kopyala. Dünya dönüştürülür ve geri alınamaz, önce yedek al.\n"
+               f"Hayır: eski sürümle ve sunucudaki modlarla başlat.\n"
+               f"İptal: başlatma."),
+            QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel, QMessageBox.Cancel)
+        if answer != QMessageBox.Yes:
+            return False if answer == QMessageBox.No else None
+        dialog = ServerSoftwareDialog(self, self.server_dir, auto_software=f"{label} (Mod)", auto_version=new,
+                                      profile_engine=store._launchable_version(profile, store.mc_dir))
+        if dialog.exec() == QDialog.Accepted:
+            return True
+        self.log(tx("[ERROR] The server was not started: its software could not be updated.",
+                    "[HATA] Sunucu başlatılmadı: yazılımı güncellenemedi."))
+        return None
 
     def _do_start_server(self):
         inst = self._get_server_instance()

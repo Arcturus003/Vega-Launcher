@@ -738,6 +738,13 @@ class ForgeServerUpgradeTests(unittest.TestCase):
     def test_a_server_made_from_a_profile_gets_the_profiles_own_build(self):
         self.assertIn("1.18.2-40.2.1-installer", self._installer_url(loader_version="40.2.1"))
         build = RuntimeProvisioner.loader_build
+        for old_id in ("Forge 10.13.4.1614-1.7.10", "1.7.10-Forge10.13.4.1614-1.7.10"):  # as Forge's own installer names it
+            self.assertEqual(build("Forge (Mod)", "1.7.10", old_id), "10.13.4.1614")
+            self.assertIsNone(build("Forge (Mod)", "1.7.2", old_id))
+        known = ["1.7.10-10.13.4.1614-1.7.10", "1.7.10-10.13.2.1291"]
+        with mock.patch("minecraft_launcher_lib.forge.list_forge_versions", return_value=known):
+            self.assertEqual(runtime_provisioner.forge_file_version("1.7.10", "10.13.4.1614"), known[0])
+            self.assertEqual(runtime_provisioner.forge_file_version("1.7.10", "10.13.2.1291"), known[1])
         for software, mc, engine, want in (
                 ("Forge (Mod)", "1.20.1", "1.20.1-forge-47.4.10", "47.4.10"),
                 ("NeoForge (Mod)", "26.4", "neoforge-26.4.0.34-beta", "26.4.0.34-beta"),

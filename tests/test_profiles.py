@@ -96,6 +96,14 @@ class ProfileStoreTests(_TempStore):
         self.assertEqual(self._config()["settings"]["theme"], "y")
         self.assertEqual([f for f in os.listdir(os.path.dirname(self.store.config_file)) if f.endswith(".tmp")], [])
 
+    def test_hand_edited_settings_of_the_wrong_kind_use_the_default(self):
+        with open(self.store.config_file, "w", encoding="utf-8") as f:
+            json.dump({"settings": {"default_ram": "lots", "sound_volume": None, "java_path": None,
+                                    "particle_opacity": "80", "theme": "crimson"}}, f)
+        settings = self.store.load()[2]
+        self.assertEqual([settings[k] for k in ("default_ram", "sound_volume", "java_path", "particle_opacity", "theme")],
+                         [4096, 70, "", 80, "crimson"])
+
     def test_update_setting_never_wipes_an_unreadable_config(self):
         broken = '{"profiles": {"p": {"name": "Keep"}}, "ms_login": {"name": "Steve"'  # cut off mid-write
         _write(self.store.config_file, broken)
@@ -304,6 +312,13 @@ class PrismImportTests(unittest.TestCase):
         found = {i.id: i for i in PrismInstanceImporter.discover_instances([os.path.join(self.root, "instances")])}
         self.assertEqual((found["Inst"].name, found["Inst"].ram, found["Inst"].mod_count), ("My Pack", 6144, 1))
         self.assertEqual(found["Zero"].ram, 4096)  # 0 would make the store reject the imported profile
+
+    def test_quoted_name_is_read_without_its_quotes(self):
+        self._instance(cfg=r'''[General]
+name="Kış, \"Dünyam\"; 2"
+''')
+        found = PrismInstanceImporter.discover_instances([os.path.join(self.root, "instances")])
+        self.assertEqual(found[0].name, 'Kış, "Dünyam"; 2')
 
     def test_import_copies_only_game_data(self):
         inst = self._instance()

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -88,7 +89,10 @@ class PrismInstanceImporter:
                     line = line.strip()
                     if line and not line.startswith(("#", "[")) and "=" in line:
                         k, _, v = line.partition("=")
-                        props[k.strip()] = v.strip()
+                        v = v.strip()
+                        if len(v) > 1 and v[0] == v[-1] == '"':  # Prism quotes values with a comma or semicolon
+                            v = re.sub(r"\\(.)", r"\1", v[1:-1])
+                        props[k.strip()] = v
         except Exception:
             pass
         return props

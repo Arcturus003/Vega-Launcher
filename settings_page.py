@@ -1413,7 +1413,7 @@ class SettingsPageMixin:
         self.settings["window_size"] = self.combo_winsize.currentData() or "auto"
         self.settings["on_launch"] = self.combo_onlaunch.currentData() or "minimize"
         self.settings["default_ram"] = self.spin_default_ram.value()
-        self.settings["java_path"] = self.line_java_path.text().strip()
+        self.settings["java_path"] = self.line_java_path.text().strip().strip('"')  # Explorer's "Copy as path" adds quotes
         self.settings["jvm_args"] = self.line_jvm_args.text().strip()
         theme_val = self._current_theme_key() if hasattr(self, "combo_theme") else None
         if theme_val:

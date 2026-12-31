@@ -27,7 +27,7 @@ a = Analysis(
         'server_content',
         'version_info',
         'profile_store',
-        'server_instance',
+        'server_instance', 'client_mod_names',
         'backup_manager',
         'sound_manager',
         'particle_overlay',

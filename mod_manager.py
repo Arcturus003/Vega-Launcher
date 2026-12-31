@@ -132,17 +132,19 @@ class InstallResult:
 PACK_SUBDIRS = ("mods", "config", "kubejs", "scripts", "defaultconfigs")
 # Folders a pack shares with the player: an update drops only the files the old version brought.
 SHARED_SUBDIRS = ("resourcepacks", "shaderpacks")
+# A pack's server-only files (mods the client must not load, server-overrides), kept for a server made from the profile.
+SERVER_ONLY_DIR = "mods_sadece_sunucu"
 PACK_FILES_LIST = ".vega_pack_files.json"  # those files and the pack's mods, relative to the profile
 
 
 class TransactionalRollback:
     """
     Atomic directory backup & rollback context manager for modpack updates (see GLOSSARY.md).
-    Moves protected subdirectories (PACK_SUBDIRS + SHARED_SUBDIRS) to `<name>.old_bak` before installation,
+    Moves protected subdirectories (PACK_SUBDIRS + SHARED_SUBDIRS + SERVER_ONLY_DIR) to `<name>.old_bak` before installation,
     restores them on exception/cancellation, and purges `.old_bak` on clean commit.
     """
     def __init__(self, profile_dir: str | Path, enabled: bool = True,
-                 subdirs: Sequence[str] = PACK_SUBDIRS + SHARED_SUBDIRS):
+                 subdirs: Sequence[str] = PACK_SUBDIRS + SHARED_SUBDIRS + (SERVER_ONLY_DIR,)):
         self.profile_dir = Path(profile_dir)
         self.enabled = enabled
         self.subdirs = tuple(subdirs)
@@ -1233,10 +1235,13 @@ class ContentCatalog:
                                                              ("neoforge", "neoforge"), ("forge", "forge")) if deps.get(key)),
                         ("", ""))
                     new_version_id = mc_version
-                    files = [  # server-only entries (env.client "unsupported") do not belong on a client
-                        f for f in index.get("files", [])
-                        if (f.get("env") or {}).get("client") != "unsupported"
-                    ]
+                    files = []
+                    for f in index.get("files", []):
+                        env = f.get("env") or {}
+                        if env.get("client") != "unsupported":
+                            files.append(f)
+                        elif env.get("server") != "unsupported" and f.get("path"):  # the game must not load it, a server needs it
+                            files.append({**f, "path": f"{SERVER_ONLY_DIR}/{f['path']}"})
 
                 if loader in ("fabric", "quilt", "neoforge", "forge"):
                     _emit_val(0, 0)
@@ -1285,6 +1290,9 @@ class ContentCatalog:
                     tx("Copying settings, worlds, and config files...", "Ayarlar, Haritalar ve Config dosyaları kopyalanıyor...", lang)
                 )
                 _emit_val(0, 0)
+                server_overrides = os.path.join(tmpdirname, "server-overrides")
+                if os.path.isdir(server_overrides) and not is_curseforge:
+                    shutil.copytree(server_overrides, os.path.join(stage_dir, SERVER_ONLY_DIR), dirs_exist_ok=True)
                 if not _copy_overrides(tmpdirname, base_prof, is_update, undo_dir, _cancelled,
                                        (os.path.basename(stage_dir), *override_dirs)):
                     rollback_mgr.rollback()

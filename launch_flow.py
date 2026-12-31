@@ -362,7 +362,8 @@ class LaunchFlowMixin:
                 self.vanilla_thread.start()
                 self.progress_dlg.exec()
             else:
-                if needed:
+                # No build may satisfy the mod (a jar for another Minecraft version): then the game's own error says so
+                if needed and pdata.get("loader_upgrade_tried") != [version, needed[1]]:
                     self._upgrade_loader_and_launch(pid, pdata, options, version, eff_loader, needed, mc_dir, lang)
                     return
                 self._do_launch(options, version, mc_dir, pid, pdata)
@@ -421,6 +422,8 @@ class LaunchFlowMixin:
                     self.sound_mgr.play_levelup()
                 if pid in getattr(self, "profiles", {}) and self.launch_pipeline.is_loader_version(self.profiles[pid].get("version", "")):
                     self.profiles[pid]["version"] = result
+                if pid in getattr(self, "profiles", {}):
+                    self.profiles[pid]["loader_upgrade_tried"] = [result, spec]
                 if hasattr(self, "save_config"):
                     self.save_config()  # also lists the profile in the official launcher, now that its engine exists
                 self._do_launch(options, result, mc_dir, pid, {**pdata, "version": result})

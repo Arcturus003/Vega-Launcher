@@ -8,7 +8,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication, QMainWindow, QMessageBox, QProgressBar, QPushButton  # noqa: E402
 
 import i18n  # noqa: E402
-from launch_pipeline import GameLaunchPipeline, recommended_ram_mb  # noqa: E402
+from launch_pipeline import GameLaunchPipeline, prefer_high_performance_gpu, recommended_ram_mb  # noqa: E402
 
 
 def _touch(path, data=b"x"):
@@ -107,6 +107,48 @@ class LaunchPipelineTests(unittest.TestCase):
 
 
 from launch_flow import LaunchFlowMixin, ModScanThread  # noqa: E402
+
+
+@unittest.skipUnless(os.name == "nt", "Windows registry")
+class GpuPreferenceTests(unittest.TestCase):
+    KEY = r"Software\VegaLauncherTests\UserGpuPreferences"  # never the real key
+
+    def setUp(self):
+        import winreg
+        self.reg = winreg
+        patcher = mock.patch("launch_pipeline.GPU_PREFERENCES_KEY", self.KEY)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(winreg.DeleteKey, winreg.HKEY_CURRENT_USER, r"Software\VegaLauncherTests")
+        self.addCleanup(winreg.DeleteKey, winreg.HKEY_CURRENT_USER, self.KEY)
+        winreg.CreateKey(winreg.HKEY_CURRENT_USER, self.KEY).Close()
+
+    def _values(self):
+        with self.reg.OpenKey(self.reg.HKEY_CURRENT_USER, self.KEY) as key:
+            return dict(self.reg.EnumValue(key, i)[:2] for i in range(self.reg.QueryInfoKey(key)[1]))
+
+    def test_launch_sets_high_performance(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            backend = mock.Mock()
+            backend.get_minecraft_command.return_value = ["C:/jre/bin/javaw.exe", "-version"]
+            pipeline = GameLaunchPipeline(mc_dir=tmp, backend=backend)
+            seen = []
+            with mock.patch("launch_pipeline.subprocess.Popen",
+                            side_effect=lambda *a, **k: seen.append(self._values()) or mock.Mock(pid=1)):
+                pipeline.launch("p", {"version": "1.12.2", "path": tmp}, {})
+        self.assertEqual(seen, [{r"C:\jre\bin\javaw.exe": "GpuPreference=2;"}])  # already set when Java starts
+
+    def test_user_choice_is_kept(self):
+        with self.reg.OpenKey(self.reg.HKEY_CURRENT_USER, self.KEY, 0, self.reg.KEY_WRITE) as key:
+            self.reg.SetValueEx(key, r"c:\JRE\bin\javaw.exe", 0, self.reg.REG_SZ, "GpuPreference=1;")
+        prefer_high_performance_gpu(r"C:\jre\bin\javaw.exe")
+        self.assertEqual(self._values(), {r"c:\JRE\bin\javaw.exe": "GpuPreference=1;"})
+
+    def test_bare_name_and_registry_error_are_harmless(self):
+        prefer_high_performance_gpu("java")
+        with mock.patch("winreg.CreateKeyEx", side_effect=PermissionError):
+            prefer_high_performance_gpu(r"C:\jre\bin\javaw.exe")
+        self.assertEqual(self._values(), {})
 
 
 class _ActionBar:
@@ -252,6 +294,30 @@ class LaunchFlowTests(unittest.TestCase):
         upg.assert_called_once()
         self.assertEqual(upg.call_args.args[3:6], ("neoforge-21.1.267", "neoforge", ("createdeco", "[21.1.268,)")))
         self.w._do_launch.assert_not_called()
+
+    def test_loader_no_build_can_satisfy_is_installed_only_once(self):
+        ids = {"47.4.32": "1.20.1-forge-47.4.32", "47.4.40": "1.20.1-forge-47.4.40"}
+        for v in ids.values():
+            _touch(os.path.join(self.mc, "versions", v, f"{v}.json"))
+        pdata = {"version": ids["47.4.32"], "loader": "forge", "path": self.tmp.name}
+        self.w.profiles = {"p": pdata}
+        self.w.save_config = mock.Mock()
+        needed = ("wrongmc", "[48,)")  # a jar for another Minecraft version
+        thread = mock.Mock(_is_cancelled=False)
+        with mock.patch("launch_flow.RuntimeInstallThread", return_value=thread) as install, \
+             mock.patch("launch_flow.QProgressDialog"), \
+             mock.patch("mod_compat.loader_upgrade_needed", return_value=needed):
+            self._launching()
+            self.w._continue_launch("p", self.w.profiles["p"])
+            thread.task_finished.connect.call_args.args[0](True, ids["47.4.32"])
+            self.assertEqual(self.w._do_launch.call_count, 1)
+            self._launching()
+            self.w._continue_launch("p", self.w.profiles["p"])
+            self.assertEqual((install.call_count, self.w._do_launch.call_count), (1, 2))
+            self.w.profiles["p"]["version"] = ids["47.4.40"]  # another build: worth one more try
+            self._launching()
+            self.w._continue_launch("p", self.w.profiles["p"])
+            self.assertEqual(install.call_count, 2)
 
     def test_mod_scan_runs_off_the_gui_thread(self):
         import threading

@@ -762,6 +762,9 @@ class ModpackTests(_Tmp):
         pack = self._pack([
             {"path": "mods/a.jar", "downloads": ["https://dead/a.jar", "https://mirror/a.jar"]},
             {"path": "mods/server.jar", "downloads": ["https://x/server.jar"], "env": {"client": "unsupported"}},
+            {"path": "mods/nobody.jar", "downloads": ["https://x/nobody.jar"],
+             "env": {"client": "unsupported", "server": "unsupported"}},
+            {"path": "../../evil2.jar", "downloads": ["https://x/evil2.jar"], "env": {"client": "unsupported"}},
             {"path": "../../evil.jar", "downloads": ["https://x/evil.jar"]},
         ], overrides={"options.txt": "fov:90"})
         prof, res = self._install(pack, False, get)
@@ -769,10 +772,32 @@ class ModpackTests(_Tmp):
         self.assertEqual(res.version_id, "1.21.1")
         self.assertEqual(sorted(os.listdir(os.path.join(prof, "mods"))), ["a.jar"])
         self.assertTrue(os.path.isfile(os.path.join(prof, "options.txt")))
-        self.assertNotIn("https://x/server.jar", asked)
+        self.assertTrue(os.path.isfile(os.path.join(prof, mm.SERVER_ONLY_DIR, "mods", "server.jar")))  # waits for a server
+        self.assertNotIn("https://x/nobody.jar", asked)
+        self.assertIn("evil2.jar", res.message)
         self.assertIn("evil.jar", res.message)  # reported, not written outside the profile
         self.assertFalse(os.path.exists(os.path.join(self.root, "evil.jar")))
         self.assertFalse(os.path.exists(os.path.join(self.root, "escape.txt")))
+
+
+    def test_server_only_files_follow_the_pack_version(self):
+        def pack(name):
+            path = self._pack([{"path": "mods/a.jar", "downloads": ["https://x/a.jar"]},
+                               {"path": f"mods/{name}.jar", "downloads": [f"https://x/{name}.jar"], "env": {"client": "unsupported"}}])
+            with zipfile.ZipFile(path, "a") as z:
+                z.writestr(f"server-overrides/config/{name}.toml", "x")
+            return path
+
+        def kept():
+            return sorted(f for _d, _s, files in os.walk(os.path.join(self.root, "profile", mm.SERVER_ONLY_DIR)) for f in files)
+
+        self.assertTrue(self._install(pack("old"), False, lambda *a, **k: _Response())[1].ok)
+        self.assertEqual(kept(), ["old.jar", "old.toml"])
+        res = self._install(pack("new"), True, lambda url, **k: _Response(fail="new" in url))[1]
+        self.assertFalse(res.ok)  # undone as a whole
+        self.assertEqual(kept(), ["old.jar", "old.toml"])
+        self.assertTrue(self._install(pack("new"), True, lambda *a, **k: _Response())[1].ok)
+        self.assertEqual(kept(), ["new.jar", "new.toml"])
 
 
 class PackContentTests(_Tmp):

@@ -54,7 +54,20 @@ class ServerWidgetTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def _console(self):
+        self.w._flush_console()
         return self.w.console_output.toPlainText()
+
+    def test_a_flood_of_log_lines_is_shown_complete_in_order_and_as_text(self):
+        lines = [f"[Worker/ERROR]: <b>far chunk</b> {i}" for i in range(1500)]
+        with mock.patch.object(self.w, "_show_lines", wraps=self.w._show_lines) as show:
+            for line in lines:
+                self.w.log(line)
+            console = self._console()
+        self.assertLess(show.call_count, 200)  # not one edit per line
+        self.assertEqual(console.splitlines()[-1500:], lines)
+        self.assertEqual(self.w.mini_console.toPlainText().splitlines()[-1500:], lines)
+        self.w._refilter_consoles()  # a filter click while lines wait shows none of them twice
+        self.assertEqual(self._console().count("far chunk"), 1500)
 
     def test_app_close_waits_until_the_world_is_saved(self):
         import subprocess
@@ -321,6 +334,35 @@ class ServerWidgetTests(unittest.TestCase):
         thread.assert_not_called()
         self.assertIn("eula.txt", log.call_args.args[0])
 
+    def test_a_pack_that_moved_to_a_newer_minecraft_is_asked_about_before_its_mods_are_copied(self):
+        from PySide6.QtWidgets import QDialog
+        from runtime_provisioner import RuntimeSpec
+        profile = {"path": self.tmp.name, "version": "fabric-loader-0.20.1-26.4.1", "loader": "fabric"}
+        store = mock.Mock()
+        store.find_client_profile_for_server.return_value = ("id1", profile)
+        store._launchable_version.return_value = profile["version"]
+        self.w.refresh_server_list(preferred_name="Alpha")
+
+        def start(server_version, answer=None, installed=QDialog.Accepted):
+            """(server started, mods copied, question asked, software installed)"""
+            self.w._pending_sync_client_path = None
+            with mock.patch.object(self.w, "_get_profile_store", return_value=store), \
+                    mock.patch.object(self.w, "_do_start_server") as run, \
+                    mock.patch("runtime_provisioner.RuntimeProvisioner.active_server_engine",
+                               return_value=RuntimeSpec(mc_version=server_version, loader="fabric", is_server=True)), \
+                    mock.patch("server_lifecycle.QMessageBox.question", return_value=answer) as ask, \
+                    mock.patch("server_lifecycle.ServerSoftwareDialog") as install:
+                install.return_value.exec.return_value = installed
+                self.w.start_server()
+            return run.called, bool(self.w._pending_sync_client_path), ask.called, install.called
+
+        self.assertEqual(start("26.4.1"), (True, True, False, False))
+        self.assertEqual(start("26.5"), (True, True, False, False))  # the user's own choice; never offer a downgrade
+        self.assertEqual(start("26.3", QMessageBox.Yes), (True, True, True, True))
+        self.assertEqual(start("26.3", QMessageBox.No), (True, False, True, False))
+        self.assertEqual(start("26.3", QMessageBox.Cancel), (False, False, True, False))
+        self.assertEqual(start("26.3", QMessageBox.Yes, QDialog.Rejected), (False, False, True, True))
+
     def test_first_start_ties_the_server_to_its_profile(self):
         from server_instance import ServerInstance
         self.w.refresh_server_list(preferred_name="Alpha")
@@ -397,6 +439,49 @@ class ServerWidgetTests(unittest.TestCase):
         self.assertEqual((len(starts), len(stopped), len(restarts)), (expected_starts, 1, expected_starts - 1), logs)
         self.assertEqual(any("hold.jar" in line for line in logs), expected_starts == 2)
         self.assertEqual(os.path.exists(jar), expected_starts == 1)
+
+    def _starts_with(self, fail_times, error, hang=False):
+        """How often the server is started when its first `fail_times` starts end with this error."""
+        import subprocess
+        import sys
+        from server_thread import MinecraftServerThread
+        srv = tempfile.mkdtemp(dir=self.servers)
+        script = os.path.join(srv, "fake.py")
+        with open(script, "w", encoding="utf-8") as f:
+            f.write(f"import os\nn = len(os.listdir('tries')) if os.path.isdir('tries') else 0\nos.makedirs(f'tries/{{n}}')\n"
+                    f"if n < {fail_times}:\n    print({error!r}.replace('{{n}}', str(n)), flush=True)\n    import time; time.sleep({60 if hang else 0})\n    raise SystemExit(1)\nprint('Done (1s)! For help', flush=True)\n")
+        real = subprocess.Popen
+        th = MinecraftServerThread(srv, 1)
+        with mock.patch("server_thread.subprocess.Popen", lambda cmd, **kw: real(cmd if cmd[0] == "taskkill" else [sys.executable, script], **kw)), \
+             mock.patch.object(th, "_resolve_java_executable", return_value="java"):
+            th.run()
+        return len(os.listdir(os.path.join(srv, "tries")))
+
+    def test_a_file_locked_for_a_moment_is_tried_again_a_limited_number_of_times(self):
+        locked = "Caused by: java.nio.file.FileSystemException: a.toml: used by another process"
+        fatal = "Encountered an unexpected exception\n"
+        self.assertEqual(self._starts_with(1, fatal + locked), 2)
+        self.assertEqual(self._starts_with(9, fatal + locked), 2)  # the same file again: it stays locked
+        self.assertEqual(self._starts_with(3, fatal + locked.replace("a.toml", "C:/x/{n}.toml")), 4)  # another file each time
+        self.assertEqual(self._starts_with(99, fatal + locked.replace("a.toml", "{n}.toml")), 7)
+        self.assertEqual(self._starts_with(9, locked + "\n" + fatal + "java.lang.IllegalStateException"), 1)  # lock was harmless
+
+    def test_old_forge_failing_by_chance_while_loading_is_tried_again_twice(self):
+        # texts of a real RLCraft start that failed; the next one opened
+        error = ("[main/ERROR] [LaunchWrapper]: Unable to launch\njava.lang.reflect.InvocationTargetException: null\n"
+                 "Caused by: java.lang.NoSuchFieldError: field_186802_b")
+        self.assertEqual(self._starts_with(1, error), 2)
+        self.assertEqual(self._starts_with(9, error), 3)
+        self.assertEqual(self._starts_with(9, error.replace("NoSuchFieldError: field_186802_b", "NullPointerException")), 1)
+
+    def test_a_crash_that_leaves_java_hanging_is_closed_and_tried_again(self):
+        import threading
+        import time
+        real, began = threading.Timer, time.monotonic()
+        with mock.patch("threading.Timer", lambda _seconds, fn: real(0.3, fn)):
+            self.assertEqual(self._starts_with(1, "Encountered an unexpected exception\njava.nio.file.FileSystemException: a: used\n"
+                             "[Server thread/ERROR]: This crash report has been saved to: a.txt", hang=True), 2)
+        self.assertLess(time.monotonic() - began, 40)  # closed by the launcher, not by the fake server's own 60 s
 
     def test_stop_pressed_during_a_repair_does_not_announce_a_restart(self):
         from server_thread import MinecraftServerThread

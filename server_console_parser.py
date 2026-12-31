@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import html
 import re
 from collections import deque
 from dataclasses import dataclass
@@ -42,6 +41,7 @@ class ServerConsoleParser:
     def __init__(self, max_history: int = 2000):
         self.max_history = max_history
         self._history: deque[str] = deque()
+        self._was_online = False
         self._opened_claim_links: set[str] = set()
         self._last_detected_ip: Optional[str] = None
         self._players: set[str] = set()
@@ -87,6 +87,7 @@ class ServerConsoleParser:
 
     def reset(self) -> None:
         """Reset parser history and state."""
+        self._was_online = False
         self.clear_history()
         self._opened_claim_links.clear()
         self._last_detected_ip = None
@@ -115,19 +116,12 @@ class ServerConsoleParser:
         return "NORMAL"
 
     @staticmethod
-    def format_html(text: str) -> str:
-        """Render raw console line as colored HTML for Qt text widgets."""
-        escaped_text = html.escape(text)
-        lvl = ServerConsoleParser.classify_log_level(text)
-        if lvl == "ERROR":
-            color = "#EF4444"  # bright red
-        elif lvl == "WARN":
-            color = "#F59E0B"  # amber
-        elif lvl == "INFO":
-            color = "#D4D4D8"  # light zinc
-        else:
-            color = "#F4F4F5"  # white zinc
-        return f'<span style="color: {color}; white-space: pre-wrap;">{escaped_text}</span>'
+    def line_color(text: str) -> str:
+        return {
+            "ERROR": "#EF4444",  # bright red
+            "WARN": "#F59E0B",  # amber
+            "INFO": "#D4D4D8",  # light zinc
+        }.get(ServerConsoleParser.classify_log_level(text), "#F4F4F5")  # white zinc
 
     def feed_line(self, line: str) -> list[ConsoleEvent]:
         """
@@ -148,10 +142,13 @@ class ServerConsoleParser:
 
         # 1. Server Online detection
         if not is_player_text and ("Done (" in clean or 'For help, type "help"' in clean):
+            self._was_online = True
             events.append(ConsoleEvent(event_type="online", raw=clean))
 
-        # Vanilla's fatal start message; modded servers often hang after it instead of exiting
-        if not is_player_text and self.RE_START_FAILED.search(clean):
+        # Vanilla's fatal start message; modded servers often hang after it instead of exiting. A crash once online is
+        # left out: the world may still be saving
+        if not is_player_text and (self.RE_START_FAILED.search(clean)
+                                   or not self._was_online and message.startswith("This crash report has been saved to: ")):
             events.append(ConsoleEvent(event_type="start_failed", raw=clean))
 
         # 2. Server Shutdown detection

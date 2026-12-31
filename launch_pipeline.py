@@ -42,6 +42,27 @@ def recommended_ram_mb(game_directory: str, total_mb: Optional[int] = None) -> i
     return min(want, max(0, total_mb - 4096))
 
 
+GPU_PREFERENCES_KEY = r"Software\Microsoft\DirectX\UserGpuPreferences"
+
+
+def prefer_high_performance_gpu(java_path: str) -> None:
+    """Ask Windows to run this Java on the fast GPU (laptops otherwise may pick the integrated one).
+    Same per-exe setting as Settings > Display > Graphics; an existing entry is the user's choice and stays."""
+    if os.name != "nt" or not os.path.isabs(java_path):
+        return
+    import winreg
+    path = os.path.normpath(java_path)
+    try:
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, GPU_PREFERENCES_KEY, 0,
+                                winreg.KEY_READ | winreg.KEY_WRITE) as key:
+            try:
+                winreg.QueryValueEx(key, path)
+            except FileNotFoundError:
+                winreg.SetValueEx(key, path, 0, winreg.REG_SZ, "GpuPreference=2;")
+    except OSError:
+        pass  # only a preference: the game must still start
+
+
 class GameLaunchPipeline:
     """
     Deep module encapsulating JVM arguments generation, options dictionary construction,
@@ -149,6 +170,7 @@ class GameLaunchPipeline:
         if not cmd:
             raise RuntimeError(f"Failed to generate Minecraft launch command for version {version}.")
 
+        prefer_high_performance_gpu(cmd[0])
         # On Windows, pass creationflags to prevent command prompt window from popping up
         proc = subprocess.Popen(
             cmd,

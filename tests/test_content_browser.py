@@ -291,6 +291,46 @@ class ContentBrowserStyleAndBehaviorTests(unittest.TestCase):
             self.assertTrue(browser.page_bar.isHidden())
         browser.deleteLater()
 
+    def test_cards_drawn_after_a_resize_do_not_cover_others(self):
+        browser = cb.ModrinthBrowser("modpack")
+        self.addCleanup(browser.deleteLater)
+        with mock.patch.object(browser, "_grid_cols", return_value=3), mock.patch.object(cb.QTimer, "singleShot") as later:
+            browser.populate([{"project_id": f"p{i}", "title": f"Pack {i}"} for i in range(12)])
+        with mock.patch.object(browser, "_grid_cols", return_value=4):
+            browser.reflow_grid()  # the drawer closed before the second half was drawn
+            later.call_args.args[1]()
+        cells = [browser.grid_layout.getItemPosition(i)[:2] for i in range(browser.grid_layout.count())]
+        self.assertEqual(cells, [(i // 4, i % 4) for i in range(12)])
+
+    def test_featured_icon_is_downloaded_once(self):
+        browser = cb.ModrinthBrowser("modpack")
+        self.addCleanup(browser.deleteLater)
+        url = "https://example.invalid/featured.png"
+        self.addCleanup(cw._ICON_CACHE.pop, url, None)
+        with mock.patch.object(cb, "ImageLoaderThread") as loader:
+            browser._apply_featured_pack({"project_id": "a", "title": "A", "icon_url": url})
+            browser._on_featured_icon_loaded(url, b"png")
+            browser._apply_featured_pack({"project_id": "a", "title": "A", "icon_url": url})  # its turn comes again
+        loader.assert_called_once()
+
+    def test_filters_follow_a_profile_chosen_on_another_page(self):
+        profiles = {
+            "p1": {"name": "Old", "version": "1.20.1", "loader": "fabric"},
+            "p2": {"name": "New", "version": "1.21.1", "loader": "neoforge"},
+        }
+        win = _FakeMainWindow(profiles, active_pid="p2")
+        browser = cb.ModrinthBrowser("mod", parent=win)
+        with mock.patch.object(cb, "ModrinthSearchThread", _FakeSearchThread):
+            cb._MODRINTH_CACHE.clear()
+            browser.refresh_if_needed()
+            browser.target_profile_combo.setCurrentIndex(browser.target_profile_combo.findData("p1"))
+            self.assertEqual(_FakeSearchThread.created[-1].args[4:6], ("1.20.1", "fabric"))
+            browser.populate([{"project_id": "m", "title": "Fabric mod"}])
+            win.profile_list.setCurrentRow(1)  # chosen on the home page
+            browser.refresh_if_needed()
+        self.assertEqual(_FakeSearchThread.created[-1].args[4:6], ("1.21.1", "neoforge"))
+        win.deleteLater()
+
     def test_open_in_browser_url(self):
         self.assertEqual(cb.project_page_url({"slug": "iris", "project_type": "mod"}), "https://modrinth.com/mod/iris")
         self.assertEqual(cb.project_page_url({"project_id": "AbC", "project_type": "shader"}), "https://modrinth.com/shader/AbC")

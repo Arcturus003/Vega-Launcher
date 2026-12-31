@@ -148,14 +148,15 @@ class BackupThread(QThread):
 class ProfileImportThread(QThread):
     import_finished = Signal(bool, str)
 
-    def __init__(self, server_dir, client_dir):
+    def __init__(self, server_dir, client_dir, profile_id=""):
         super().__init__()
         self.server_dir = server_dir
         self.client_dir = client_dir
+        self.profile_id = profile_id
 
     def run(self):
         try:
-            ServerInstance(self.server_dir).import_from_client_profile(self.client_dir)
+            ServerInstance(self.server_dir).import_from_client_profile(self.client_dir, self.profile_id)
             self.import_finished.emit(True, "")
         except Exception as e:
             self.import_finished.emit(False, str(e))
@@ -356,7 +357,8 @@ class ServerContentMixin:
             if not isinstance(getattr(self, '_api_threads', None), list):
                 self._api_threads = []
             self._api_threads = [t for t in self._api_threads if t.isRunning()]
-            imp_thread = ProfileImportThread(new_dir, client_dir)
+            profile_id = next((pid for pid, p in profiles_dict.items() if p is matched_pdata), "")
+            imp_thread = ProfileImportThread(new_dir, client_dir, profile_id)
             self._api_threads.append(imp_thread)
 
             imp_result = [False, ""]

@@ -87,6 +87,16 @@ def is_version_installed(mc_dir: Optional[str], version_id: Optional[str]) -> bo
     return os.path.isfile(os.path.join(mc_dir, "versions", version_id, f"{version_id}.json"))
 
 
+def forge_file_version(mc_version: str, build: str) -> str:
+    """"1.12.2-14.23.5.2860"; most builds before 1.12 repeat the Minecraft version: "1.7.10-10.13.4.1614-1.7.10"."""
+    name = f"{mc_version}-{build}"
+    if compare_versions(mc_version, "1.12") >= 0:
+        return name
+    import minecraft_launcher_lib
+    known = minecraft_launcher_lib.forge.list_forge_versions()
+    return name if name in known else next((v for v in known if v.startswith(name + "-")), name)
+
+
 def resolve_forge_version_id(mc_dir: str, mc_version: str, forge_version: str) -> str:
     """Id of the Forge engine just installed for `mc_version`: the standard `<mc>-forge-<ver>` if present,
     else the newest installed Forge (not NeoForge) of exactly that Minecraft version."""
@@ -515,7 +525,7 @@ class DefaultClientInstallerBackend:
             forge_version = max(builds, key=lambda v: cmp_to_key(compare_versions)(v.split("-")[1]), default=None)
             if not forge_version:
                 raise Exception(tx(f"Forge was not found for Minecraft {mc_version}.", f"Forge {mc_version} için bulunamadı."))
-        target_version_arg = forge_version if f"{mc_version}-" in str(forge_version) else f"{mc_version}-{forge_version}"
+        target_version_arg = forge_version if f"{mc_version}-" in str(forge_version) else forge_file_version(mc_version, forge_version)
         minecraft_launcher_lib.forge.install_forge_version(target_version_arg, mc_dir, callback=callback, java=java)
         return resolve_forge_version_id(mc_dir, mc_version, target_version_arg[len(mc_version) + 1:])
 
@@ -827,7 +837,8 @@ class RuntimeProvisioner:
             if m and mc_versions.extract_base_version(engine_id, default=None) != mc_version:
                 return None
         elif "forge" in name:
-            m = re.fullmatch(rf"{mc}-forge-(\d[\d.]*)", engine_id or "")
+            # Forge's old installers write "1.7.10-Forge10.13.4.1614-1.7.10" or "Forge 10.13.4.1614-1.7.10"
+            m = re.fullmatch(rf"(?i)(?={mc}-|.*-{mc}$)(?:{mc}-)?forge[- ]?(\d[\d.]*)(?:-{mc})?", engine_id or "")
         elif "fabric" in name:
             m = re.fullmatch(rf"fabric-loader-(\d.*)-{mc}", engine_id or "")
         else:
@@ -1087,7 +1098,8 @@ class RuntimeProvisioner:
                 loader_version = (newest or stable) if accept_loader else (stable or newest)
                 if not loader_version:
                     raise Exception(tx(f"Forge version not found for {version}.", f"{version} için Forge sürümü bulunamadı.", lang))
-            url = f"https://maven.minecraftforge.net/net/minecraftforge/forge/{version}-{loader_version}/forge-{version}-{loader_version}-installer.jar"
+            build = _retrying(lambda: forge_file_version(version, loader_version))
+            url = f"https://maven.minecraftforge.net/net/minecraftforge/forge/{build}/forge-{build}-installer.jar"
             is_installer = True
         elif "neoforge" in software.lower():
             if not loader_version:

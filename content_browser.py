@@ -35,6 +35,7 @@ from card_widget import (
     format_number,
     _ICON_CACHE,
     _LOADER_META,
+    _cache_icon,
     _chip_style,
     _extract_loaders,
     _render_rounded_pixmap,
@@ -1748,6 +1749,8 @@ class ModrinthBrowser(QWidget):
         return super().eventFilter(obj, event)
 
     def _on_featured_icon_loaded(self, url: str, data_bytes: bytes):
+        if url not in _ICON_CACHE:  # the packs rotate all day: ask for each icon once
+            _cache_icon(url, data_bytes)
         if url != getattr(self, "_featured_icon_url", None) or not hasattr(self, "featured_icon_lbl"):
             return
         pix = QPixmap()
@@ -1812,6 +1815,7 @@ class ModrinthBrowser(QWidget):
         if not hasattr(self, "target_profile_combo"):
             return
         profs = self._get_window_profiles()
+        previous_pid = self._target_profile_id
         active_pid = None
         try:
             win = self.window()
@@ -1843,7 +1847,9 @@ class ModrinthBrowser(QWidget):
             self._target_profile_id = self.target_profile_combo.currentData()
         self.target_profile_combo.blockSignals(False)
 
-        if sync_filters and self._target_profile_id:
+        # the last target's version and loader must not stay behind when another page changed the profile
+        moved = previous_pid and self._target_profile_id != previous_pid
+        if self._target_profile_id and (sync_filters or (moved and self.version_combo.currentData() != "detect")):
             self._apply_profile_filters(self._target_profile_id)
 
     def _apply_profile_filters(self, pid: Optional[str]):
@@ -2186,8 +2192,6 @@ class ModrinthBrowser(QWidget):
         v = self.get_active_version()
         ldr = self.get_active_loader()
         if self.current_version != v or getattr(self, "current_loader", None) != ldr or len(self.cards) == 0:
-            self.current_version = v
-            self.current_loader = ldr
             self.search()
         else:
             self.refresh_installed_badges()
@@ -2293,6 +2297,7 @@ class ModrinthBrowser(QWidget):
         version = self.get_active_version()
         loader = self.get_active_loader()
         sort_index = self.sort_combo.currentData() if hasattr(self, "sort_combo") else "relevance"
+        self.current_version, self.current_loader = version, loader  # what the cards on show were asked for
         cache_key = (source, self.project_type, query, sort_index, version, loader, self.current_category, page)
         if self._populate_from_cache(cache_key):
             return
@@ -2407,7 +2412,8 @@ class ModrinthBrowser(QWidget):
                 if hasattr(card, "update_clicked"):
                     card.update_clicked.connect(self.update_item_requested.emit)
                 self.cards.append(card)
-                self.grid_layout.addWidget(card, i // cols, i % cols)
+                now_cols = self._shown_cols  # a resize between two chunks reflows the grid
+                self.grid_layout.addWidget(card, i // now_cols, i % now_cols)
             self.refresh_update_buttons()
             if end_idx < len(results):
                 QTimer.singleShot(10, lambda: render_chunk(end_idx))
