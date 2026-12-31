@@ -15,7 +15,6 @@ Features:
 """
 
 import os
-import sys
 import math
 import random
 from typing import List, Dict, Any
@@ -23,33 +22,7 @@ from PySide6.QtCore import Qt, QTimer, QRectF, QEvent
 from PySide6.QtGui import QPainter, QColor, QBrush, QPixmap, QPaintEvent
 from PySide6.QtWidgets import QWidget
 
-
-def get_particles_dir() -> str:
-    """
-    Robust path resolver for particle sprite assets across dev, PyInstaller, and Inno Setup environments.
-    Checks candidate directories in order:
-    1. Executable directory (production installed root: <install_dir>/assets/particles)
-    2. PyInstaller temporary extraction directory (sys._MEIPASS/assets/particles)
-    3. PyInstaller _internal directory (<install_dir>/_internal/assets/particles)
-    4. Module directory (development / python main.py: <repo>/assets/particles)
-    """
-    candidates = []
-    if getattr(sys, "frozen", False):
-        exe_dir = os.path.dirname(sys.executable)
-        candidates.append(os.path.join(exe_dir, "assets", "particles"))
-        candidates.append(os.path.join(exe_dir, "_internal", "assets", "particles"))
-    meipass = getattr(sys, "_MEIPASS", "")
-    if meipass:
-        candidates.append(os.path.join(meipass, "assets", "particles"))
-    mod_dir = os.path.dirname(os.path.abspath(__file__))
-    candidates.append(os.path.join(mod_dir, "assets", "particles"))
-    parent_dir = os.path.dirname(mod_dir)
-    candidates.append(os.path.join(parent_dir, "assets", "particles"))
-
-    for c in candidates:
-        if os.path.isdir(c):
-            return c
-    return candidates[0]
+from asset_paths import asset_path
 
 
 class AmbientParticle:
@@ -156,7 +129,7 @@ class ParticleOverlay(QWidget):
         # Flattened list of active sprites for compatibility and checks
         self._active_sprites: List[QPixmap] = []
 
-        self._particles_dir = get_particles_dir()
+        self._particles_dir = asset_path("particles")
         self._update_active_sprites()
 
         self.timer = QTimer(self)

@@ -581,35 +581,35 @@ def main(argv=None):
         validate_version_and_whatsnew(
             PROJECT_ROOT, allow_unchanged_whatsnew=args.allow_unchanged_whatsnew
         )
-    except Exception:
+
+        installer_exe = os.path.join(
+            PROJECT_ROOT, "build_out", f"VegaLauncher_Setup_v{target_ver}.exe"
+        )
+
+        if args.verify_only:
+            verify_artifacts(
+                PROJECT_ROOT, target_ver, installer_exe, verify_bundle=False, venv_python=venv_python
+            )
+            print("\n[+] Verification complete.")
+            return
+
+        if not args.skip_build:
+            if not args.skip_tests:
+                run_preflight_checks(PROJECT_ROOT, venv_python=venv_python)
+            installer_exe = build_installer(
+                target_ver, PROJECT_ROOT, venv_python=venv_python, skip_smoke=args.skip_smoke
+            )
+        else:
+            verify_artifacts(
+                PROJECT_ROOT, target_ver, installer_exe, verify_bundle=False, venv_python=venv_python
+            )
+            changed = sources_newer_than(installer_exe, PROJECT_ROOT) if args.publish else []
+            if changed:
+                raise RuntimeError("Publish aborted: changed after the installer was built, build again: " + ", ".join(changed))
+    except BaseException:
         if target_ver != current_ver:
             set_version(current_ver, PROJECT_ROOT)  # else the next --bump would skip a version
         raise
-
-    installer_exe = os.path.join(
-        PROJECT_ROOT, "build_out", f"VegaLauncher_Setup_v{target_ver}.exe"
-    )
-
-    if args.verify_only:
-        verify_artifacts(
-            PROJECT_ROOT, target_ver, installer_exe, verify_bundle=False, venv_python=venv_python
-        )
-        print("\n[+] Verification complete.")
-        return
-
-    if not args.skip_build:
-        if not args.skip_tests:
-            run_preflight_checks(PROJECT_ROOT, venv_python=venv_python)
-        installer_exe = build_installer(
-            target_ver, PROJECT_ROOT, venv_python=venv_python, skip_smoke=args.skip_smoke
-        )
-    else:
-        verify_artifacts(
-            PROJECT_ROOT, target_ver, installer_exe, verify_bundle=False, venv_python=venv_python
-        )
-        changed = sources_newer_than(installer_exe, PROJECT_ROOT) if args.publish else []
-        if changed:
-            raise RuntimeError("Publish aborted: changed after the installer was built, build again: " + ", ".join(changed))
 
     if args.publish:
         publish_release(target_ver, installer_exe, args.notes_file, PROJECT_ROOT)

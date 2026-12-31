@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import urllib.parse
 import urllib.request
 import zipfile
@@ -22,6 +23,7 @@ import mc_versions
 
 
 _JAVA_VERSION_CACHE: dict = {}
+_download_lock = threading.Lock()  # the game and a server may need the same Java at once; both write to one folder
 
 
 
@@ -348,6 +350,19 @@ class JavaProvisioner:
         Content-Length and SHA-256 checksum, extracts to <mc_dir>/runtime/temurin-{target_major}/,
         and returns the java/javaw executable path.
         """
+        waited = False
+        while not _download_lock.acquire(timeout=0.2):
+            waited = True
+            if is_cancelled and is_cancelled():
+                raise Exception(tx("Download cancelled by user.", "İndirme kullanıcı tarafından iptal edildi.", lang))
+        try:
+            ready = self.find_portable_temurin(target_major, mc_dir) if waited else None
+            return ready or self._download_temurin(target_major, mc_dir, on_progress, is_cancelled, lang)
+        finally:
+            _download_lock.release()
+
+    def _download_temurin(self, target_major: int, mc_dir: Optional[str], on_progress: Optional[Callable[[int, int, str], None]],
+                          is_cancelled: Optional[Callable[[], bool]], lang: str) -> str:
         arch = self.get_system_architecture()
         final_dir = self.get_temurin_install_dir(target_major, mc_dir)
         # Extract into a staging folder and swap it in only when complete: a cancelled or failed

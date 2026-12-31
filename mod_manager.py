@@ -1774,6 +1774,33 @@ def find_mod_update_files(mods_dir: str, filenames: list[str], loader: str, mc_v
     return updates
 
 
+def recover_interrupted_mod_updates(mods_dir: str) -> None:
+    """Undo mod swaps cut short by a power cut: the old jar is still set aside while its new one was never put in place.
+    Only call while no update can be running.
+    shortcut: mods swapped before the cut keep the new version, so the set may be mixed; a journal of the swap would undo all."""
+    try:
+        names = os.listdir(mods_dir)
+    except OSError:
+        return
+    downloads = {n for n in names if n.endswith(".vega-update")}
+    for name in names:
+        if not name.endswith(".vega-old"):
+            continue
+        original = name[:-len(".vega-old")]
+        download = original.removesuffix(".disabled") + ".vega-update"
+        if download in downloads and not os.path.exists(os.path.join(mods_dir, original)):
+            try:
+                os.replace(os.path.join(mods_dir, name), os.path.join(mods_dir, original))
+            except OSError as e:
+                print(f"Mod geri alınamadı: {name}: {e}")
+                downloads.discard(download)  # kept, so that the next start tries again
+    for name in downloads:
+        try:
+            os.remove(os.path.join(mods_dir, name))
+        except OSError:
+            pass
+
+
 def apply_mod_updates(mods_dir: str, updates: dict[str, dict[str, str]], download=ModrinthAPI.download_file,
                       on_progress: Optional[Callable[[int, int], None]] = None,
                       is_cancelled: Optional[Callable[[], bool]] = None,

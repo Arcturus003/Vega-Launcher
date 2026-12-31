@@ -5,7 +5,6 @@ import html
 import json
 import os
 import re
-import subprocess
 import tempfile
 import zipfile
 from typing import Callable, Optional
@@ -77,9 +76,11 @@ def install(mc_version: str, mc_dir: str, edition: Optional[str], callback: Opti
             callback["setStatus"](tx(f"Installing OptiFine {mc_version}...", f"OptiFine {mc_version} kuruluyor..."))
 
     versions = os.path.join(mc_dir, "versions")
-    with tempfile.TemporaryDirectory(prefix="vega_optifine_") as tmp:
+    from runtime_provisioner import _unless_cancelled, run_cancellable
+    # ignore_cleanup_errors: after Cancel a stalled download may still hold its file open
+    with tempfile.TemporaryDirectory(prefix="vega_optifine_", ignore_cleanup_errors=True) as tmp:
         jar = os.path.join(tmp, "optifine.jar")
-        edition = _download(mc_version, edition, jar, check)
+        edition = _unless_cancelled(lambda: _download(mc_version, edition, jar, check))
         if not zipfile.is_zipfile(jar):
             raise RuntimeError(tx("optifine.net did not send a valid OptiFine file. Try again later.",
                                   "optifine.net geçerli bir OptiFine dosyası göndermedi. Daha sonra tekrar deneyin."))
@@ -104,9 +105,7 @@ def install(mc_version: str, mc_dir: str, edition: Optional[str], callback: Opti
         if "optifine/Patcher.class" in names:  # the file holds only differences to the game's own classes
             patched = os.path.join(tmp, "patched.jar")
             client = os.path.join(versions, mc_version, f"{mc_version}.jar")
-            run = subprocess.run([console_java(java or "java"), "-cp", jar, "optifine.Patcher", client, jar, patched],
-                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
-                                 errors="replace", timeout=600, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            run = run_cancellable([console_java(java or "java"), "-cp", jar, "optifine.Patcher", client, jar, patched], timeout=600)
             if run.returncode != 0 or not zipfile.is_zipfile(patched):
                 raise RuntimeError(tx("OptiFine could not be applied to the game:", "OptiFine oyuna uygulanamadı:")
                                    + "\n" + run.stdout[-500:])

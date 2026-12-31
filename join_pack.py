@@ -221,19 +221,25 @@ def _client_sides(transport, matches: dict) -> dict:
     except Exception:
         return {}
     # "environment" replaces the deprecated client_side; e.g. LuckPerms: ["server_only"] / "unsupported"
-    return {p.get("id"): "unsupported" if any("server_only" in str(e) for e in p.get("environment") or [])
-            else p.get("client_side") for p in projects}
+    sides = {p.get("id"): "unsupported" if any("server_only" in str(e) for e in p.get("environment") or [])
+             else p.get("client_side") for p in projects}
+    # The file's own label wins: a project lists the labels of all its versions (Create: also "server_only_client_optional").
+    for v in matches.values():
+        env = v.get("environment") if isinstance(v, dict) else None
+        if env and env != "unknown":
+            sides[v.get("project_id")] = "unsupported" if "server_only" in env else "required"
+    return sides
 
 
 def read_server_properties(server_dir: str) -> dict:
+    from server_instance import read_property_lines
     props = {}
     try:
-        with open(os.path.join(server_dir, "server.properties"), encoding="utf-8", errors="replace") as f:
-            for line in f:
-                line = line.strip()
-                if line and not line.startswith("#") and "=" in line:
-                    key, val = line.split("=", 1)
-                    props[key.strip()] = val.strip()
+        for line in read_property_lines(server_dir):
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                key, val = line.split("=", 1)
+                props[key.strip()] = val.strip()
     except OSError:
         pass
     return props

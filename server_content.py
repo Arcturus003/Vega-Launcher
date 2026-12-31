@@ -6,12 +6,12 @@ from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
 from mod_manager import ModrinthDownloadThread, ModrinthSearchThread
 from mc_versions import is_loader_supported_for_version
 from runtime_provisioner import RuntimeProvisioner
-from particle_overlay import get_particles_dir
+from asset_paths import asset_path
 from server_instance import MOTD_COLORS, MOTD_STYLES, ServerInstance, ServerProperties, format_motd, motd_to_html
 from profile_store import delete_folder
 from backup_manager import BackupManager, GoogleDriveBackupAdapter
 from server_downloader import ServerSoftwareDialog
-from sound_manager import SoundManager
+from sound_manager import ui_sound
 from server_process_coordinator import ServerProcessCoordinator, ServerState
 from i18n import tx
 
@@ -397,18 +397,21 @@ class ServerContentMixin:
 
             self.log(tx(f"[INFO] Client profile exported: {new_name}", f"[BİLGİ] İstemci profili aktarıldı: {new_name}"))
 
+            profile_engine = store._launchable_version(probe_data, store.mc_dir)
             if detected_loader == "fabric":
                 self.log(
                     tx(f"[INFO] Fabric client profile detected. Installing Fabric server automatically... (Version: {auto_version})", f"[BİLGİ] Fabric istemci profili tespit edildi. Otomatik Fabric sunucusu kuruluyor... (Sürüm: {auto_version})")
                 )
-                dialog = ServerSoftwareDialog(self, self.server_dir, auto_software="Fabric (Mod)", auto_version=auto_version)
+                dialog = ServerSoftwareDialog(self, self.server_dir, auto_software="Fabric (Mod)", auto_version=auto_version,
+                                              profile_engine=profile_engine)
                 installed = dialog.exec() == QDialog.Accepted
             elif detected_loader in ("forge", "neoforge"):
                 loader_display = "Forge" if detected_loader == "forge" else "NeoForge"
                 self.log(
                     tx(f"[INFO] {loader_display} client profile detected. Installing {loader_display} server automatically... (Version: {auto_version})", f"[BİLGİ] {loader_display} istemci profili tespit edildi. Otomatik {loader_display} sunucusu kuruluyor... (Sürüm: {auto_version})")
                 )
-                dialog = ServerSoftwareDialog(self, self.server_dir, auto_software=f"{loader_display} (Mod)", auto_version=auto_version)
+                dialog = ServerSoftwareDialog(self, self.server_dir, auto_software=f"{loader_display} (Mod)", auto_version=auto_version,
+                                              profile_engine=profile_engine)
                 installed = dialog.exec() == QDialog.Accepted
             else:
                 self.log(
@@ -548,7 +551,7 @@ class ServerContentMixin:
         self.btn_choose_icon.setEnabled(bool(self.server_dir))
         self.btn_remove_icon.setEnabled(not icon.isNull())
         if icon.isNull():
-            icon = QPixmap(os.path.join(os.path.dirname(get_particles_dir()), "unknown_face.png"))
+            icon = QPixmap(asset_path("unknown_face.png"))
         ratio = self.devicePixelRatioF()
         icon = icon.scaled(self.lbl_list_icon.size() * ratio, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
         icon.setDevicePixelRatio(ratio)
@@ -748,10 +751,7 @@ class ServerContentMixin:
     def take_backup(self, checked=False):
         if not self.server_dir: return
         lang = getattr(self, "lang", "tr")
-        try:
-            SoundManager.get_instance().play_click()
-        except Exception:
-            pass
+        ui_sound("click")
         self.btn_take_backup.setEnabled(False)
         self.log(tx("[INFO] Starting backup...", "[BİLGİ] Yedekleme başlatılıyor..."))
         
@@ -794,17 +794,11 @@ class ServerContentMixin:
             self._backup_progress.close()
             self._backup_progress = None
         if success:
-            try:
-                SoundManager.get_instance().play_levelup()
-            except Exception:
-                pass
+            ui_sound("levelup")
             self.log(tx(f"[INFO] {message}", f"[BİLGİ] {message}"))
             self.refresh_backup_list()
         else:
-            try:
-                SoundManager.get_instance().play_error()
-            except Exception:
-                pass
+            ui_sound("error")
             self.log(tx(f"[ERROR] {message}", f"[HATA] {message}"))
 
     def restore_backup(self):
@@ -839,13 +833,10 @@ class ServerContentMixin:
             self,
             tx("Confirm", "Onay"),
             tx("The selected backup will be restored. The current world, mods and settings will be replaced by the ones in the backup. Are you sure?", "Seçilen yedek geri yüklenecek. Şu anki dünya, modlar ve ayarlar yedektekilerle değiştirilecek. Emin misiniz?"),
-            QMessageBox.Yes | QMessageBox.No
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No
         )
         if reply == QMessageBox.Yes:
-            try:
-                SoundManager.get_instance().play_click()
-            except Exception:
-                pass
+            ui_sound("click")
             self.btn_restore_backup.setEnabled(False)
             self._set_restore_lock(True)  # starting/switching/deleting mid-extract would corrupt the world
             self.log(tx(f"[INFO] Restoring {selected.text()}...", f"[BİLGİ] {selected.text()} geri yükleniyor..."))
@@ -902,10 +893,7 @@ class ServerContentMixin:
 
         try:
             os.remove(real_target)
-            try:
-                SoundManager.get_instance().play_break()
-            except Exception:
-                pass
+            ui_sound("break")
             self.log(tx(f"[INFO] Backup deleted: {filename}", f"[BİLGİ] Yedek silindi: {filename}"))
             self.refresh_backup_list()
         except OSError as e:
@@ -928,10 +916,7 @@ class ServerContentMixin:
         self.btn_restore_backup.setEnabled(True)
         self._set_restore_lock(False)
         if success:
-            try:
-                SoundManager.get_instance().play_levelup()
-            except Exception:
-                pass
+            ui_sound("levelup")
             self.log(tx(f"[INFO] {message}", f"[BİLGİ] {message}"))
             # The archive may have restored server.properties, mods and player files
             self.load_server_properties()
@@ -940,10 +925,7 @@ class ServerContentMixin:
             self.update_dashboard_cards()
             QMessageBox.information(self, tx("Restore complete", "Geri yükleme tamamlandı"), message)
         else:
-            try:
-                SoundManager.get_instance().play_error()
-            except Exception:
-                pass
+            ui_sound("error")
             self.log(tx(f"[ERROR] {message}", f"[HATA] {message}"))
             QMessageBox.warning(self, tx("Restore failed", "Geri yükleme başarısız"), message)
 
@@ -993,10 +975,7 @@ class ServerContentMixin:
         lang = getattr(self, "lang", "tr")
         selected = self.mod_result_list.currentItem()
         if not selected:
-            try:
-                SoundManager.get_instance().play_error()
-            except Exception:
-                pass
+            ui_sound("error")
             QMessageBox.warning(
                 self,
                 tx("Warning", "Uyarı"),
@@ -1004,10 +983,7 @@ class ServerContentMixin:
             )
             return
             
-        try:
-            SoundManager.get_instance().play_click()
-        except Exception:
-            pass
+        ui_sound("click")
             
         project_id = selected.data(Qt.UserRole)
         project_type = "mod" if self.mod_type_combo.currentText() == "Mod" else "plugin"
@@ -1028,20 +1004,14 @@ class ServerContentMixin:
     def on_download_finished(self, success, message):
         self.btn_download_mod.setEnabled(True)
         if success:
-            try:
-                SoundManager.get_instance().play_levelup()
-            except Exception:
-                pass
+            ui_sound("levelup")
             note = message.partition("\n")[2]  # a warning, or the required mods that came along
             self.lbl_mod_status.setText(" ".join([tx("Download completed!", "İndirme tamamlandı!"), *note.split()]))
             self.log(tx(f"[INFO] {message}", f"[BİLGİ] {message}"))
             self.refresh_installed_mods_list()
             self.update_dashboard_cards()
         else:
-            try:
-                SoundManager.get_instance().play_error()
-            except Exception:
-                pass
+            ui_sound("error")
             self.lbl_mod_status.setText(" ".join([tx("Download failed!", "İndirme başarısız!"), *message.split()]))
             self.log(tx(f"[ERROR] {message}", f"[HATA] {message}"))
 
@@ -1146,10 +1116,7 @@ class ServerContentMixin:
 
         try:
             os.remove(real_target)
-            try:
-                SoundManager.get_instance().play_break()
-            except Exception:
-                pass
+            ui_sound("break")
             self.log(tx(f"[INFO] Mod/plugin removed: {filename}", f"[BİLGİ] Mod/eklenti kaldırıldı: {filename}"))
             self.refresh_installed_mods_list()
             self.update_dashboard_cards()
@@ -1168,7 +1135,11 @@ class ServerContentMixin:
         if self._backup_in_progress():
             return
 
-        dialog = ServerSoftwareDialog(self, self.server_dir)
+        store = self._get_profile_store()
+        _, profile = store.find_client_profile_for_server(os.path.basename(self.server_dir),
+                                                          self._get_server_instance().read_profile_id())
+        dialog = ServerSoftwareDialog(self, self.server_dir,
+                                      profile_engine=store._launchable_version(profile, store.mc_dir) if profile else None)
         dialog.exec()
         self.update_dashboard_cards()
 

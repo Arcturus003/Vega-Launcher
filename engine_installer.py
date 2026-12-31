@@ -3,6 +3,7 @@ from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QPushButton,
 from mc_versions import extract_base_version, get_supported_loaders, is_loader_supported_for_version
 from runtime_provisioner import RuntimeSpec, RuntimeInstallThread
 from i18n import tx
+from sound_manager import ui_sound
 
 class EngineInstallDialog(QDialog):
     def __init__(self, profile_data, profile_id, main_window, parent=None, lang=None):
@@ -141,28 +142,31 @@ class EngineInstallDialog(QDialog):
         self.cancel_btn = QPushButton(tx("Cancel", "İptal"))
         self.cancel_btn.setStyleSheet("background-color: #E53935; color: white; padding: 8px; font-weight: bold; border-radius: 6px;")
         def _on_cancel():
-            try:
-                from sound_manager import SoundManager
-                SoundManager.get_instance().play_click()
-            except Exception:
-                pass
-            self.reject()
+            ui_sound("click")
+            if not self._installing:
+                self.reject()
+                return
+            self._cancelled = True
+            self.cancel_btn.setEnabled(False)
+            self.cancel_btn.setText(tx("Cancelling...", "İptal ediliyor..."))
+            self.thread.cancel()  # on_install_finished follows when the installer has stopped
         self.cancel_btn.clicked.connect(_on_cancel)
         btn_layout.addWidget(self.cancel_btn)
         
         layout.addLayout(btn_layout)
         self.thread = None
+        self._installing = self._cancelled = False
 
     def closeEvent(self, event):
-        if self.thread and self.thread.isRunning():
-            QMessageBox.warning(self, tx("Warning", "Uyarı"), tx("Installation in progress, please wait!", "Kurulum işlemi devam ediyor, lütfen bekleyin!"))
+        if self._installing:
+            QMessageBox.warning(self, tx("Warning", "Uyarı"), tx("Installation in progress. Press Cancel to stop it.", "Kurulum devam ediyor. Durdurmak için İptal'e basın."))
             event.ignore()
         else:
             event.accept()
 
     def reject(self):
-        if self.thread and self.thread.isRunning():
-            QMessageBox.warning(self, tx("Warning", "Uyarı"), tx("Installation in progress, please wait!", "Kurulum işlemi devam ediyor, lütfen bekleyin!"))
+        if self._installing:
+            QMessageBox.warning(self, tx("Warning", "Uyarı"), tx("Installation in progress. Press Cancel to stop it.", "Kurulum devam ediyor. Durdurmak için İptal'e basın."))
             return
         super().reject()
 
@@ -184,8 +188,8 @@ class EngineInstallDialog(QDialog):
         if hasattr(self.main_window, 'sound_mgr') and self.main_window.sound_mgr:
             self.main_window.sound_mgr.play_click()
             
+        self._installing, self._cancelled = True, False
         self.install_btn.setEnabled(False)
-        self.cancel_btn.setEnabled(False)
         self.engine_combo.setEnabled(False)
         self.progress_bar.show()
         
@@ -204,7 +208,10 @@ class EngineInstallDialog(QDialog):
         self.main_window._api_threads.append(self.thread)
         
     def on_install_finished(self, success, result):
-        if success:
+        self._installing = False
+        if self._cancelled:
+            self._allow_install(tx("Installation cancelled.", "Kurulum iptal edildi."))
+        elif success:
             if hasattr(self.main_window, 'sound_mgr') and self.main_window.sound_mgr:
                 self.main_window.sound_mgr.play_levelup()
             QMessageBox.information(
@@ -230,8 +237,12 @@ class EngineInstallDialog(QDialog):
                 tx("Error", "Hata"),
                 tx(f"Installation failed:\n{result}", f"Kurulum başarısız oldu:\n{result}")
             )
-            self.install_btn.setEnabled(True)
-            self.cancel_btn.setEnabled(True)
-            self.engine_combo.setEnabled(True)
-            self.progress_bar.hide()
-            self.status_lbl.setText(tx("An error occurred.", "Hata oluştu."))
+            self._allow_install(tx("An error occurred.", "Hata oluştu."))
+
+    def _allow_install(self, status):
+        self.install_btn.setEnabled(True)
+        self.cancel_btn.setEnabled(True)
+        self.cancel_btn.setText(tx("Cancel", "İptal"))
+        self.engine_combo.setEnabled(True)
+        self.progress_bar.hide()
+        self.status_lbl.setText(status)

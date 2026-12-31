@@ -35,6 +35,7 @@ from mod_manager import (
     DownloadModpackThread,
     mods_not_from_pack,
     TransactionalRollback,
+    recover_interrupted_mod_updates,
     DEFAULT_CATALOG,
     DEFAULT_CURSEFORGE_CATALOG,
 )
@@ -131,6 +132,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         for pdata in self.profiles.values():  # a modpack update cut short by a crash or a forced close
             if isinstance(pdata, dict) and pdata.get("path"):
                 TransactionalRollback(pdata["path"]).rollback()
+                recover_interrupted_mod_updates(os.path.join(pdata["path"], "mods"))
         if not self.profile_store.load_failed:
             self.profile_store.remove_unfinished_installs(self.profiles)
 
@@ -1761,33 +1763,37 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         self._replaced_mod_file = None
         if existing_matches:
             old_file = existing_matches[0]
-            src_name = "CurseForge" if source == "curseforge" else "Modrinth"
-            reply = QMessageBox.question(
-                self,
-                tx("Conflict Detected", "Çakışma Tespit Edildi"),
-                tx(f"'{old_file}' is already installed.\n\nWould you like to replace it with the {src_name} version?", f"'{old_file}' zaten kurulu.\n\n{src_name} sürümüyle değiştirilip güncellensin mi?"),
-                QMessageBox.Yes | QMessageBox.No,
-                QMessageBox.Yes
-            )
-            if reply != QMessageBox.Yes:
+            if not self._ask_replace_mod(old_file, source):
                 return
             overwrite = True
             # removed in on_download_finished, once the new file is on disk
             self._replaced_mod_file = os.path.join(dest_dir, old_file)
 
-        self.detail_panel.download_btn.setText(tx("Downloading...", "İndiriliyor..."))
-        self.detail_panel.download_btn.setEnabled(False)
         self.statusBar().showMessage(
             tx(f"Downloading: {project.get('title', '')}...", f"İndiriliyor: {project.get('title', '')}...")
         )
+        self._start_mod_download(project.get("project_id"), pdata["path"], policy, cat, overwrite)
 
+    def _ask_replace_mod(self, old_file, source):
+        src_name = "CurseForge" if source == "curseforge" else "Modrinth"
+        return QMessageBox.question(
+            self,
+            tx("Conflict Detected", "Çakışma Tespit Edildi"),
+            tx(f"'{old_file}' is already installed.\n\nWould you like to replace it with the {src_name} version?", f"'{old_file}' zaten kurulu.\n\n{src_name} sürümüyle değiştirilip güncellensin mi?"),
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.Yes
+        ) == QMessageBox.Yes
+
+    def _start_mod_download(self, project_id, target_root, policy, catalog, overwrite):
+        self.detail_panel.download_btn.setText(tx("Downloading...", "İndiriliyor..."))
+        self.detail_panel.download_btn.setEnabled(False)
         self.dl_thread = DownloadModThread(
-            project_id=project.get("project_id"),
-            target_root=pdata["path"],
+            project_id=project_id,
+            target_root=target_root,
             policy=policy,
-            catalog=cat,
+            catalog=catalog,
             overwrite=overwrite,
-            lang=lang,
+            lang=(getattr(self, "settings", {}) or {}).get("language", "tr"),
         )
         self._active_threads = [t for t in self._active_threads if t.isRunning()]
         self._active_threads.append(self.dl_thread)
@@ -1799,7 +1805,12 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         self.detail_panel.download_btn.setEnabled(True)
         last_res = getattr(getattr(self, "dl_thread", None), "last_result", None)
         if last_res and getattr(last_res, "already_exists", False):
-            QMessageBox.information(self, tx("Already Installed", "Zaten Mevcut"), msg)
+            th = self.dl_thread
+            if last_res.conflicting_file == last_res.filename:  # this very version
+                QMessageBox.information(self, tx("Already Installed", "Zaten Mevcut"), msg)
+            elif self._ask_replace_mod(last_res.conflicting_file, "curseforge" if th.catalog is DEFAULT_CURSEFORGE_CATALOG else "modrinth"):
+                # another version, which only the real file name or mod id gave away
+                self._start_mod_download(th.project_id, th.target_root, th.policy, th.catalog, overwrite=True)
             return
         locked = bool(last_res and last_res.conflicting_file)  # not a download problem: no "open CurseForge" offer
         old_file, self._replaced_mod_file = getattr(self, "_replaced_mod_file", None), None
@@ -2003,7 +2014,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
                    "kapattığın modlar yeniden açılacak."),
                 own_txt,
                 tx("Do you want to proceed?", "Onaylıyor musunuz?")))),
-            QMessageBox.Yes | QMessageBox.No
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No
         )
         if reply != QMessageBox.Yes:
             return

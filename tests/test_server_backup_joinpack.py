@@ -71,6 +71,15 @@ class BackupTests(unittest.TestCase):
         ])
         self.assertEqual(BackupManager.collect_server_backup_files(os.path.join(self.tmp.name, "nope")), [])
 
+    def test_every_folder_that_came_from_the_profile_is_backed_up(self):
+        client = os.path.join(self.tmp.name, "client")
+        _write(os.path.join(client, "mypackdata", "a.txt"))
+        self.assertEqual(ServerInstance(self.srv).add_missing_pack_dirs(client), ["mypackdata"])
+        _write(os.path.join(self.srv, "logs", "latest.log"))
+        arcnames = {a.replace("\\", "/") for _, a in BackupManager.collect_server_backup_files(self.srv)}
+        self.assertIn("mypackdata/a.txt", arcnames)
+        self.assertNotIn("logs/latest.log", arcnames)
+
     def test_collect_includes_custom_level_name_worlds(self):
         with open(os.path.join(self.srv, "server.properties"), "w", encoding="utf-8") as f:
             f.write("level-name=Survival\n")
@@ -451,6 +460,15 @@ class JoinPackTests(unittest.TestCase):
         fake.get_projects = lambda ids: (_ for _ in ()).throw(OSError("down"))
         res = build_join_pack(self.srv, "Srv", "a.ply.gg:1", os.path.join(self.tmp.name, "p.mrpack"), transport=fake)
         self.assertEqual((res.linked, res.bundled, res.server_only), (1, 1, []))
+
+    def test_the_files_own_label_decides_the_side(self):
+        from join_pack import _client_sides
+        fake = type("T", (), {"get_projects": staticmethod(lambda ids: [
+            {"id": "create", "environment": ["client_and_server", "server_only_client_optional"]}])})
+        self.assertEqual(_client_sides(fake, {"h": {"project_id": "create", "environment": "client_and_server"}}),
+                         {"create": "required"})
+        for label in ("server_only", "server_only_client_optional", "dedicated_server_only"):  # EasyAuth, BlueMap: the last
+            self.assertEqual(_client_sides(fake, {"h": {"project_id": "x", "environment": label}})["x"], "unsupported", label)
 
     def test_environment_field_marks_server_only(self):
         from join_pack import _client_sides

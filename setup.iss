@@ -191,6 +191,8 @@ turkish.UnServers=Sunucular ve yedekleri
 english.UnServers=Servers and their backups
 turkish.UnWarn=İşaretlediklerin geri alınamaz.
 english.UnWarn=What you tick can't be undone.
+turkish.UnFolder=Silinecek klasör: %1
+english.UnFolder=Folder that is deleted from: %1
 turkish.UnRemove=Kaldır
 english.UnRemove=Uninstall
 turkish.UnRunning=Vega Launcher açık. Kapatıp Yeniden Dene'ye bas.
@@ -1222,7 +1224,8 @@ begin
     Y := Y + ScaleY(52);
     ChkV := UnRow(UnForm, Y, W, CustomMessage('UnServers'), FmtSize(DirSize(Root + '\servers')));
     Y := Y + ScaleY(56);
-    Txt(UnForm, ScaleX(24), Y, W, CustomMessage('UnWarn'), 9, C_RED_T, False);
+    // Yonetici parolasiyla acilinca bu, o yoneticinin klasorudur: kimin verisi oldugu gorunsun
+    Txt(UnForm, ScaleX(24), Y, W, CustomMessage('UnWarn') + #13#10 + FmtMessage(CustomMessage('UnFolder'), [Root]), 9, C_RED_T, False);
     Btn := PrimaryBtn(UnForm, ScaleX(24), 0, CustomMessage('UnRemove'), C_RED, @UnRemoveClick);
     Btn.Top := UnForm.ClientHeight - Btn.Height - ScaleY(22);
     GhostBtn(UnForm, Btn.Left + Btn.Width + ScaleX(10), Btn.Top + (Btn.Height - ScaleY(38)) div 2, CustomMessage('CancelBtn'), C_BG, @UnCancelClick);

@@ -48,6 +48,8 @@ class ServerInstanceTests(unittest.TestCase):
             "sodium-fabric-0.5.8.jar", "embeddium-0.3.jar", "oculus-mc1.20.1-1.7.0.jar",
             "iris-1.7.0.jar", "xaero_minimap.jar",
             "colorwheel-forge-1.1.1%2Bmc1.20.1.jar", "colorwheel_patcher-forge-1.0.3%2Bmc1.20.1.jar",
+            "emberlens-mc1.20.1-1.8.14.jar", "stop_rendering-forge-1.0.3.jar", "holdmyitems-1.20.1-Forge-1.0.6.jar",
+            "super_early-1.2.0-1.20.1-forge.jar",
         ]
         shared = ["create-1.20.1-6.0.6.jar", "fabric-api-0.92.6.jar", "irisflower-1.0.jar", "jei-15.jar"]
         for name in client:
@@ -89,13 +91,19 @@ class ServerInstanceTests(unittest.TestCase):
             _mod(os.path.join(client, "mods", name))
         _write(os.path.join(client, "kubejs", "startup_scripts", "items.js"), "x")
         _write(os.path.join(client, "config", "create.toml"), "a=1\n")
-        for name in ("scripts", "resources", "structures"):  # RLCraft Dregora's server crashed without its scripts
+        for name in ("scripts", "resources", "structures", "customnpcs", "tacz", "some_new_mod"):  # RLCraft Dregora's server crashed without its scripts
             _write(os.path.join(client, name, "sub", "a.txt"), "x")
+
+        private = ("saves", "logs", "resourcepacks", ".cache", "world_backup", "mods_yedek", "XaeroWaypoints_BACKUP1")
+        for name in private:
+            _write(os.path.join(client, name, "a.txt"), "x")
 
         self.inst.import_from_client_profile(client)
 
-        for name in ("scripts", "resources", "structures"):
+        for name in ("scripts", "resources", "structures", "customnpcs", "tacz", "some_new_mod"):
             self.assertTrue(os.path.exists(os.path.join(self.server_dir, name, "sub", "a.txt")), name)
+        for name in private:
+            self.assertFalse(os.path.exists(os.path.join(self.server_dir, name)), name)
         mods = sorted(os.listdir(os.path.join(self.server_dir, "mods")))
         self.assertEqual(mods, ["create-6.0.6.jar"])
         self.assertTrue(os.path.exists(os.path.join(self.server_dir, "kubejs", "startup_scripts", "items.js")))
@@ -272,6 +280,261 @@ class ServerInstanceTests(unittest.TestCase):
         bad = find_client_only_mods(mods, os.listdir(mods), transport=_Modrinth)
         self.assertEqual(bad, {"385587-8884656.jar", "537890-6724067.jar", "zoom.jar", "broken.jar",
                                "mousetweaks.jar"})
+
+    def test_the_files_own_label_beats_the_labels_of_the_projects_other_versions(self):
+        import hashlib
+        mods = os.path.join(self.tmp.name, "client", "mods")
+        labels = {"tooltips.jar": "client_only_server_optional", "hud.jar": "client_only", "old.jar": "unknown",
+                  "rain.jar": "client_only", "neo.jar": "client_only",  # open a network channel: no joining without them
+                  "zoom.jar": "client_only"}  # its channel is optional
+        by_hash = {}
+        for name, env in labels.items():
+            neo = "net/neoforged/neoforge/network/registration/PayloadRegistrar"
+            channel = {"rain.jar": {"Net.class": "net/minecraftforge/network/NetworkRegistry"}, "neo.jar": {"Net.class": neo},
+                       "zoom.jar": {"Net.class": neo + "\x00\x08optional"}}.get(name, {})
+            _archive(os.path.join(mods, name), {"META-INF/mods.toml": f'[[mods]]\nmodId="{name[:-4]}"\n', **channel})
+            with open(os.path.join(mods, name), "rb") as f:
+                by_hash[hashlib.sha512(f.read()).hexdigest()] = {"project_id": name, "environment": env}
+        modrinth = mock.Mock()
+        modrinth.get_versions_by_hashes.return_value = by_hash
+        modrinth.get_projects.side_effect = lambda ids: [
+            {"id": i, "environment": ["client_only", "client_and_server"]} for i in ids]
+        self.assertEqual(find_client_only_mods(mods, labels, transport=modrinth), {"hud.jar", "old.jar", "zoom.jar"})
+
+    def test_a_client_labelled_library_of_a_two_sided_mod_is_kept(self):
+        import hashlib
+        mods = os.path.join(self.tmp.name, "client", "mods")
+        by_hash = {}
+        for name, env, needs in (("lanterns", "client_and_server", "gear"), ("gear", "client_only", "lib"),
+                                 ("lib", "client_only", ""), ("hud", "client_only", "")):
+            path = os.path.join(mods, name + ".jar")
+            _archive(path, {"fabric.mod.json": json.dumps({"id": name, "depends": {needs: "*"} if needs else {}}), "A.class": name})
+            with open(path, "rb") as f:
+                by_hash[hashlib.sha512(f.read()).hexdigest()] = {"project_id": name, "environment": env}
+        modrinth = mock.Mock()
+        modrinth.get_versions_by_hashes.return_value = by_hash
+        modrinth.get_projects.return_value = []
+        self.assertEqual(find_client_only_mods(mods, os.listdir(mods), transport=modrinth), {"hud.jar"})
+
+    CRASH = (
+        "-- MOD oculus --\nDetails:\n\tMod File: /C:/srv/mods/emberlens.jar\n"
+        "\tFailure message: Emberlens (oculus) has failed to load correctly\n"
+        "\t\tjava.lang.RuntimeException: Attempted to load class net/minecraft/client/gui/screens/Screen for invalid dist DEDICATED_SERVER\n"
+        "Stacktrace:\n\tat a.b\n"
+        "-- MOD hold --\nDetails:\n\tMod File: /C:/srv/mods/hold.jar\n\tFailure message: Hold (hold) has failed to load correctly\n"
+        "\t\tjava.lang.NoClassDefFoundError: com/mojang/blaze3d/pipeline/RenderCall\nStacktrace:\n"
+        "-- MOD broken --\nDetails:\n\tMod File: /C:/srv/mods/broken.jar\n\tFailure message: Broken (broken) has failed to load correctly\n"
+        "\t\tjava.lang.NullPointerException: x\nStacktrace:\n\tat y: java.lang.NoClassDefFoundError: net/minecraft/client/Z\n"
+        "-- System Details --\n")
+
+    def _crashing_mods(self):
+        mods = os.path.join(self.server_dir, "mods")
+        for name, needs in (("emberlens", ""), ("hold", ""), ("broken", ""), ("addon", "emberlens")):
+            _archive(os.path.join(mods, name + ".jar"), {"fabric.mod.json": json.dumps(
+                {"id": name + "_id", "depends": {needs + "_id": "*"} if needs else {}})})
+        return mods
+
+    def test_client_mods_that_crash_the_server_are_set_aside(self):
+        mods = self._crashing_mods()
+        self.assertEqual(self.inst.set_aside_client_mods(self.CRASH)[0], ["addon.jar", "emberlens.jar", "hold.jar"])
+        self.assertEqual(os.listdir(mods), ["broken.jar"])  # a real bug is not a client-only mod
+        self.assertTrue(os.path.exists(os.path.join(self.server_dir, "mods_sadece_istemci", "hold.jar")))
+        self.assertEqual(self.inst.set_aside_client_mods(self.CRASH)[0], [])  # nothing left: no endless restarts
+
+    def test_a_crash_without_a_report_is_traced_to_the_jar_even_inside_another_jar(self):
+        import io
+        import zipfile
+        mods = os.path.join(self.server_dir, "mods")
+        inner = io.BytesIO()
+        with zipfile.ZipFile(inner, "w") as z:
+            z.writestr("net/caff/PreLaunchChecks.class", "")
+        _archive(os.path.join(mods, "sodium.jar"), {"fabric.mod.json": '{"id": "sodium"}'})
+        with zipfile.ZipFile(os.path.join(mods, "sodium.jar"), "a") as z:
+            z.writestr("META-INF/jarjar/service.jar", inner.getvalue())
+        _archive(os.path.join(mods, "create.jar"), {"fabric.mod.json": '{"id": "create"}', "com/create/Main.class": ""})
+        trace = ("[main/WARN]: java.lang.NoClassDefFoundError: net/minecraft/client/Harmless\nat com.create.Main.x(Main.java:1)\n"
+                 'Exception in thread "main" {}\n'
+                 "at java.base/java.util.List.of(List.java:1)\n"
+                 "at LAYER SERVICE/s@1+mc1.21.1/net.caff.PreLaunchChecks.check(PreLaunchChecks.java:136)\n"
+                 "at com.create.Main.run(Main.java:5)\n")
+        self.assertEqual(self.inst.set_aside_client_mods("", trace.format("java.lang.IllegalStateException: other"))[0], [])
+        self.assertEqual(self.inst.set_aside_client_mods("", trace.format("java.lang.NoClassDefFoundError: org/lwjgl/Version"))[0],
+                         ["sodium.jar"])
+
+    def test_a_mod_broken_by_another_mods_mixin_is_not_blamed(self):
+        mods = os.path.join(self.server_dir, "mods")
+        _archive(os.path.join(mods, "create.jar"), {"fabric.mod.json": '{"id": "create"}'})
+        _archive(os.path.join(mods, "camera.jar"), {"fabric.mod.json": '{"id": "shouldersurfing"}'})
+        crash = ("-- MOD create --\nDetails:\n\tCaused by 1: x.MixinApplyError: Mixin [s.mixins.json:create.ClientMixin from mod"
+                 " shouldersurfing] from phase [DEFAULT]\n\tMod File: /C:/srv/mods/create.jar\n"
+                 "\tFailure message: Create (create) has failed to load correctly\n"
+                 "\tException message: x.ClassMetadataNotFoundException: net.minecraft.client.Minecraft\nStacktrace:\n")
+        self.assertEqual(self.inst.set_aside_client_mods(crash)[0], ["camera.jar"])
+        self.assertEqual(os.listdir(mods), ["create.jar"])
+
+    def test_older_mixin_messages_name_the_culprit_by_its_config_file(self):
+        mods = os.path.join(self.server_dir, "mods")
+        _archive(os.path.join(mods, "create.jar"), {"fabric.mod.json": '{"id": "create"}'})
+        crash = ("-- MOD create --\n\tCaused by 1: x.MixinApplyError: Mixin [{}.mixins.json:create.ClientMixin] from phase [DEFAULT]\n"
+                 "\tMod File: /C:/srv/mods/create.jar\n\tFailure message: Create (create) has failed to load correctly\n"
+                 "\t\tjava.lang.NoClassDefFoundError: net/minecraft/client/Minecraft\nStacktrace:\n")
+        self.assertEqual(self.inst.set_aside_client_mods(crash.format("unknown")), ([], []))  # nobody, never the victim
+        _archive(os.path.join(mods, "camera.jar"), {"fabric.mod.json": '{"id": "c"}', "camera.mixins.json": "{}"})
+        self.assertEqual(self.inst.set_aside_client_mods(crash.format("camera")), (["camera.jar"], []))
+
+    def _victim_and_mixins(self, *mixin_mods):
+        """victim.jar, and mods whose mixin puts client code into it (texts below are from real test servers)."""
+        utf8 = lambda s: b"\x01" + len(s).to_bytes(2, "big") + s.encode()
+        mods = os.path.join(self.server_dir, "mods")
+        _archive(os.path.join(mods, "victim.jar"), {"fabric.mod.json": '{"id": "victim"}', "bad/victim/Main.class": b"x"})
+        for name, side in mixin_mods:
+            _archive(os.path.join(mods, name + ".jar"), {
+                "fabric.mod.json": json.dumps({"id": name}), name + ".mixins.json": json.dumps({"package": name + ".mx", side: ["Mix"]}),
+                name + "/mx/Mix.class": utf8("bad.victim.Main") + utf8("net/minecraft/client/Minecraft")})
+
+    FORGE_MIXIN = ("-- MOD victim --\nDetails:\n\tMod File: /C:/srv/mods/victim.jar\n\tFailure message: victim has class loading errors\n"
+                   "\t\torg.spongepowered.asm.mixin.transformer.throwables.MixinTransformerError: An unexpected critical error was encountered\n"
+                   "\tException message: org.spongepowered.asm.mixin.throwables.ClassMetadataNotFoundException: net.minecraft.client.Minecraft\n"
+                   "Stacktrace:\n\tat x.Y.z(Y.java:1)\n")
+
+    def test_unnamed_mixin_failure_finds_the_mod_that_changed_the_victim(self):
+        self._victim_and_mixins(("badmixin", "mixins"), ("addon", "client"))  # client mixins never run on a server
+        self.assertEqual(self.inst.set_aside_client_mods(self.FORGE_MIXIN), (["badmixin.jar"], []))
+
+    def test_unnamed_mixin_failure_with_several_suspects_blames_nobody(self):
+        self._victim_and_mixins(("one", "mixins"), ("two", "mixins"))
+        self.assertEqual(self.inst.set_aside_client_mods(self.FORGE_MIXIN), ([], []))
+
+    def test_neoforge_attach_error_names_the_culprit(self):
+        self._victim_and_mixins(("badmixin", "mixins"), ("two", "mixins"))
+        crash = ("-- Mod loading issue for: victim --\n\tCaused by 1: x.MixinPreProcessorException: Attach error for badmixin.mixins.json:Mix "
+                 "from mod badmixin during activity: [Transform]\n" + self.FORGE_MIXIN.split("Details:\n")[1])
+        self.assertEqual(self.inst.set_aside_client_mods(crash), (["badmixin.jar"], []))
+
+    def test_injected_code_is_blamed_on_the_mod_named_in_it(self):
+        self._victim_and_mixins(("badmixin", "mixins"))
+        _archive(os.path.join(self.server_dir, "mods", "lazy.jar"), {"fabric.mod.json": '{"id": "lazy"}', "bad/lazy/Main.class": b"x"})
+        log = ("[main/ERROR]: Failed to start the minecraft server\njava.lang.RuntimeException: Could not execute entrypoint stage\n"
+               "Suppressed: java.lang.NoClassDefFoundError: net/minecraft/class_310\nat bad.victim.Main.handler$zza000$%sboom(Main.java:502)\n"
+               "at bad.victim.Main.work(Main.java)\nCaused by: java.lang.NoClassDefFoundError: net/minecraft/class_310\n"
+               "at bad.lazy.Main.<clinit>(Main.java:2)\n")
+        self.assertEqual(self.inst.set_aside_client_mods("", log % "badmixin$"), (["badmixin.jar"], []))
+        self.assertEqual(self.inst.set_aside_client_mods("", log % ""), (["lazy.jar"], []))  # unnamed: only the next error counts
+
+    def test_changing_only_vanilla_blocks_is_not_adding_items(self):
+        mods = self._crashing_mods()
+        _archive(os.path.join(mods, "hold.jar"),
+                 {"fabric.mod.json": '{"id": "hold_id"}', "assets/minecraft/blockstates/grass_block.json": "{}"})
+        self.assertIn("hold.jar", self.inst.set_aside_client_mods(self.CRASH)[0])
+
+    def test_a_mod_with_items_is_never_set_aside(self):
+        mods = self._crashing_mods()
+        _archive(os.path.join(mods, "hold.jar"), {"fabric.mod.json": '{"id": "hold_id"}', "data/hold/recipes/a.json": "{}"})
+        self.assertEqual(self.inst.set_aside_client_mods(self.CRASH), (["addon.jar", "emberlens.jar"], ["hold.jar"]))
+        self.assertEqual(sorted(os.listdir(mods)), ["broken.jar", "hold.jar"])
+
+    def test_a_mod_the_world_already_uses_is_never_set_aside(self):
+        import gzip
+        mods = self._crashing_mods()
+        os.makedirs(os.path.join(self.server_dir, "world"))
+        with gzip.open(os.path.join(self.server_dir, "world", "level.dat"), "wb") as f:
+            f.write(b"ModId hold_id")
+        _write(os.path.join(self.server_dir, "world", "playerdata", "a.dat"), "x")
+        self.assertEqual(self.inst.set_aside_client_mods(self.CRASH), (["addon.jar", "emberlens.jar"], ["hold.jar"]))
+        self.assertEqual(sorted(os.listdir(mods)), ["broken.jar", "hold.jar"])
+
+    def test_a_world_nobody_has_played_does_not_stop_the_repair(self):
+        import gzip
+        self._crashing_mods()
+        os.makedirs(os.path.join(self.server_dir, "world"))
+        with gzip.open(os.path.join(self.server_dir, "world", "level.dat"), "wb") as f:
+            f.write(b"ModId hold_id")  # the failed first start already wrote this
+        self.assertIn("hold.jar", self.inst.set_aside_client_mods(self.CRASH)[0])
+
+    def test_a_fabric_crash_is_traced_to_the_jar(self):
+        mods = os.path.join(self.server_dir, "mods")
+        _archive(os.path.join(mods, "zoom.jar"), {"fabric.mod.json": '{"id": "zoom"}', "bad/zoom/Main.class": ""})
+        log = ("[main/ERROR]: Failed to start the minecraft server\n"
+               "java.lang.RuntimeException: Could not execute entrypoint stage 'main' due to errors, provided by 'zoom'!\n"
+               "at net.fabricmc.loader.impl.FabricLoaderImpl.x(FabricLoaderImpl.java:1) ~[fabric-loader.jar:?]\n"
+               "Caused by: java.lang.NoClassDefFoundError: net/minecraft/class_310\n"
+               "at bad.zoom.Main.onInitialize(Main.java:2) ~[zoom.jar:?]\n")
+        self.assertEqual(self.inst.set_aside_client_mods("", log), (["zoom.jar"], []))
+
+    def test_wrong_client_label_on_a_mod_with_items_is_ignored(self):
+        import hashlib
+        mods = os.path.join(self.tmp.name, "client", "mods")
+        by_hash = {}
+        for name, extra, needs in (("tools", {"data/tools/recipes/a.json": "{}"}, "lib"), ("lib", {}, "")):
+            path = os.path.join(mods, name + ".jar")
+            _archive(path, {"fabric.mod.json": json.dumps({"id": name, "depends": {needs: "*"} if needs else {}}), **extra})
+            with open(path, "rb") as f:
+                by_hash[hashlib.sha512(f.read()).hexdigest()] = {"project_id": name, "environment": "client_only"}
+        modrinth = mock.Mock()
+        modrinth.get_versions_by_hashes.return_value = by_hash
+        self.assertEqual(find_client_only_mods(mods, os.listdir(mods), transport=modrinth), set())
+
+    def test_older_server_gets_missing_pack_folders_once_without_losing_its_files(self):
+        client = os.path.join(self.tmp.name, "client")
+        _write(os.path.join(client, "customnpcs", "clones", "Rogue.json"), "pack")
+        _write(os.path.join(client, "customnpcs", "a.json"), "pack")
+        _write(os.path.join(client, "kubejs", "deleted_by_admin.js"), "x")
+        _write(os.path.join(self.server_dir, "customnpcs", "a.json"), "mine")
+        self.assertEqual(self.inst.add_missing_pack_dirs(client), ["customnpcs"])
+        self.assertEqual((self._read("customnpcs/a.json"), self._read("customnpcs/clones/Rogue.json")), ("mine", "pack"))
+        self.assertFalse(os.path.exists(os.path.join(self.server_dir, "kubejs", "deleted_by_admin.js")))
+        self.assertEqual(self.inst.add_missing_pack_dirs(client), [])
+
+    def test_properties_saved_in_the_turkish_windows_code_page_are_read_and_kept(self):
+        from join_pack import read_server_properties
+        path = os.path.join(self.server_dir, "server.properties")
+        os.makedirs(self.server_dir, exist_ok=True)
+        with open(path, "wb") as f:
+            f.write("level-name=evim\r\nserver-port=25999\r\nresource-pack-prompt=Güneş\r\n".encode("cp1254"))
+        props = self.inst.read_properties()
+        self.assertEqual((props.level_name, str(props.server_port)), ("evim", "25999"))
+        self.assertEqual(read_server_properties(self.server_dir)["resource-pack-prompt"], "Güneş")
+        self.inst.set_whitelist_on(True)
+        self.assertTrue(self.inst.is_whitelist_on())
+        with open(path, encoding="utf-8") as f:
+            self.assertIn("resource-pack-prompt=Güneş\n", f.read())
+
+    def test_folders_of_the_player_do_not_go_to_the_server(self):
+        from server_instance import pack_dirs
+        with tempfile.TemporaryDirectory() as profile:
+            for name in ("Distant_Horizons_server_data", "figura", "essential", "emotes", "mcef-libraries", "customnpcs"):
+                os.makedirs(os.path.join(profile, name))
+            self.assertEqual(pack_dirs(profile), ["customnpcs"])
+
+    def test_a_locked_mod_leaves_the_others_in_place_too(self):
+        import server_instance
+        with tempfile.TemporaryDirectory() as server:
+            mods = os.path.join(server, "mods")
+            os.makedirs(mods)
+            for name in ("a.jar", "b.jar"):
+                with zipfile.ZipFile(os.path.join(mods, name), "w") as z:
+                    z.writestr("x", "y")
+            real, calls = os.replace, []
+
+            def second_is_locked(src, dst):
+                calls.append(src)
+                if len(calls) == 2:
+                    raise PermissionError("in use")
+                real(src, dst)
+            with mock.patch.object(server_instance, "client_mods_in_crash", return_value={"a.jar", "b.jar"}), \
+                    mock.patch("server_instance.os.replace", second_is_locked), self.assertRaises(PermissionError):
+                server_instance.ServerInstance(server).set_aside_client_mods("crash")
+            self.assertEqual(sorted(os.listdir(mods)), ["a.jar", "b.jar"])
+
+    def test_missing_or_half_updated_profile_adds_no_pack_folders(self):
+        client = os.path.join(self.tmp.name, "client")
+        self.assertEqual(self.inst.add_missing_pack_dirs(client), [])  # deleted profile: the server must still start
+        _mod(os.path.join(client, "mods", "a.jar"))
+        _mod(os.path.join(client, "mods.old_bak", "a.jar"))  # a modpack update is running
+        _write(os.path.join(client, "customnpcs", "half.json"), "x")
+        self.assertEqual(self.inst.add_missing_pack_dirs(client), [])
+        os.rename(os.path.join(client, "mods.old_bak"), os.path.join(self.tmp.name, "gone"))
+        self.assertEqual(self.inst.add_missing_pack_dirs(client), ["customnpcs"])
 
     def test_memorysweep_is_client_only(self):
         self.assertTrue(ServerInstance.is_client_only_mod("memorysweep-universal-3.0.0.jar"))

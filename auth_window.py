@@ -16,8 +16,8 @@ from PySide6.QtGui import QColor, QDesktopServices, QImage, QLinearGradient, QPa
 
 import auth_vault
 import theme_manager
+from asset_paths import asset_path
 from i18n import tx
-from particle_overlay import get_particles_dir
 from ui_components import SkinPreviewThread, park_thread
 
 
@@ -210,7 +210,7 @@ class AccountLoginDialog(QDialog):
 
     def _load_art(self, name: str) -> QPixmap:
         """A tab's picture from assets/login, faded into the window on its right side."""
-        pix = QPixmap(os.path.join(get_particles_dir(), "..", "login", f"{name}.jpg"))
+        pix = QPixmap(asset_path("login", f"{name}.jpg"))
         if pix.isNull():
             return pix
         ratio = self.devicePixelRatioF()

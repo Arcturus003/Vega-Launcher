@@ -47,6 +47,9 @@ class ServerProcessCoordinator:
         if server_thread:
             self._set_state(ServerState.STARTING)
 
+    def mark_starting(self) -> None:
+        self._set_state(ServerState.STARTING)
+
     def is_running(self) -> bool:
         if not self._thread:
             return False

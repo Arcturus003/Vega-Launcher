@@ -9,7 +9,7 @@ from PySide6.QtCore import Qt, QThread, Signal, QSize
 from PySide6.QtGui import QColor, QFontDatabase
 
 from mc_versions import extract_base_version
-from sound_manager import SoundManager
+from sound_manager import ui_sound
 from auth_vault import AuthenticationVault
 import theme_manager
 import i18n
@@ -445,17 +445,11 @@ class EditProfileDialog(QDialog):
         layout.addLayout(btn_layout)
 
     def _on_save_clicked(self):
-        try:
-            SoundManager.get_instance().play_click()
-        except Exception:
-            pass
+        ui_sound("click")
         self.accept()
 
     def _on_cancel_clicked(self):
-        try:
-            SoundManager.get_instance().play_click()
-        except Exception:
-            pass
+        ui_sound("click")
         self.reject()
 
     def _update_banner_preview(self):
@@ -520,10 +514,7 @@ class EditProfileDialog(QDialog):
     def _select_preset_banner(self, preset_key: str):
         if getattr(self, "current_banner", None) == preset_key:
             return
-        try:
-            SoundManager.get_instance().play_click()
-        except Exception:
-            pass
+        ui_sound("click")
         self.current_banner = preset_key
         self._update_banner_preview()
 
@@ -535,10 +526,7 @@ class EditProfileDialog(QDialog):
             "Images (*.png *.jpg *.jpeg *.webp)"
         )
         if file_path:
-            try:
-                SoundManager.get_instance().play_click()
-            except Exception:
-                pass
+            ui_sound("click")
             self.current_banner = file_path
             self._update_banner_preview()
 
@@ -599,10 +587,7 @@ class EditProfileDialog(QDialog):
     def _select_preset_icon(self, sym, active_btn):
         if getattr(self, "current_icon", None) == sym:
             return
-        try:
-            SoundManager.get_instance().play_click()
-        except Exception:
-            pass
+        ui_sound("click")
         self.current_icon = sym
         self.preview_lbl.setText(sym)
         self.custom_icon_input.blockSignals(True)
@@ -881,10 +866,7 @@ class AddProfileDialog(QDialog):
         if success and isinstance(profile_dict, dict):
             self.imported_data = profile_dict
             self._cleanup_workers()
-            try:
-                SoundManager.get_instance().play_levelup()
-            except Exception:
-                pass
+            ui_sound("levelup")
             self.accept()
         else:
             self.btn_do_import.setEnabled(True)
@@ -923,18 +905,12 @@ class AddProfileDialog(QDialog):
 
     def _on_save_clicked(self):
         self._cleanup_workers()
-        try:
-            SoundManager.get_instance().play_click()
-        except Exception:
-            pass
+        ui_sound("click")
         self.accept()
 
     def _on_cancel_clicked(self):
         self._cleanup_workers()
-        try:
-            SoundManager.get_instance().play_click()
-        except Exception:
-            pass
+        ui_sound("click")
         self.reject()
 
     def reject(self):
@@ -1316,11 +1292,7 @@ class VegaInstallModal(QDialog):
     def on_cancel(self):
         if not self._is_cancelled:
             self._is_cancelled = True
-            try:
-                from sound_manager import SoundManager
-                SoundManager.get_instance().play_click()
-            except Exception:
-                pass
+            ui_sound("click")
             self.cancel_btn.setEnabled(False)
             self.cancel_btn.setText(tx("Cancelling...", "İptal Ediliyor..."))
             self.status_lbl.setText(tx("Cancelling operation, please wait...", "İşlem iptal ediliyor, lütfen bekleyin..."))

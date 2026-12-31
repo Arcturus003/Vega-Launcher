@@ -47,6 +47,11 @@ class CrashFileTests(unittest.TestCase):
         _write(hs, "SIGSEGV")
         self.assertEqual(CrashAnalyzer.find_latest_crash_file(self.root), (hs, True))
 
+    def test_the_needed_java_is_named_for_every_class_version(self):
+        for version, java in (("52.0", "Java 8"), ("55.0", "Java 11"), ("66.0", "Java 22"), ("69.0", "Java 25")):
+            report = CrashAnalyzer.analyze_text(f"UnsupportedClassVersionError: (class file version {version}), up to 51.0", lang="en")
+            self.assertIn(f"{java} ", report.suggested_action)
+
     def test_crash_report_keeps_the_exception_at_the_top(self):
         body = "java.lang.UnsupportedClassVersionError: class file version 69.0\n" + "\tMod list entry\n" * 2000
         _write(os.path.join(self.root, "crash-reports", "crash-1.txt"), body)

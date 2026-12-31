@@ -6,7 +6,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QMessageBox
 import playit_agent
 from server_thread import MinecraftServerThread
-from sound_manager import SoundManager
+from sound_manager import ui_sound
 from server_process_coordinator import ServerProcessCoordinator
 from server_net import UpnpMapping, UpnpWorkerThread, close_port_upnp, UPNP_TIMEOUT_SEC
 from i18n import tx
@@ -67,11 +67,11 @@ class ServerLifecycleMixin:
             return True
         return False
 
-    def _accept_open_door(self, question: str) -> bool:
-        """Asked once per server while the port stays open, so a restart does not ask again."""
+    def _accept_open_door(self, question: str, title: str = "") -> bool:
+        """Asked once per server while the server stays reachable, so a restart does not ask again."""
         if not self._is_open_door() or self._open_door_ok_for == self.server_dir:
             return True
-        if QMessageBox.warning(self, tx("Open port (UPnP)", "Port aç (UPnP)"), playit_agent.open_door_warning() + "\n\n" + question,
+        if QMessageBox.warning(self, title or tx("Open port (UPnP)", "Port aç (UPnP)"), playit_agent.open_door_warning() + "\n\n" + question,
                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return False
         self._open_door_ok_for = self.server_dir
@@ -191,7 +191,19 @@ class ServerLifecycleMixin:
             return
         if not self._allow_start_with_open_port():
             return
-        use_playit_agent = not self._has_playit() and self._allow_playit_agent()
+        has_playit = self._has_playit()
+        if has_playit and self._refuse_log4j_hole():  # that mod opens its own tunnel as soon as the server runs
+            self.log(tx("[ERROR] The server was not started: the Playit mod in its folder would open it to the internet. Remove that "
+                        "mod or install a fixed Forge, then start again.",
+                        "[HATA] Sunucu başlatılmadı: klasöründeki Playit modu onu internete açar. Bu modu kaldır veya düzeltilmiş "
+                        "bir Forge kur, sonra yeniden başlat."))
+            return
+        if has_playit and not self._accept_open_door(
+                tx("The Playit mod in this server's folder opens it to the internet. Start the server anyway?",
+                   "Bu sunucunun klasöründeki Playit modu onu internete açar. Sunucu yine de başlatılsın mı?"), title="Playit"):
+            self.log(tx("[INFO] The server was not started.", "[BİLGİ] Sunucu başlatılmadı."))
+            return
+        use_playit_agent = not has_playit and self._allow_playit_agent()
 
         self.log(tx("[INFO] Starting server...", "[BİLGİ] Sunucu başlatılıyor..."))
         if hasattr(self, 'lbl_server_status'):
@@ -235,6 +247,7 @@ class ServerLifecycleMixin:
         
         self.server_thread.log_ready.connect(self.log)
         self.server_thread.server_stopped.connect(self.on_server_stopped)
+        self.server_thread.restarting.connect(self.on_server_restarting)
         self.server_thread.player_joined.connect(self.on_player_joined)
         self.server_thread.player_left.connect(self.on_player_left)
         
@@ -251,10 +264,7 @@ class ServerLifecycleMixin:
         self._resource_widget.setVisible(True)
         self._resource_timer.start()
         
-        try:
-            SoundManager.get_instance().play_beacon_activate()
-        except Exception:
-            pass
+        ui_sound("beacon_activate")
         self.server_thread.start()
         if use_playit_agent:
             self._start_playit_agent()
@@ -283,10 +293,7 @@ class ServerLifecycleMixin:
                 self.process_coordinator = ServerProcessCoordinator(parser=getattr(self, "console_parser", None))
             if self.process_coordinator._thread is not self.server_thread:
                 self.process_coordinator.attach_thread(self.server_thread)
-            try:
-                SoundManager.get_instance().play_beacon_deactivate()
-            except Exception:
-                pass
+            ui_sound("beacon_deactivate")
             if self.btn_stop.text() in ("Kapatmaya Zorla", "Force Stop"):
                 self._pending_restart = False
                 self.log(tx("[INFO] Force stopping server...", "[BİLGİ] Sunucu zorla kapatılıyor..."))
@@ -338,6 +345,10 @@ class ServerLifecycleMixin:
 
     def _on_stop_watchdog_timeout(self):
         if self.server_thread and self.server_thread.is_running:
+            process = getattr(self.server_thread, "process", None)
+            if process is not None and process.poll() is not None:
+                self._stop_watchdog_timer.start(5000)  # already gone; its thread may be repairing a crash to start again
+                return
             waited = time.monotonic() - getattr(self, "_stop_requested_at", 0.0)
             if not getattr(self, "_world_saved_since_stop", True):
                 # Big modpacks can take minutes to save; killing mid-save corrupts chunks, so only the user may do that
@@ -352,6 +363,21 @@ class ServerLifecycleMixin:
             # Modded servers often hang after saving; this kill is part of a normal stop, so a requested restart still happens
             self.force_kill_server(keep_restart=True)
 
+    def on_server_restarting(self):
+        """Undo what the crashed server's own "Stopping server" line began, or the stop watchdog kills the new one."""
+        if hasattr(self, '_stop_watchdog_timer'):
+            self._stop_watchdog_timer.stop()
+        self._user_stopped = False
+        self._server_is_online = False
+        self.process_coordinator.mark_starting()
+        self.lbl_server_status.setText(tx("🟡 Status: Starting...", "🟡 Durum: Başlatılıyor..."))
+        self.btn_stop.setText(tx("Stop Server", "Sunucuyu Durdur"))
+        self.btn_stop.setEnabled(True)
+        if hasattr(self, "btn_restart"):
+            self.btn_restart.setEnabled(True)
+        if hasattr(self, "_sync_status_ui"):
+            self._sync_status_ui()
+
     def on_server_stopped(self):
         if getattr(self, "_playit_thread", None):
             self._playit_thread.cancel()
@@ -363,10 +389,7 @@ class ServerLifecycleMixin:
                 self.log(
                     tx("\n[WARNING] Server crashed unexpectedly! Please check the logs.\n", "\n[UYARI] Sunucu beklenmedik şekilde çöktü! Lütfen logları kontrol edin.\n")
                 )
-            try:
-                SoundManager.get_instance().play_error()
-            except Exception:
-                pass
+            ui_sound("error")
         self._user_stopped = False
         self.log(tx("[INFO] Server stopped.", "[BİLGİ] Sunucu kapandı."))
         self.lbl_server_status.setText(tx("🔴 Status: Offline", "🔴 Durum: Kapalı"))

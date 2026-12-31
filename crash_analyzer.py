@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from i18n import tx
+from sound_manager import ui_sound
 from ui_components import park_thread, safe_open_path
 
 
@@ -50,14 +51,6 @@ class CrashAnalyzer:
     Parses crash-reports, latest.log, and JVM logs to pinpoint conflicting
     mods, missing dependencies, Java version mismatches, and memory exhaustion.
     """
-
-    JAVA_CLASS_VERSION_MAP = {
-        "69.0": "Java 25",
-        "65.0": "Java 21",
-        "61.0": "Java 17",
-        "60.0": "Java 16",
-        "52.0": "Java 8",
-    }
 
     # "create.mixins.json", "create.mixins.common.json" or, written the other way round, "mixins.oculus.json"
     _RE_MIXIN_CONFIG = re.compile(
@@ -220,7 +213,7 @@ class CrashAnalyzer:
         class_ver_match = re.search(r"class file version (\d+\.\d+)", content)
         if "UnsupportedClassVersionError" in content or class_ver_match:
             target_class = class_ver_match.group(1) if class_ver_match else "higher"
-            req_java = cls.JAVA_CLASS_VERSION_MAP.get(target_class, "Java 17 / 21")
+            req_java = f"Java {int(float(target_class)) - 44}" if class_ver_match else tx("a newer Java", "daha yeni bir Java", lang)
             return CrashReport(
                 exit_code=exit_code,
                 title=tx("Incompatible Java Version", "Uyumsuz Java Sürümü", lang),
@@ -717,11 +710,7 @@ class VegaCrashDetectiveModal(QDialog):
     def _on_disable_culprit_clicked(self):
         ok, res = CrashAnalyzer.disable_culprit_mod(self.report)
         if ok:
-            try:
-                from sound_manager import SoundManager
-                SoundManager.get_instance().play_levelup()
-            except Exception:
-                pass
+            ui_sound("levelup")
             if hasattr(self, "fix_btn"):
                 self.fix_btn.setEnabled(False)
                 self.fix_btn.setText(tx("✓ Disabled", "✓ Devre Dışı Bırakıldı"))
@@ -774,11 +763,7 @@ class VegaCrashDetectiveModal(QDialog):
             f"{CrashAnalyzer.sanitize_log(self.report.raw_log)}\n"  # pasted into chats; no names or tokens
         )
         QApplication.clipboard().setText(txt)
-        try:
-            from sound_manager import SoundManager
-            SoundManager.get_instance().play_pop()
-        except Exception:
-            pass
+        ui_sound("pop")
         QMessageBox.information(self, tx("Copied", "Kopyalandı"), tx("Report copied to clipboard!", "Rapor panoya kopyalandı!"))
 
     def _on_open_folder_clicked(self):

@@ -375,6 +375,34 @@ class EngineInstallDialogTests(unittest.TestCase):
         self.main.update_profile_runtime.assert_called_once_with("p", "fabric-loader-0.16.10-1.21.1", "fabric")
         d.deleteLater()
 
+    def test_cancel_stops_a_running_install_and_the_window_can_be_used_again(self):
+        from engine_installer import EngineInstallDialog
+        for finished_anyway in (False, True):  # the install may end just before it sees Cancel
+            with self.subTest(finished_anyway=finished_anyway), \
+                    mock.patch("engine_installer.RuntimeInstallThread") as thread_cls, \
+                    mock.patch("engine_installer.QMessageBox") as box, mock.patch("sound_manager.SoundManager.get_instance"):
+                d = EngineInstallDialog({"name": "P", "version": "1.21.1", "loader": "fabric"}, "p", self.main)
+                self.addCleanup(d.deleteLater)
+                d.show()
+                d.start_install()
+                d.reject()  # Esc or the X must not throw a long install away
+                thread_cls.return_value.cancel.assert_not_called()
+                box.warning.assert_called_once()
+                d.cancel_btn.click()
+                thread_cls.return_value.cancel.assert_called_once()
+                self.assertFalse(d.cancel_btn.isEnabled())
+                self.assertTrue(d.isVisible())  # until the installer has really stopped
+                d.on_install_finished(finished_anyway, "fabric-loader-0.16.10-1.21.1")
+                box.critical.assert_not_called()  # cancelling is no error
+                self.main.update_profile_runtime.assert_not_called()
+                self.assertTrue(d.install_btn.isEnabled() and d.cancel_btn.isEnabled() and d.engine_combo.isEnabled())
+                self.assertEqual((d.cancel_btn.text(), d.status_lbl.text()), ("İptal", "Kurulum iptal edildi."))
+                d.start_install()
+                d.on_install_finished(False, "no net")  # the next failure is a real one again
+                box.critical.assert_called_once()
+                d.cancel_btn.click()  # nothing is running: closes the window
+                self.assertFalse(d.isVisible())
+
     def test_runtime_install_thread_reports_result(self):
         from runtime_provisioner import RuntimeInstallThread, RuntimeSpec
         prov = mock.Mock()

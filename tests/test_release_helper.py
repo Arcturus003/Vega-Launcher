@@ -102,6 +102,19 @@ class TestReleaseHelperValidation(unittest.TestCase):
             self.assertEqual(release_helper.get_current_version(tmp), "3.0.4")
             self.assertEqual(release_helper.get_setup_iss_metadata(tmp)["version"], "3.0.4")
 
+    def test_a_bump_whose_tests_fail_does_not_skip_a_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._write_project(tmp)
+            with patch("release_helper.PROJECT_ROOT", tmp), patch("release_helper.validate_version_and_whatsnew"), \
+                    patch("release_helper.run_preflight_checks", side_effect=RuntimeError("test failed")) as tests, \
+                    patch("release_helper.build_installer", return_value="x.exe"):
+                with self.assertRaises(RuntimeError):
+                    release_helper.main(["--bump", "patch"])
+                self.assertEqual(release_helper.get_current_version(tmp), "3.0.4")
+                tests.side_effect = None
+                release_helper.main(["--bump", "patch"])
+            self.assertEqual(release_helper.get_current_version(tmp), "3.0.5")
+
     def test_publish_refuses_an_installer_older_than_its_sources(self):
         with tempfile.TemporaryDirectory() as tmp:
             self._write_project(tmp)

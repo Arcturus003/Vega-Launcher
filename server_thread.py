@@ -1,11 +1,13 @@
 import subprocess
 import os
+import time
 from PySide6.QtCore import QThread, Signal
 from i18n import tx
 
 class MinecraftServerThread(QThread):
     log_ready = Signal(str)
     server_stopped = Signal()
+    restarting = Signal()  # a failed start was repaired; the same thread starts the server again
     player_joined = Signal(str)
     player_left = Signal(str)
 
@@ -62,20 +64,29 @@ class MinecraftServerThread(QThread):
         return None
 
     def _resolve_java_executable(self) -> str:
+        """The Java this server needs, downloaded when the computer has none that fits."""
         try:
             from java_provisioner import DEFAULT_JAVA_PROVISIONER
             from runtime_provisioner import RuntimeProvisioner
             from mod_metadata import mods_min_java
             spec = RuntimeProvisioner.detect_server_runtime(self.server_dir)
-            _req, resolved = DEFAULT_JAVA_PROVISIONER.resolve_java_runtime(
+            needed, resolved = DEFAULT_JAVA_PROVISIONER.resolve_java_runtime(
                 mc_version=spec.mc_version,
                 custom_java=self.java_path if (self.java_path and os.path.exists(self.java_path)) else None,
-                min_major=mods_min_java(os.path.join(self.server_dir, "mods")),
+                # only Fabric and Quilt read this entry; a jar for several loaders carries it on Forge too
+                min_major=mods_min_java(os.path.join(self.server_dir, "mods")) if spec.loader in ("fabric", "quilt") else 0,
             )
+            if not resolved and spec.mc_version and not self._stop_requested:
+                self.log_ready.emit(tx(f"[INFO] This server needs Java {needed}. Downloading it, please wait...",
+                                       f"[BİLGİ] Bu sunucu Java {needed} istiyor. İndiriliyor, lütfen bekleyin...", self.lang))
+                resolved = DEFAULT_JAVA_PROVISIONER.download_and_install_temurin(
+                    needed, is_cancelled=lambda: self._stop_requested, lang=self.lang)
             if resolved:
                 return resolved
-        except Exception:
-            pass
+        except Exception as e:
+            if not self._stop_requested:
+                self.log_ready.emit(tx(f"[WARNING] The right Java could not be prepared: {e}",
+                                       f"[UYARI] Doğru Java hazırlanamadı: {e}", self.lang))
         if self.java_path and os.path.exists(self.java_path):
             return self.java_path
         return "java"
@@ -118,6 +129,45 @@ class MinecraftServerThread(QThread):
                     self.lang,
                 ))
 
+    def _set_aside_client_mods(self, since: float) -> bool:
+        """After a failed start: True when client-only mods were moved out of the way and another try makes sense."""
+        if self._stop_requested:
+            return False
+        try:
+            from crash_analyzer import CrashAnalyzer
+            from server_instance import CLIENT_MODS_DIR, ServerInstance
+            found = CrashAnalyzer.find_latest_crash_file(self.server_dir, since=since - 2)  # file times are coarser
+            report = ""
+            if found and found[1]:
+                with open(found[0], encoding="utf-8", errors="replace") as f:
+                    report = f.read()
+            moved, kept = ServerInstance(self.server_dir).set_aside_client_mods(report, "\n".join(self._parser.history))
+        except Exception as e:
+            self.log_ready.emit(tx(f"[WARN] The crash could not be repaired automatically: {e}",
+                                   f"[UYARI] Çökme otomatik onarılamadı: {e}", self.lang))
+            return False
+        if kept:
+            names = ", ".join(kept)
+            self.log_ready.emit(tx(
+                f"[WARN] These mods crash the server but were left in place, because they add items or your world uses them: "
+                f"{names}. Removing them would delete their blocks. Try another version of the mod.",
+                f"[UYARI] Şu modlar sunucuyu çökertiyor ama yerinde bırakıldı, çünkü eşya ekliyorlar veya dünyan onları "
+                f"kullanıyor: {names}. Çıkarılırlarsa blokları silinir. Modun başka bir sürümünü dene.", self.lang))
+        if not moved:
+            return False
+        names = ", ".join(moved)
+        self.log_ready.emit(tx(
+            f"[INFO] These mods only work on a player's computer, so they were moved to the server's '{CLIENT_MODS_DIR}' folder: "
+            f"{names}. They stay in your game profile.",
+            f"[BİLGİ] Şu modlar yalnızca oyuncunun bilgisayarında çalışıyor, bu yüzden sunucudaki '{CLIENT_MODS_DIR}' klasörüne "
+            f"taşındı: {names}. Oyun profilinde duruyorlar.", self.lang))
+        if self._stop_requested:  # Stop was pressed during the repair
+            return False
+        self.log_ready.emit(tx("[INFO] Starting the server again...", "[BİLGİ] Sunucu yeniden başlatılıyor...", self.lang))
+        self._parser.reset()
+        self.restarting.emit()
+        return True
+
     def run(self):
         self.is_running = True
         if self.sync_client_path:
@@ -132,6 +182,16 @@ class MinecraftServerThread(QThread):
                             self.lang,
                         )
                     )
+                try:
+                    new_dirs = ServerInstance(self.server_dir).add_missing_pack_dirs(self.sync_client_path)
+                except OSError as e:  # unlike missing mods, this cannot damage the world; the next start tries again
+                    new_dirs = []
+                    self.log_ready.emit(tx(f"[WARN] Some modpack folders could not be added: {str(e)[:300]}",
+                                           f"[UYARI] Bazı modpack klasörleri eklenemedi: {str(e)[:300]}", self.lang))
+                if new_dirs:
+                    names = ", ".join(new_dirs)
+                    self.log_ready.emit(tx(f"[INFO] Missing modpack folders were added: {names}",
+                                           f"[BİLGİ] Eksik modpack klasörleri eklendi: {names}", self.lang))
                 if diff.failed:
                     names = ", ".join(diff.failed)
                     raise OSError(tx(f"these mods could not be copied: {names}", f"şu modlar kopyalanamadı: {names}", self.lang))
@@ -176,83 +236,89 @@ class MinecraftServerThread(QThread):
 
         exit_code = 0
         try:
-            if self._stop_requested:  # Stop was pressed while mods were being copied
-                return
-            self.process = subprocess.Popen(
-                cmd,
-                cwd=self.server_dir,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                stdin=subprocess.PIPE,
-                text=True,
-                encoding='utf-8',
-                errors='replace',
-                bufsize=1,
-                env=self._launch_env(cmd, java_exe),
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            )
-            if self._stop_requested:
-                self.stop_server()  # pressed while the process was being created
+            while True:
+                if self._stop_requested:  # Stop was pressed while mods were being copied
+                    return
+                played, started = False, time.time()
+                self.process = subprocess.Popen(
+                    cmd,
+                    cwd=self.server_dir,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    stdin=subprocess.PIPE,
+                    text=True,
+                    encoding='utf-8',
+                    errors='replace',
+                    bufsize=1,
+                    env=self._launch_env(cmd, java_exe),
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                )
+                if self._stop_requested:
+                    self.stop_server()  # pressed while the process was being created
 
-            import webbrowser
+                import webbrowser
             
-            for line in iter(self.process.stdout.readline, ''):
-                if line:
-                    clean_line = line.strip()
-                    self.log_ready.emit(clean_line)
-                    events = self._parser.feed_line(clean_line)
-                    for ev in events:
-                        if ev.event_type == "player_joined" and ev.data:
-                            self.player_joined.emit(ev.data)
-                        elif ev.event_type == "player_left" and ev.data:
-                            self.player_left.emit(ev.data)
-                        elif ev.event_type == "start_failed":
-                            loader_issue = self._parser.outdated_loader()
-                            blamed = ", ".join(self._parser.failing_mods())
-                            if loader_issue:
-                                loader_name, mod_name, needed = loader_issue
-                                self.log_ready.emit(tx(
-                                    f"[ERROR] Server software ({loader_name}) is out of date: mod '{mod_name}' requires {loader_name} {needed}. "
-                                    f"Use 'Change Software' to reinstall {loader_name} for this Minecraft version, then start again.",
-                                    f"[HATA] Sunucu yazılımı ({loader_name}) eski kaldı: '{mod_name}' modu {loader_name} {needed} istiyor. "
-                                    f"Çözüm: 'Yazılım Değiştir' ile aynı Minecraft sürümü için {loader_name} motorunu yeniden kurup güncelleyin, ardından tekrar başlatın.",
-                                    self.lang))
-                            elif blamed:
-                                self.log_ready.emit(tx(
-                                    f"[ERROR] The server could not start because of: {blamed}. Remove or update these mods in the "
-                                    "Mods / Plugins tab (a mod that only works on the client can stay in your game profile), then start again.",
-                                    f"[HATA] Sunucu şu mod(lar) yüzünden başlatılamadı: {blamed}. Bu modları Modlar / Eklentiler sekmesinden "
-                                    "kaldırın veya güncelleyin (yalnızca istemcide çalışan bir mod oyun profilinizde kalabilir), sonra tekrar başlatın.",
-                                    self.lang))
-                            else:
-                                self.log_ready.emit(tx(
-                                    "[ERROR] The server could not start; the reason is in the lines above (usually a mod). Closing it.",
-                                    "[HATA] Sunucu başlatılamadı; sebebi yukarıdaki satırlarda (genelde bir mod). Kapatılıyor.", self.lang))
-                            import threading
-                            proc = self.process
-                            killer = threading.Timer(10, lambda: proc.poll() is None and self.kill_process_tree())
-                            killer.daemon = True  # never holds the app open on exit
-                            killer.start()
-                        elif ev.event_type == "claim_url" and ev.data:
-                            claim_url = ev.data
-                            if claim_url not in self.opened_claim_links:
-                                self.opened_claim_links.add(claim_url)
-                                webbrowser.open(claim_url)
-                                self.log_ready.emit(
-                                    tx("[SYSTEM] Playit.gg verification link opened automatically in your browser!", "[SİSTEM] Playit.gg doğrulama linki tarayıcınızda otomatik açıldı!", self.lang)
-                                )
-                        elif ev.event_type == "playit_ip" and ev.data:
-                            if getattr(self, 'playit_ip', None) != ev.data:
-                                self.playit_ip = ev.data
-                                self.log_ready.emit(
-                                    tx(f"\n==========================================================\n[SYSTEM] IP ADDRESS FOR YOUR FRIENDS TO CONNECT:\n   IP: {self.playit_ip}\n==========================================================\n", f"\n==========================================================\n[SİSTEM] ARKADAŞLARINIZIN BAĞLANACAĞI IP ADRESİ:\n   IP: {self.playit_ip}\n==========================================================\n", self.lang)
-                                )
+                for line in iter(self.process.stdout.readline, ''):
+                    if line:
+                        clean_line = line.strip()
+                        self.log_ready.emit(clean_line)
+                        events = self._parser.feed_line(clean_line)
+                        for ev in events:
+                            if ev.event_type == "player_joined" and ev.data:
+                                played = True
+                                self.player_joined.emit(ev.data)
+                            elif ev.event_type == "player_left" and ev.data:
+                                self.player_left.emit(ev.data)
+                            elif ev.event_type == "start_failed":
+                                loader_issue = self._parser.outdated_loader()
+                                blamed = ", ".join(self._parser.failing_mods())
+                                if loader_issue:
+                                    loader_name, mod_name, needed = loader_issue
+                                    self.log_ready.emit(tx(
+                                        f"[ERROR] Server software ({loader_name}) is out of date: mod '{mod_name}' requires {loader_name} {needed}. "
+                                        f"Use 'Change Software' to reinstall {loader_name} for this Minecraft version, then start again.",
+                                        f"[HATA] Sunucu yazılımı ({loader_name}) eski kaldı: '{mod_name}' modu {loader_name} {needed} istiyor. "
+                                        f"Çözüm: 'Yazılım Değiştir' ile aynı Minecraft sürümü için {loader_name} motorunu yeniden kurup güncelleyin, ardından tekrar başlatın.",
+                                        self.lang))
+                                elif blamed:
+                                    self.log_ready.emit(tx(
+                                        f"[ERROR] The server could not start because of: {blamed}. Remove or update these mods in the "
+                                        "Mods / Plugins tab (a mod that only works on the client can stay in your game profile), then start again.",
+                                        f"[HATA] Sunucu şu mod(lar) yüzünden başlatılamadı: {blamed}. Bu modları Modlar / Eklentiler sekmesinden "
+                                        "kaldırın veya güncelleyin (yalnızca istemcide çalışan bir mod oyun profilinizde kalabilir), sonra tekrar başlatın.",
+                                        self.lang))
+                                else:
+                                    self.log_ready.emit(tx(
+                                        "[ERROR] The server could not start; the reason is in the lines above (usually a mod). Closing it.",
+                                        "[HATA] Sunucu başlatılamadı; sebebi yukarıdaki satırlarda (genelde bir mod). Kapatılıyor.", self.lang))
+                                import threading
+                                proc = self.process
+                                killer = threading.Timer(10, lambda: proc.poll() is None and self._kill_tree())
+                                killer.daemon = True  # never holds the app open on exit
+                                killer.start()
+                            elif ev.event_type == "claim_url" and ev.data:
+                                claim_url = ev.data
+                                if claim_url not in self.opened_claim_links:
+                                    self.opened_claim_links.add(claim_url)
+                                    webbrowser.open(claim_url)
+                                    self.log_ready.emit(
+                                        tx("[SYSTEM] Playit.gg verification link opened automatically in your browser!", "[SİSTEM] Playit.gg doğrulama linki tarayıcınızda otomatik açıldı!", self.lang)
+                                    )
+                            elif ev.event_type == "playit_ip" and ev.data:
+                                if getattr(self, 'playit_ip', None) != ev.data:
+                                    self.playit_ip = ev.data
+                                    self.log_ready.emit(
+                                        tx(f"\n==========================================================\n[SYSTEM] IP ADDRESS FOR YOUR FRIENDS TO CONNECT:\n   IP: {self.playit_ip}\n==========================================================\n", f"\n==========================================================\n[SİSTEM] ARKADAŞLARINIZIN BAĞLANACAĞI IP ADRESİ:\n   IP: {self.playit_ip}\n==========================================================\n", self.lang)
+                                    )
                             
-            try:
-                exit_code = self.process.wait(timeout=5) or 0
-            except subprocess.TimeoutExpired:
-                self.kill_process_tree()
-                exit_code = -1
+                try:
+                    exit_code = self.process.wait(timeout=5) or 0
+                except subprocess.TimeoutExpired:
+                    self._kill_tree()
+                    exit_code = -1
+                # Some mods crash right after "Done", so being online proves nothing; a played session is never repeated
+                if played or not self._set_aside_client_mods(started):
+                    break
         except Exception as e:
             exit_code = 1
             self.log_ready.emit(tx(f"[ERROR] Could not start server: {e}", f"[HATA] Sunucu başlatılamadı: {e}", self.lang))
@@ -293,6 +359,9 @@ class MinecraftServerThread(QThread):
     def kill_process_tree(self):
         """Forcefully and cleanly kill the process tree on Windows/POSIX."""
         self._stop_requested = True
+        self._kill_tree()
+
+    def _kill_tree(self):
         if self.process:
             try:
                 import os

@@ -2,7 +2,7 @@ import os
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QLabel, QComboBox, 
                                QPushButton, QProgressBar, QMessageBox)
-from sound_manager import SoundManager
+from sound_manager import ui_sound
 from prism_meta_provider import DEFAULT_META_PROVIDER, MetaFetchWorker
 from mc_versions import parse_mc_semver
 from runtime_provisioner import RuntimeProvisioner, DEFAULT_PROVISIONER
@@ -22,13 +22,15 @@ class ServerDownloadThread(QThread):
     log_msg = Signal(str)
     finished_dl = Signal(bool)
 
-    def __init__(self, software, version, target_path, parent=None, provisioner: RuntimeProvisioner = None, lang: str = "tr"):
+    def __init__(self, software, version, target_path, parent=None, provisioner: RuntimeProvisioner = None, lang: str = "tr",
+                 loader_version=None):
         super().__init__(parent)
         self.software = software
         self.version = version
         self.target_path = target_path
         self.provisioner = provisioner or DEFAULT_PROVISIONER
         self.lang = lang
+        self.loader_version = loader_version
         self.is_downloading = False
 
     def run(self):
@@ -43,6 +45,7 @@ class ServerDownloadThread(QThread):
                 on_log=self.log_msg.emit,
                 is_cancelled=lambda: not self.is_downloading,
                 lang=self.lang,
+                loader_version=self.loader_version,
             )
             self.finished_dl.emit(True)
         except Exception as e:
@@ -52,11 +55,12 @@ class ServerDownloadThread(QThread):
             self.is_downloading = False
 
 class ServerSoftwareDialog(QDialog):
-    def __init__(self, parent=None, server_dir=None, auto_software=None, auto_version=None):
+    def __init__(self, parent=None, server_dir=None, auto_software=None, auto_version=None, profile_engine=None):
         super().__init__(parent)
         from PySide6.QtCore import Qt
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.server_dir = server_dir
+        self._profile_engine = profile_engine  # the client profile's engine id: its mods are tested with that build
         self.dl_thread = None
         self._version_thread = None
         self._fixed_version = bool(auto_version)
@@ -212,11 +216,7 @@ class ServerSoftwareDialog(QDialog):
         if not self._confirm_risky_switch(self.combo_version.currentText()):
             return
 
-        try:
-            from sound_manager import SoundManager
-            SoundManager.get_instance().play_click()
-        except Exception:
-            pass
+        ui_sound("click")
 
         software = self.combo_software.currentText()
         version = self.combo_version.currentText()
@@ -226,7 +226,8 @@ class ServerSoftwareDialog(QDialog):
         self.lbl_status.setText(tx(f"Downloading {software} {version}...", f"{software} {version} indiriliyor..."))
         self.progress.setValue(0)
         
-        self.dl_thread = ServerDownloadThread(software, version, target_jar, parent=None, lang=self.lang)
+        self.dl_thread = ServerDownloadThread(software, version, target_jar, parent=None, lang=self.lang,
+                                              loader_version=RuntimeProvisioner.loader_build(software, version, self._profile_engine))
         
         _keep_thread(self.dl_thread, self.parent())
         self.dl_thread.progress.connect(self._on_progress)
@@ -246,14 +247,7 @@ class ServerSoftwareDialog(QDialog):
         if success:
             self.progress.setValue(100)
         self.btn_install.setEnabled(True)
-        try:
-            from sound_manager import SoundManager
-            if success:
-                SoundManager.get_instance().play_levelup()
-            else:
-                SoundManager.get_instance().play_error()
-        except Exception:
-            pass
+        ui_sound("levelup" if success else "error")
         if success:
             QMessageBox.information(
                 self,
@@ -266,6 +260,6 @@ class ServerSoftwareDialog(QDialog):
                 QMessageBox.warning(
                     self,
                     tx("Error", "Hata"),
-                    tx("Installation failed or unsupported software.", "Kurulum başarısız oldu veya desteklenmeyen yazılım.")
+                    self.lbl_status.text() or tx("Installation failed or unsupported software.", "Kurulum başarısız oldu veya desteklenmeyen yazılım.")
                 )
                 self.reject()

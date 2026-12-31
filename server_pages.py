@@ -2,7 +2,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton, Q
                                QPlainTextEdit, QLineEdit, QComboBox, QListWidget, QCheckBox,
                                QProgressBar, QFrame, QSizePolicy, QScrollArea)
 from PySide6.QtCore import Qt, QTimer, QObject, QEvent
-from sound_manager import SoundManager
+from sound_manager import ui_sound
 from i18n import tx
 
 
@@ -327,14 +327,9 @@ class ServerPagesMixin:
 
                 def _handle_click(event):
                     if event.button() == Qt.LeftButton:
-                        try:
-                            if sound_type == "pop":
-                                SoundManager.get_instance().play_pop()
-                            else:
-                                self._shortcut_teleport_nav = True
-                                SoundManager.get_instance().play_teleport()
-                        except Exception:
-                            pass
+                        if sound_type != "pop":
+                            self._shortcut_teleport_nav = True
+                        ui_sound("pop" if sound_type == "pop" else "teleport")
                         on_click()
                         self._shortcut_teleport_nav = False
 
@@ -536,10 +531,7 @@ class ServerPagesMixin:
 
         def _on_addr_click(event):
             if event.button() == Qt.LeftButton:
-                try:
-                    SoundManager.get_instance().play_pop()
-                except Exception:
-                    pass
+                ui_sound("pop")
                 self.copy_server_address()
 
         self.lbl_card_address.mousePressEvent = _on_addr_click
@@ -572,10 +564,7 @@ class ServerPagesMixin:
 
         def _on_ext_addr_click(event):
             if event.button() == Qt.LeftButton and getattr(self, "_active_upnp_mapping", None):
-                try:
-                    SoundManager.get_instance().play_pop()
-                except Exception:
-                    pass
+                ui_sound("pop")
                 self.copy_external_address()
 
         self.lbl_external_address.mousePressEvent = _on_ext_addr_click
@@ -645,10 +634,7 @@ class ServerPagesMixin:
         def _on_sw_click(event):
             if event.button() == Qt.LeftButton:
                 self._shortcut_teleport_nav = True
-                try:
-                    SoundManager.get_instance().play_teleport()
-                except Exception:
-                    pass
+                ui_sound("teleport")
                 self.tab_bar.setCurrentRow(2)
                 self._shortcut_teleport_nav = False
 
@@ -691,10 +677,7 @@ class ServerPagesMixin:
         def _on_cnt_click(event):
             if event.button() == Qt.LeftButton:
                 self._shortcut_teleport_nav = True
-                try:
-                    SoundManager.get_instance().play_teleport()
-                except Exception:
-                    pass
+                ui_sound("teleport")
                 self.tab_bar.setCurrentRow(5)
                 self._shortcut_teleport_nav = False
 
@@ -812,10 +795,7 @@ class ServerPagesMixin:
 
         def _on_all_players(checked=False):
             self._shortcut_teleport_nav = True
-            try:
-                SoundManager.get_instance().play_teleport()
-            except Exception:
-                pass
+            ui_sound("teleport")
             self.tab_bar.setCurrentRow(3)
             self._shortcut_teleport_nav = False
 
@@ -889,10 +869,7 @@ class ServerPagesMixin:
 
         def _on_goto_console(checked=False):
             self._shortcut_teleport_nav = True
-            try:
-                SoundManager.get_instance().play_teleport()
-            except Exception:
-                pass
+            ui_sound("teleport")
             self.tab_bar.setCurrentRow(1)
             self._shortcut_teleport_nav = False
 

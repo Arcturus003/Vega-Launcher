@@ -1,15 +1,19 @@
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
 import urllib.request
+from concurrent.futures import Future, wait as wait_futures
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from functools import cmp_to_key
 from pathlib import Path
@@ -23,6 +27,7 @@ from java_provisioner import DEFAULT_JAVA_PROVISIONER
 from i18n import tx
 from mod_compat import compare_versions
 from net import requests, save_response
+from profile_store import replace_file
 
 
 def get_required_jvm_info(mc_version: Optional[str], mc_dir: Optional[str] = None) -> tuple[str, int]:
@@ -159,6 +164,7 @@ def ensure_safe_natives_extraction() -> None:
         pass
     _ensure_default_http_timeout()
     _retry_library_downloads()
+    _check_engine_steps()
     _skip_chmod_on_windows()
 
 
@@ -168,6 +174,179 @@ def _skip_chmod_on_windows() -> None:
     if os.name == "nt":
         import minecraft_launcher_lib.runtime as rt
         rt.subprocess = SimpleNamespace(run=lambda *args, **kwargs: None)  # chmod is that module's only use of it
+
+
+def _installer_download_failed(output: str) -> bool:
+    """The output of a failed engine installer says that a download failed (NeoForge and Quilt print only Java's own network
+    error, Fabric "Request to ... failed"). "Processor failed" after it: it got past the downloads, the earlier error was a mirror it did not need."""
+    hits = re.findall(r"(?i)(processor failed)|failed to (?:download|establish connection)|download.* failed"
+                      r"|request to \S+ .*failed|java\.net\.[\w.]+Exception|SSL\w*Exception", output)
+    return bool(hits) and not hits[-1]
+
+
+class _Cancelled(Exception):
+    pass
+
+
+def _stop_if_cancelled() -> None:
+    if getattr(_engine_request, "cancelled", lambda: False)():
+        raise _Cancelled(tx("Download cancelled by user.", "İndirme kullanıcı tarafından iptal edildi."))
+
+
+def _pause(seconds: int) -> None:
+    for _ in range(seconds * 10):
+        _stop_if_cancelled()
+        time.sleep(0.1)
+
+
+def _unless_cancelled(func: Callable):
+    """func(), which may block for long (a silent server), without making Cancel wait for it."""
+    if not hasattr(_engine_request, "cancelled"):
+        return func()
+    future = Future()
+
+    def work():
+        try:
+            future.set_result(func())
+        except BaseException as e:
+            future.set_exception(e)
+    threading.Thread(target=work, daemon=True).start()
+    while not wait_futures([future], timeout=0.2).done:
+        _stop_if_cancelled()
+    return future.result()
+
+
+def _copy_unless_cancelled(source, target) -> None:
+    while chunk := _unless_cancelled(lambda: source.read(1 << 16)):
+        _stop_if_cancelled()
+        target.write(chunk)
+
+
+def run_cancellable(command, cwd=None, startupinfo=None, timeout: Optional[float] = None,
+                    on_line: Optional[Callable[[str], None]] = None) -> subprocess.CompletedProcess:
+    """subprocess.run for the programs of an engine install; Cancel ends the program at once, even while it prints nothing.
+    `on_line` gets each line of output, in the caller's thread."""
+    give_up_at = time.monotonic() + timeout if timeout else float("inf")
+    process = subprocess.Popen(command, cwd=cwd, startupinfo=startupinfo, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               text=True, encoding="utf-8", errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    lines: list[str] = []
+
+    def read():
+        with process.stdout:
+            lines.extend(process.stdout)
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    shown = 0
+    try:
+        while True:
+            reader.join(0.2)
+            running = reader.is_alive()
+            if not running:
+                try:
+                    process.wait(0.2)
+                except subprocess.TimeoutExpired:  # closed its output but still works
+                    running = True
+            if on_line:
+                for shown, line in enumerate(lines[shown:], shown + 1):
+                    on_line(line)
+            if not running:
+                return subprocess.CompletedProcess(command, process.returncode, "".join(lines))
+            _stop_if_cancelled()
+            if time.monotonic() > give_up_at:
+                raise subprocess.TimeoutExpired(command, timeout)
+    except BaseException:
+        try:
+            if os.name == "nt":  # with its children: some java.exe files only start another one
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True,
+                               creationflags=subprocess.CREATE_NO_WINDOW)
+        finally:
+            process.kill()
+            process.wait()
+        raise
+
+
+def _run_engine_step(command, cwd=None, startupinfo=None, **_):
+    """One Java program of a client engine install. Some of them download files themselves."""
+    for wait in (2, 5, None):
+        done = run_cancellable(command, cwd, startupinfo)
+        if done.returncode == 0:
+            return done
+        if not _installer_download_failed(done.stdout):
+            tail = " | ".join(line.strip() for line in done.stdout.splitlines()[-3:])[-300:]
+            raise RuntimeError(tx(f"A step of the installation failed (Code: {done.returncode}): {tail}",
+                                  f"Kurulumun bir adımı başarısız oldu (Kod: {done.returncode}): {tail}"))
+        if wait is not None:
+            _pause(wait)
+    raise RuntimeError(tx("A file could not be downloaded. Check your internet connection and try again later.",
+                          "Bir dosya indirilemedi. İnternetini kontrol edip biraz sonra yeniden dene."))
+
+
+def _check_engine_steps() -> None:
+    """minecraft_launcher_lib ignores the result of Forge's install steps: one dropped download left a Forge that counted
+    as installed but could not start. The installers of the other engines ran only once."""
+    from minecraft_launcher_lib import fabric, forge, quilt
+    from minecraft_launcher_lib.mod_loader import _neoforge
+    for module in (forge, _neoforge, fabric, quilt):
+        module.subprocess = SimpleNamespace(run=_run_engine_step, PIPE=subprocess.PIPE)
+
+
+def _file_stamp(path: str):
+    try:
+        info = os.stat(path)
+        return info.st_mtime_ns, info.st_size
+    except OSError:
+        return None
+
+
+@contextmanager
+def _keep_shared_files(mc_dir: str, mc_version: str):
+    """Every Forge/NeoForge install writes the patched game files again that all installed versions for the same Minecraft
+    start with. When it is cancelled or fails halfway, the old files come back."""
+    libraries = os.path.join(mc_dir, "libraries")
+    files = []
+    for group in ("net/minecraft/client", "de/oceanlabs/mcp/mcp_config", "net/neoforged/neoform",
+                  "net/minecraftforge/forge", "net/neoforged/neoforge"):
+        folder = os.path.join(libraries, *group.split("/"))
+        for version in os.listdir(folder) if os.path.isdir(folder) else []:
+            if version.split("-")[0] == mc_version or mc_versions.extract_base_version(f"neoforge-{version}", default=None) == mc_version:
+                files += [os.path.join(d, name) for d, _, names in os.walk(os.path.join(folder, version)) for name in names]
+    with tempfile.TemporaryDirectory(prefix="vega_engine_") as backup:
+        saved = [(path, shutil.copy2(path, os.path.join(backup, str(i))), _file_stamp(path)) for i, path in enumerate(files)]
+        try:
+            yield
+        except BaseException:
+            for path, copy, before in saved:
+                if _file_stamp(path) != before:
+                    try:
+                        shutil.copy2(copy, path + ".part")
+                        os.replace(path + ".part", path)
+                    except OSError:
+                        continue  # one locked file must not keep the others broken
+            raise
+
+
+@contextmanager
+def _engine_install(mc_dir: str, mc_version: str, loader: str, cancelled: Callable[[], bool]):
+    """Lets the programs of this install see Cancel, and forgets an engine that failed. The version file is written before the install is complete; left there, a failed engine would count as installed.
+    Only this loader's files for this Minecraft: another install may be running."""
+    versions_dir = os.path.join(mc_dir, "versions")
+    listed = lambda: set(os.listdir(versions_dir)) if os.path.isdir(versions_dir) else set()
+    before = {v for v in listed() if is_version_installed(mc_dir, v)}
+    _engine_request.cancelled = cancelled
+    try:
+        with _keep_shared_files(mc_dir, mc_version) if "forge" in loader else nullcontext():
+            yield
+    except BaseException:
+        for version in listed() - before:
+            half_game = version == mc_version and not os.path.isfile(os.path.join(versions_dir, version, f"{version}.jar"))
+            if half_game or (loader in version.lower() and mc_versions.extract_base_version(version, default=None) == mc_version):
+                try:
+                    os.remove(os.path.join(versions_dir, version, f"{version}.json"))
+                except OSError:
+                    pass
+        raise
+    finally:
+        del _engine_request.cancelled
 
 
 def _patch_neoforge_versions() -> None:
@@ -184,6 +363,7 @@ def _patch_neoforge_versions() -> None:
 
 
 _DEFAULT_HTTP_TIMEOUT = (15, 60)  # (connect, read) seconds
+_engine_request = threading.local()  # .active while minecraft_launcher_lib asks for a file; .cancelled of this thread's install
 
 
 def _ensure_default_http_timeout() -> None:
@@ -198,7 +378,19 @@ def _ensure_default_http_timeout() -> None:
     def request(self, method, url, **kwargs):
         if kwargs.get("timeout") is None:
             kwargs["timeout"] = _DEFAULT_HTTP_TIMEOUT
-        return orig_request(self, method, url, **kwargs)
+        active = getattr(_engine_request, "active", False)
+        send = lambda address: _unless_cancelled(lambda: orig_request(self, method, address, **kwargs)) if active \
+            else orig_request(self, method, address, **kwargs)
+        response = send(url)
+        if response.status_code == 404 and str(url).startswith("https://maven.minecraftforge.net/") and "?" not in url:
+            # Its cache can keep a wrong "not found" for hours; a query goes past that cache
+            response.close()
+            response = send(f"{url}?t={int(time.time())}")
+        # The library skips a file silently on any answer but 200. Right for "not found", wrong for a busy server.
+        if active and (response.status_code >= 500 or response.status_code in (408, 429)):
+            response.close()
+            response.raise_for_status()
+        return response
 
     request._vega_default_timeout = True
     requests.Session.request = request
@@ -209,35 +401,57 @@ def _retry_library_downloads() -> None:
     modpack install. It also leaves the half-written file, which it takes for a good one when it has no checksum."""
     import requests
     from urllib3.exceptions import HTTPError  # the library reads response.raw, so these come through unwrapped
-    from minecraft_launcher_lib import _helper
+    from minecraft_launcher_lib import _helper, install, runtime
+    from minecraft_launcher_lib.exceptions import InvalidChecksum
     if getattr(_helper.download_file, "_vega_retry", False):
         return
 
-    def retrying(func, cleanup=lambda *args: None):
+    def retrying(func, writes_file=False):
         def call(*args, **kwargs):
+            callback = kwargs.get("callback") or next((a for a in args if isinstance(a, dict)), {})
+            if "cancelled" in callback:  # libraries download in threads of their own, which do not know the install yet
+                _engine_request.cancelled = callback["cancelled"]
+            before = _file_stamp(args[1]) if writes_file else None
+
+            def remove_partial():  # but not an older file that the download has not touched yet
+                if writes_file and _file_stamp(args[1]) != before:
+                    try:
+                        os.remove(args[1])
+                    except OSError:
+                        pass
             for wait in (1, 4, None):
+                _engine_request.active = True
                 try:
-                    return func(*args, **kwargs)
-                except (requests.RequestException, HTTPError):
-                    cleanup(*args)
+                    done = func(*args, **kwargs)
+                    # The library ignores "not found". A checksum means the game needs the file; it runs without a sound, though.
+                    if writes_file and not done and kwargs.get("sha1") and not os.path.isfile(args[1]) \
+                            and f"{os.sep}assets{os.sep}" not in os.path.normpath(args[1]):
+                        name = os.path.basename(args[1])
+                        raise OSError(tx(f"A file the game needs was not found on the site: {name}. Try again later.",
+                                         f"Oyunun ihtiyaç duyduğu bir dosya sitede bulunamadı: {name}. Biraz sonra yeniden dene."))
+                    return done
+                except (requests.RequestException, HTTPError, InvalidChecksum):
+                    remove_partial()
                     if wait is None:
                         raise
-                    time.sleep(wait)
+                except _Cancelled:
+                    remove_partial()
+                    raise
+                finally:
+                    _engine_request.active = False
+                _pause(wait)
         call._vega_retry = True
         return call
 
-    def remove_partial(url, path, *_):
-        try:
-            os.remove(path)
-        except OSError:
-            pass
-
-    for name, cleanup in (("download_file", remove_partial), ("get_requests_response_cache", lambda *args: None)):
+    for name in ("download_file", "get_requests_response_cache"):
         old = getattr(_helper, name)
-        new = retrying(old, cleanup)
+        new = retrying(old, writes_file=name == "download_file")
         for module in [m for n, m in sys.modules.items() if n.startswith("minecraft_launcher_lib")]:
             if getattr(module, name, None) is old:  # each module imported the function by name
                 setattr(module, name, new)
+    _helper.shutil = SimpleNamespace(copyfileobj=_copy_unless_cancelled)  # that module's only use of it
+    for module in (install, runtime):  # the version and Java lists are asked for directly
+        module.requests = SimpleNamespace(get=retrying(requests.get), session=requests.session)
 
 
 class DefaultClientInstallerBackend:
@@ -296,9 +510,11 @@ class DefaultClientInstallerBackend:
         ensure_safe_natives_extraction()
         import minecraft_launcher_lib
         if not forge_version:
-            forge_version = minecraft_launcher_lib.forge.find_forge_version(mc_version)
+            # Not find_forge_version: it takes the first one, but Forge's list is not sorted (47.4.5 comes before 47.4.32)
+            builds = [v for v in minecraft_launcher_lib.forge.list_forge_versions() if v.split("-")[0] == mc_version]
+            forge_version = max(builds, key=lambda v: cmp_to_key(compare_versions)(v.split("-")[1]), default=None)
             if not forge_version:
-                raise Exception(f"Forge {mc_version} için bulunamadı.")
+                raise Exception(tx(f"Forge was not found for Minecraft {mc_version}.", f"Forge {mc_version} için bulunamadı."))
         target_version_arg = forge_version if f"{mc_version}-" in str(forge_version) else f"{mc_version}-{forge_version}"
         minecraft_launcher_lib.forge.install_forge_version(target_version_arg, mc_dir, callback=callback, java=java)
         return resolve_forge_version_id(mc_dir, mc_version, target_version_arg[len(mc_version) + 1:])
@@ -312,37 +528,23 @@ class DefaultClientInstallerBackend:
         java: Optional[str] = None,
     ) -> str:
         ensure_safe_natives_extraction()
+        unsupported = tx(f"NeoForge only supports Minecraft 1.20.2 and newer ({mc_version} is not supported). For 1.20.1 choose Forge.",
+                         f"NeoForge yalnızca Minecraft 1.20.2 ve üzerini destekler ({mc_version} desteklenmiyor). "
+                         f"1.20.1 için lütfen Forge seçin.")
         if not mc_versions.is_loader_supported_for_version("neoforge", mc_version):
-            raise Exception(
-                f"NeoForge yalnızca Minecraft 1.20.2 ve üzerini destekler ({mc_version} desteklenmiyor). "
-                f"1.20.1 için lütfen Forge seçin."
-            )
+            raise Exception(unsupported)
         import minecraft_launcher_lib.mod_loader
         _patch_neoforge_versions()
         neo = minecraft_launcher_lib.mod_loader.get_mod_loader("neoforge")
         clean_loader = re.sub(r"^neoforge[-_]?", "", loader_version, flags=re.IGNORECASE).strip() if loader_version else None
-        if not clean_loader:
-            try:
-                clean_loader = neo.get_latest_loader_version(mc_version)
-            except Exception as e:
-                err_str = str(e)
-                if "is not supported" in err_str.lower() or "unsupportedversion" in type(e).__name__.lower():
-                    raise Exception(
-                        f"NeoForge yalnızca Minecraft 1.20.2 ve üzerini destekler ({mc_version} desteklenmiyor). "
-                        f"1.20.1 için lütfen Forge seçin."
-                    ) from e
-                raise
-            if not clean_loader:
-                raise Exception(f"NeoForge {mc_version} için bulunamadı veya desteklenmiyor.")
         try:
+            clean_loader = clean_loader or neo.get_latest_loader_version(mc_version)
+            if not clean_loader:
+                raise Exception(tx(f"NeoForge was not found for Minecraft {mc_version}.", f"NeoForge {mc_version} için bulunamadı."))
             installed_ver = neo.install(mc_version, mc_dir, loader_version=clean_loader, callback=callback, java=java)
         except Exception as e:
-            err_str = str(e)
-            if "is not supported" in err_str.lower() or "unsupportedversion" in type(e).__name__.lower():
-                raise Exception(
-                    f"NeoForge yalnızca Minecraft 1.20.2 ve üzerini destekler ({mc_version} desteklenmiyor). "
-                    f"1.20.1 için lütfen Forge seçin."
-                ) from e
+            if "is not supported" in str(e).lower() or "unsupportedversion" in type(e).__name__.lower():
+                raise Exception(unsupported) from e
             raise
         if not installed_ver:
             installed_ver = neo.get_installed_version(mc_version, clean_loader)
@@ -615,6 +817,23 @@ class RuntimeProvisioner:
             is_server=True,
         )
 
+    @staticmethod
+    def loader_build(software: str, mc_version: str, engine_id: Optional[str]) -> Optional[str]:
+        """The build inside a client engine id ("1.20.1-forge-47.4.10" -> "47.4.10"), or None when that id is for
+        another loader or Minecraft version than the server being installed."""
+        name, mc = software.lower(), re.escape(mc_version)
+        if "neoforge" in name:
+            m = re.fullmatch(r"neoforge-(\d.*)", engine_id or "")
+            if m and mc_versions.extract_base_version(engine_id, default=None) != mc_version:
+                return None
+        elif "forge" in name:
+            m = re.fullmatch(rf"{mc}-forge-(\d[\d.]*)", engine_id or "")
+        elif "fabric" in name:
+            m = re.fullmatch(rf"fabric-loader-(\d.*)-{mc}", engine_id or "")
+        else:
+            return None
+        return m.group(1) if m else None
+
     def find_installed_loader_version(self, mc_version: Optional[str], loader: Optional[str],
                                       mc_dir: Optional[str] = None, loader_version: Optional[str] = None) -> Optional[str]:
         """Newest (or exactly `loader_version`) installed engine id in `<mc_dir>/versions/` for exactly this Minecraft version and loader, or None.
@@ -698,7 +917,7 @@ class RuntimeProvisioner:
         if callback and "setStatus" in callback:
             callback["setStatus"](status_msg)
 
-        _skip_chmod_on_windows()
+        ensure_safe_natives_extraction()  # retries, timeouts and Cancel for the library's downloads
         try:
             rt.install_jvm_runtime(component, target_mc_dir, callback=callback)
         except Exception as dl_err:
@@ -763,6 +982,7 @@ class RuntimeProvisioner:
             "setStatus": _set_status,
             "setProgress": _set_progress,
             "setMax": _set_max,
+            "cancelled": _cancelled,
         }
 
         if _cancelled():
@@ -778,7 +998,8 @@ class RuntimeProvisioner:
         if loader not in installers:  # vanilla, and unknown loaders fall back to it
             if on_progress:
                 on_progress(0, 0, tx(f"Downloading Vanilla {mc_ver}...", f"Vanilla {mc_ver} indiriliyor...", lang))
-            self.backend.install_vanilla(mc_ver, target_mc_dir, callback=cb)
+            with _engine_install(target_mc_dir, mc_ver, loader, _cancelled):
+                self.backend.install_vanilla(mc_ver, target_mc_dir, callback=cb)
             return mc_ver
 
         name, install = installers[loader]
@@ -786,8 +1007,9 @@ class RuntimeProvisioner:
             on_progress(0, 0, tx(f"Installing {name} {mc_ver}...", f"{name} {mc_ver} kuruluyor...", lang))
         # This Java only runs the installer, and Quilt's needs 17 even for a Java 8 game.
         java_for = "1.20.1" if loader == "quilt" and mc_versions.required_java_major(mc_ver) < 17 else mc_ver
-        java_path = self.ensure_java_runtime(java_for, target_mc_dir, callback=cb, on_progress=on_progress, lang=lang)
-        return install(mc_ver, target_mc_dir, spec.loader_version, callback=cb, java=java_path)
+        with _engine_install(target_mc_dir, mc_ver, loader, _cancelled):
+            java_path = self.ensure_java_runtime(java_for, target_mc_dir, callback=cb, on_progress=on_progress, lang=lang)
+            return install(mc_ver, target_mc_dir, spec.loader_version, callback=cb, java=java_path)
 
     def provision_server_runtime(
         self,
@@ -799,9 +1021,11 @@ class RuntimeProvisioner:
         is_cancelled: Optional[Callable[[], bool]] = None,
         lang: str = "tr",
         accept_loader: Optional[Callable[[str], bool]] = None,
+        loader_version: Optional[str] = None,
     ) -> Path:
-        """`accept_loader` marks an upgrade the mods asked for: take the newest build, and raise before touching
-        the server when even that one does not satisfy them."""
+        """`loader_version` installs exactly that Forge/NeoForge/Fabric build (the one the client profile plays with)
+        instead of the site's current pick. `accept_loader` marks an upgrade the mods asked for: take the newest build,
+        and raise before touching the server when even that one does not satisfy them."""
         def _log(msg: str):
             if on_log:
                 on_log(msg)
@@ -813,43 +1037,62 @@ class RuntimeProvisioner:
         def _cancelled() -> bool:
             return bool(is_cancelled and is_cancelled())
 
-        from mod_manager import ModrinthAPI
+        from mod_manager import ModrinthAPI, _wait_before_try
+
+        def _retrying(action: Callable):
+            """Forge's site often drops a file: three tries, unless the answer cannot change (no such file, no Java)."""
+            for attempt in range(3):
+                _wait_before_try(attempt, _cancelled)
+                if _cancelled():
+                    raise Exception(tx("Server download cancelled.", "Sunucu indirme işlemi iptal edildi.", lang))
+                try:
+                    return action()
+                except OSError as e:
+                    status = getattr(getattr(e, "response", None), "status_code", None) or getattr(e, "code", None) or 0
+                    if attempt == 2 or isinstance(e, (FileNotFoundError, PermissionError)) or (
+                            400 <= status < 500 and status not in (408, 429)):
+                        raise
+                    _log(tx(f"[WARNING] A file could not be downloaded, trying again ({attempt + 2}/3)...",
+                            f"[UYARI] Bir dosya indirilemedi, yeniden deneniyor ({attempt + 2}/3)...", lang))
+
+        def _fetch_json(address: str):
+            request = urllib.request.Request(address, headers=ModrinthAPI.HEADERS)
+            try:
+                with urllib.request.urlopen(request, timeout=15) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+            except (http.client.HTTPException, ValueError) as e:  # cut off, or a "busy" page instead of the list
+                raise OSError(f"{address}: {e}") from e
 
         url = ""
-        loader_version = ""
         is_installer = False
 
         if "purpur" in software.lower():
             url = f"https://api.purpurmc.org/v2/purpur/{version}/latest/download"
         elif "fabric" in software.lower():
-            _log(tx("Fetching Fabric metadata...", "Fabric meta verileri alınıyor...", lang))
-            req_meta = urllib.request.Request("https://meta.fabricmc.net/v2/versions/loader", headers=ModrinthAPI.HEADERS)
-            with urllib.request.urlopen(req_meta, timeout=15) as meta_resp:
-                meta_json = json.loads(meta_resp.read().decode("utf-8"))
-                latest_loader = next((item["version"] for item in meta_json if item.get("stable")), None)
-                if not latest_loader and meta_json:
-                    latest_loader = meta_json[0].get("version")
-                if not latest_loader:
-                    latest_loader = "0.15.11"
-                loader_version = latest_loader
-            url = f"https://meta.fabricmc.net/v2/versions/loader/{version}/{latest_loader}/1.0.1/server/jar"
+            if not loader_version:
+                _log(tx("Fetching Fabric metadata...", "Fabric meta verileri alınıyor...", lang))
+                meta_json = _retrying(lambda: _fetch_json("https://meta.fabricmc.net/v2/versions/loader"))
+                loader_version = next((item["version"] for item in meta_json if item.get("stable")), None)
+                if not loader_version and meta_json:
+                    loader_version = meta_json[0].get("version")
+                if not loader_version:
+                    loader_version = "0.15.11"
+            url = f"https://meta.fabricmc.net/v2/versions/loader/{version}/{loader_version}/1.0.1/server/jar"
         elif "forge" in software.lower() and "neoforge" not in software.lower():
-            _log(tx("Fetching Forge version data...", "Forge sürüm verileri alınıyor...", lang))
-            req_forge = urllib.request.Request("https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json", headers=ModrinthAPI.HEADERS)
-            with urllib.request.urlopen(req_forge, timeout=15) as forge_resp:
-                forge_data = json.loads(forge_resp.read().decode("utf-8"))
-                promos = forge_data.get("promos", {})
+            if not loader_version:
+                _log(tx("Fetching Forge version data...", "Forge sürüm verileri alınıyor...", lang))
+                promos = _retrying(lambda: _fetch_json(
+                    "https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json")).get("promos", {})
                 stable, newest = promos.get(f"{version}-recommended"), promos.get(f"{version}-latest")
-                forge_version = loader_version = (newest or stable) if accept_loader else (stable or newest)
-                if not forge_version:
+                loader_version = (newest or stable) if accept_loader else (stable or newest)
+                if not loader_version:
                     raise Exception(tx(f"Forge version not found for {version}.", f"{version} için Forge sürümü bulunamadı.", lang))
-                url = f"https://maven.minecraftforge.net/net/minecraftforge/forge/{version}-{forge_version}/forge-{version}-{forge_version}-installer.jar"
+            url = f"https://maven.minecraftforge.net/net/minecraftforge/forge/{version}-{loader_version}/forge-{version}-{loader_version}-installer.jar"
             is_installer = True
         elif "neoforge" in software.lower():
-            _log(tx("Fetching NeoForge version data...", "NeoForge sürüm verileri alınıyor...", lang))
-            req_neo = urllib.request.Request("https://maven.neoforged.net/api/maven/versions/releases/net/neoforged/neoforge", headers=ModrinthAPI.HEADERS)
-            with urllib.request.urlopen(req_neo, timeout=15) as neo_resp:
-                neo_data = json.loads(neo_resp.read().decode("utf-8"))
+            if not loader_version:
+                _log(tx("Fetching NeoForge version data...", "NeoForge sürüm verileri alınıyor...", lang))
+                neo_data = _retrying(lambda: _fetch_json("https://maven.neoforged.net/api/maven/versions/releases/net/neoforged/neoforge"))
                 versions = neo_data.get("versions", [])
                 # 1.21.1 -> "21.1.", 26.4 -> "26.4.0."
                 m = re.match(r"^(?:1\.)?(\d+)(?:\.(\d+))?(?:\.(\d+))?$", version)
@@ -860,8 +1103,8 @@ class RuntimeProvisioner:
                 if not valid_versions:
                     raise Exception(tx(f"NeoForge version not found for {version}.", f"{version} için NeoForge sürümü bulunamadı.", lang))
                 valid_versions.sort(key=lambda x: [int(p) for p in x.split(".") if p.isdigit()])
-                latest = loader_version = valid_versions[-1]
-                url = f"https://maven.neoforged.net/releases/net/neoforged/neoforge/{latest}/neoforge-{latest}-installer.jar"
+                loader_version = valid_versions[-1]
+            url = f"https://maven.neoforged.net/releases/net/neoforged/neoforge/{loader_version}/neoforge-{loader_version}-installer.jar"
             is_installer = True
         else:
             raise Exception(tx("Unsupported software.", "Desteklenmeyen yazılım.", lang))
@@ -875,17 +1118,21 @@ class RuntimeProvisioner:
         os.makedirs(server_dir, exist_ok=True)
         download_path = os.path.join(server_dir, "installer.jar") if is_installer else target_path
 
-        with requests.get(url, headers=ModrinthAPI.HEADERS, stream=True, timeout=20) as response:
-            response.raise_for_status()
-            total_size = int(response.headers.get("Content-Length") or 0)
+        def _download():
+            with requests.get(url, headers=ModrinthAPI.HEADERS, stream=True, timeout=20) as response:
+                response.raise_for_status()
+                total_size = int(response.headers.get("Content-Length") or 0)
 
-            def _on_written(downloaded: int):
-                if _cancelled():
-                    raise Exception(tx("Server download cancelled.", "Sunucu indirme işlemi iptal edildi.", lang))
-                # -1 = unknown length: the UI shows a busy bar instead of a stuck 0%
-                _prog(min(100, int(downloaded * 100 / total_size)) if total_size > 0 else -1)
+                def _on_written(downloaded: int):
+                    if _cancelled():
+                        raise Exception(tx("Server download cancelled.", "Sunucu indirme işlemi iptal edildi.", lang))
+                    # -1 = unknown length: the UI shows a busy bar instead of a stuck 0%
+                    _prog(min(100, int(downloaded * 100 / total_size)) if total_size > 0 else -1)
 
-            save_response(response, download_path, _on_written)
+                save_response(response, download_path, _on_written)
+
+        _ensure_default_http_timeout()  # also gets past a wrong "not found" of Forge's site
+        _retrying(_download)
 
         # A Forge/NeoForge run.bat left from the previous engine would still win over the new one
         old_scripts = []
@@ -912,62 +1159,37 @@ class RuntimeProvisioner:
                     java_exe = next(filter(None, map(DEFAULT_JAVA_PROVISIONER.find_system_compatible_java, (17, 21))), "java")
 
                 from java_provisioner import console_java
-                process = subprocess.Popen(
-                    [console_java(java_exe), "-jar", installer_path, "--installServer"],
-                    cwd=server_dir,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                )
-                for line in iter(process.stdout.readline, ""):
-                    if _cancelled():
-                        try:
-                            process.terminate()
-                            process.wait(timeout=2)
-                        except Exception:
-                            try:
-                                process.kill()
-                            except Exception:
-                                pass
-                        raise Exception(tx("Server download cancelled.", "Sunucu indirme işlemi iptal edildi.", lang))
-                    if line:
+
+                def _run_installer():
+                    def _show(line: str):
                         _log(tx(f"Installing: {line.strip()[:80]}", f"Kurulum: {line.strip()[:80]}", lang))
-                try:
-                    process.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    if _cancelled():
-                        try:
-                            process.kill()
-                        except Exception:
-                            pass
-                        raise Exception(tx("Server download cancelled.", "Sunucu indirme işlemi iptal edildi.", lang))
-                    process.wait()
 
-                if _cancelled():
+                    _engine_request.cancelled = _cancelled
                     try:
-                        process.kill()
-                    except Exception:
-                        pass
-                    raise Exception(tx("Server download cancelled.", "Sunucu indirme işlemi iptal edildi.", lang))
+                        done = run_cancellable([console_java(java_exe), "-jar", installer_path, "--installServer"], server_dir, on_line=_show)
+                    except _Cancelled:
+                        raise Exception(tx("Server download cancelled.", "Sunucu indirme işlemi iptal edildi.", lang)) from None
+                    finally:
+                        del _engine_request.cancelled
+                    if done.returncode and _installer_download_failed(done.stdout):  # what did download is kept and not fetched again
+                        raise OSError(tx(
+                            f"{software} could not be installed: a file could not be downloaded. Check your internet connection and try again later.",
+                            f"{software} kurulamadı: bir dosya indirilemedi. İnternetini kontrol edip biraz sonra yeniden dene.", lang))
+                    return done.returncode
 
-                if process.returncode == 0:
+                exit_code = _retrying(_run_installer)
+                if exit_code == 0:
                     _log(tx(f"[INFO] {software} installation completed.", f"[BİLGİ] {software} kurulumu tamamlandı.", lang))
                     # Only Forge before 1.17 is started as server.jar; a newer run.bat calls its forge-*-shim.jar by name
                     has_run_bat = os.path.exists(os.path.join(server_dir, "run.bat"))
                     for f in [] if has_run_bat else os.listdir(server_dir):
                         f_low = f.lower()
                         if (f.startswith("forge-") or f.startswith("neoforge-") or f_low.startswith("forge-") or f_low.startswith("neoforge-")) and f_low.endswith(".jar") and not f_low.endswith("-shim.jar"):  # a shim is the previous engine's
-                            try:
-                                os.replace(os.path.join(server_dir, f), os.path.join(server_dir, "server.jar"))
-                                break
-                            except Exception:
-                                pass
+                            replace_file(os.path.join(server_dir, f), os.path.join(server_dir, "server.jar"))
+                            break
                 else:
                     raise Exception(
-                        tx(f"{software} installation failed (Code: {process.returncode}).", f"{software} kurulumu başarısız oldu (Kod: {process.returncode}).", lang)
+                        tx(f"{software} installation failed (Code: {exit_code}).", f"{software} kurulumu başarısız oldu (Kod: {exit_code}).", lang)
                     )
             except BaseException:
                 for old in old_scripts:  # the previous engine must still start after a failed or cancelled install

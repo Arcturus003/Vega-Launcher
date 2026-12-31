@@ -7,6 +7,7 @@ import re
 
 from ui_components import safe_open_path, ui_icon, wait_for_backup_on_exit
 from i18n import tx, is_en
+from sound_manager import ui_sound
 
 _RE_LOADER = re.compile(r'(?:[-_+](fabric|forge|neoforge|quilt)(?:[-_+]|$))', re.IGNORECASE)
 _RE_FABRIC_API = re.compile(r'^fabric[-_]api', re.IGNORECASE)
@@ -977,14 +978,7 @@ class ModItemWidget(QWidget):
                 self.parent_list._recompute_conflicts()
             if hasattr(self.parent_list, "_filter_mods"):
                 self.parent_list._filter_mods()  # KAPALI count and active chip filter follow the new state
-            try:
-                from sound_manager import SoundManager
-                if self.is_disabled:
-                    SoundManager.get_instance().play_lever_off()
-                else:
-                    SoundManager.get_instance().play_lever_on()
-            except Exception:
-                pass
+            ui_sound("lever_off" if self.is_disabled else "lever_on")
         except Exception as e:
             err_msg = tx(f"Could not change mod state:\n{e}", f"Mod durumu değiştirilemedi:\n{e}")
             QMessageBox.warning(self, tx("Error", "Hata"), err_msg)
@@ -992,22 +986,14 @@ class ModItemWidget(QWidget):
     def delete_mod(self):
         title = tx("Confirm", "Onay")
         msg = tx("Are you sure you want to delete this mod?", "Bu modu silmek istediğinize emin misiniz?")
-        reply = QMessageBox.question(self, title, msg, QMessageBox.Yes | QMessageBox.No)
+        reply = QMessageBox.question(self, title, msg, QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
         if reply == QMessageBox.Yes:
-            try:
-                from sound_manager import SoundManager
-                SoundManager.get_instance().play_break()
-            except Exception:
-                pass
+            ui_sound("break")
             try:
                 os.remove(self.filepath)
                 self.parent_list.refresh_list()
             except Exception as e:
-                try:
-                    from sound_manager import SoundManager
-                    SoundManager.get_instance().play_error()
-                except Exception:
-                    pass
+                ui_sound("error")
                 err_msg = tx(f"Could not delete mod:\n{e}", f"Mod silinemedi:\n{e}")
                 QMessageBox.warning(self, tx("Error", "Hata"), err_msg)
 
@@ -1139,25 +1125,14 @@ class _PackItemWidget(QWidget):
             QMessageBox.warning(self, tx("Error", "Hata", self.lang), f"{self._texts()['toggle_failed']}\n{e}")
             return
         self.set_active(on)
-        try:
-            from sound_manager import SoundManager
-            if on:
-                SoundManager.get_instance().play_lever_on()
-            else:
-                SoundManager.get_instance().play_lever_off()
-        except Exception:
-            pass
+        ui_sound("lever_on" if on else "lever_off")
 
     def delete(self):
         import shutil
         if QMessageBox.question(self, tx("Confirm", "Onay", self.lang), self._texts()["confirm"],
                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
-        try:
-            from sound_manager import SoundManager
-            SoundManager.get_instance().play_break()
-        except Exception:
-            pass
+        ui_sound("break")
         try:
             root = self.parent_panel._get_profile_root()
             folder = os.path.realpath(os.path.join(root, self.FOLDER)) if root else ""
@@ -1175,11 +1150,7 @@ class _PackItemWidget(QWidget):
                     pass
             self._refresh_list()
         except Exception as e:
-            try:
-                from sound_manager import SoundManager
-                SoundManager.get_instance().play_error()
-            except Exception:
-                pass
+            ui_sound("error")
             QMessageBox.warning(self, tx("Error", "Hata", self.lang), f"{self._texts()['delete_failed']}\n{e}")
 
 
@@ -1797,11 +1768,7 @@ class InstalledModsPanel(QWidget):
         if play_sound and getattr(self, "sub_stack", None) and self.sub_stack.currentIndex() == index:
             return
         if play_sound and getattr(self, "sub_stack", None) and self.sub_stack.currentIndex() != index:
-            try:
-                from sound_manager import SoundManager
-                SoundManager.get_instance().play_bookshelf_insert()
-            except Exception:
-                pass
+            ui_sound("bookshelf_insert")
         self.sub_stack.setCurrentIndex(index)
         if hasattr(self, "install_engine_btn"):
             self.install_engine_btn.setVisible(index == 0)
@@ -2628,11 +2595,7 @@ class InstalledModsPanel(QWidget):
         stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         base_zip = os.path.join(backups_dir, f"{w_name}_{stamp}")
 
-        try:
-            from sound_manager import SoundManager
-            SoundManager.get_instance().play_click()
-        except Exception:
-            pass
+        ui_sound("click")
 
         self.btn_world_backup.setEnabled(False)
         self.btn_world_backup.setText(tx("Archiving...", "Zipleniyor..."))
@@ -2655,22 +2618,14 @@ class InstalledModsPanel(QWidget):
         self.btn_world_backup.setEnabled(True)
         self.btn_world_backup.setText(tx("Backup .zip", ".zip Yedekle"))
         if success:
-            try:
-                from sound_manager import SoundManager
-                SoundManager.get_instance().play_levelup()
-            except Exception:
-                pass
+            ui_sound("levelup")
             QMessageBox.information(
                 self,
                 tx("Backup Created", "Yedek Alındı"),
                 f"{tx('World backed up to:', 'Dünya başarıyla yedeklendi:')}\n{result}"
             )
         else:
-            try:
-                from sound_manager import SoundManager
-                SoundManager.get_instance().play_error()
-            except Exception:
-                pass
+            ui_sound("error")
             QMessageBox.warning(self, tx("Error", "Hata"), result)
 
     def open_worlds_folder(self):
@@ -2704,12 +2659,8 @@ class InstalledModsPanel(QWidget):
             return
         w_name = os.path.basename(w_real)
         msg = tx(f"Delete world '{w_name}' permanently?", f"'{w_name}' dünyasını kalıcı olarak silmek istediğinize emin misiniz?")
-        if QMessageBox.question(self, tx("Confirm", "Onay"), msg, QMessageBox.Yes | QMessageBox.No) == QMessageBox.Yes:
-            try:
-                from sound_manager import SoundManager
-                SoundManager.get_instance().play_break()
-            except Exception:
-                pass
+        if QMessageBox.question(self, tx("Confirm", "Onay"), msg, QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
+            ui_sound("break")
             if is_world_dir_locked(w_real) or not delete_folder(w_real):
                 QMessageBox.warning(self, tx("Failed to Delete", "Silinemedi"),
                                     tx("The world is in use, so nothing was deleted. Close the game and try again.",
@@ -2814,11 +2765,7 @@ class InstalledModsPanel(QWidget):
             QMessageBox.warning(self, tx("Copy failed", "Kopyalanamadı"),
                                 tx("The image could not be read.", "Görsel okunamadı."))
         else:
-            try:
-                from sound_manager import SoundManager
-                SoundManager.get_instance().play_pop()
-            except Exception:
-                pass
+            ui_sound("pop")
             QApplication.clipboard().setImage(img)
             QMessageBox.information(self, tx("Copied", "Kopyalandı"), tx("Screenshot copied to clipboard!", "Ekran görüntüsü panoya kopyalandı!"))
 
@@ -2843,12 +2790,8 @@ class InstalledModsPanel(QWidget):
         f_real = os.path.realpath(fpath)
         if not (f_real.startswith(shots_real + os.sep) and os.path.isfile(f_real)):
             return
-        if QMessageBox.question(self, tx("Confirm", "Onay"), tx("Delete this screenshot?", "Bu ekran görüntüsü silinsin mi?"), QMessageBox.Yes | QMessageBox.No) == QMessageBox.Yes:
-            try:
-                from sound_manager import SoundManager
-                SoundManager.get_instance().play_break()
-            except Exception:
-                pass
+        if QMessageBox.question(self, tx("Confirm", "Onay"), tx("Delete this screenshot?", "Bu ekran görüntüsü silinsin mi?"), QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
+            ui_sound("break")
             try:
                 os.remove(f_real)
                 self.refresh_screenshots()
@@ -2888,11 +2831,7 @@ class InstalledModsPanel(QWidget):
         from PySide6.QtWidgets import QApplication
         from crash_analyzer import CrashAnalyzer
         txt = CrashAnalyzer.sanitize_log(self.lbl_crash_diagnosis.text() + "\n\n" + self.log_viewer.toPlainText())
-        try:
-            from sound_manager import SoundManager
-            SoundManager.get_instance().play_pop()
-        except Exception:
-            pass
+        ui_sound("pop")
         QApplication.clipboard().setText(txt)
         QMessageBox.information(self, tx("Copied", "Kopyalandı"), tx("Crash/Log report copied to clipboard!", "Log ve teşhis raporu panoya kopyalandı!"))
 

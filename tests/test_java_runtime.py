@@ -1,8 +1,12 @@
 import contextlib
+import hashlib
+import http.client
 import io
 import os
+import sys
 import tempfile
 import threading
+import time
 import unittest
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -77,6 +81,316 @@ class EngineDownloadRetryTests(unittest.TestCase):
         self.assertEqual(tries, 3)
         self.assertIn("Read timed out", str(error))
         self.assertFalse(os.path.exists(path))
+
+
+    def _answers(self, *answers, sha1=None):
+        """(result, requests made) of an engine file whose server answers with these (status, body) pairs in turn."""
+        seen = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                status, body = answers[min(len(seen), len(answers) - 1)]
+                seen.append(self.path)
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        runtime_provisioner.ensure_safe_natives_extraction()
+        from minecraft_launcher_lib import install
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(runtime_provisioner.time, "sleep"):
+            url = f"http://127.0.0.1:{server.server_port}/x.jar"
+            try:
+                result = install.download_file(url, os.path.join(d, "x.jar"), sha1=sha1)
+            except Exception as e:
+                result = type(e).__name__
+            return result, len(seen)
+
+    def test_a_busy_server_or_a_damaged_file_is_asked_again(self):
+        good = hashlib.sha1(b"good").hexdigest()
+        self.assertEqual(self._answers((503, b""), (429, b""), (200, b"good")), (True, 3))
+        self.assertEqual(self._answers((503, b"")), ("HTTPError", 3))  # was skipped without a word
+        self.assertEqual(self._answers((404, b"")), (False, 1))  # normal: the library then tries the next address
+        self.assertEqual(self._answers((200, b"baad"), (200, b"good"), sha1=good), (True, 2))
+
+
+    def test_cancel_does_not_wait_for_a_silent_or_slow_server(self):
+        # maven.minecraftforge.net kept silent for 16 s before it sent the installer
+        release = threading.Event()
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/silent":
+                    release.wait(8)
+                self.send_response(200)
+                self.send_header("Content-Length", "800000")
+                self.end_headers()
+                try:
+                    if self.path == "/stall":  # stops halfway through the file
+                        self.wfile.write(b"x" * 100)
+                        release.wait(8)
+                    for _ in range(80):
+                        self.wfile.write(b"x" * 10000)
+                        release.wait(0.1)
+                except OSError:
+                    pass
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(release.set)
+        runtime_provisioner.ensure_safe_natives_extraction()
+        from minecraft_launcher_lib import install
+
+        def library_in_a_worker(url, mc, callback):
+            name = {"name": "a:b:1", "downloads": {"artifact": {"url": url, "path": "b.jar", "sha1": "0"}}, "url": url}
+            install.install_libraries("v", [name], mc, callback)
+        ways = {"file": lambda url, mc, callback: install.download_file(url, os.path.join(mc, "b.jar")), "library": library_in_a_worker}
+        for path in ("silent", "stall", "slow"):
+            for way, download in ways.items():
+                with self.subTest(path=path, way=way), tempfile.TemporaryDirectory() as mc, \
+                        mock.patch.object(RuntimeProvisioner, "ensure_java_runtime", return_value="java"):
+                    cancel_at = time.monotonic() + 0.7
+                    url = f"http://127.0.0.1:{server.server_port}/{path}"
+                    backend = mock.Mock(install_forge=lambda _v, _d, _l, callback, java: download(url, mc, callback))
+                    with self.assertRaisesRegex(Exception, "iptal"):
+                        RuntimeProvisioner(installer_backend=backend, mc_dir=mc).install_client_runtime(
+                            RuntimeSpec("1.20.1", "forge"), is_cancelled=lambda: time.monotonic() > cancel_at)
+                    self.assertLess(time.monotonic() - cancel_at, 1.5)
+                    self.assertEqual([f for _, _, names in os.walk(mc) for f in names], [])  # half a file would count as a good one
+
+        def optifine(url, mc, callback):
+            with mock.patch.object(optifine_installer, "SITE", url):
+                optifine_installer.install("1.20.1", mc, None, callback, "java", None)
+        import optifine_installer
+        cancel_at = time.monotonic() + 0.7
+        with tempfile.TemporaryDirectory() as mc, mock.patch.object(RuntimeProvisioner, "ensure_java_runtime", return_value="java"):
+            backend = mock.Mock(install_optifine=lambda _v, d, _l, callback, java: optifine(
+                f"http://127.0.0.1:{server.server_port}", d, callback))
+            with mock.patch.object(Handler, "do_GET", lambda self: release.wait(8)), self.assertRaisesRegex(Exception, "iptal"):
+                RuntimeProvisioner(installer_backend=backend, mc_dir=mc).install_client_runtime(
+                    RuntimeSpec("1.20.1", "optifine"), is_cancelled=lambda: time.monotonic() > cancel_at)
+        self.assertLess(time.monotonic() - cancel_at, 1.5)
+
+    def test_a_download_that_never_started_keeps_the_old_file(self):
+        # Mojang had changed 1.20.1.json; Cancel or no internet deleted the old one, and with it every engine built on it
+        import requests
+        runtime_provisioner.ensure_safe_natives_extraction()
+        from minecraft_launcher_lib import install
+        with tempfile.TemporaryDirectory() as mc, mock.patch.object(runtime_provisioner, "_pause"), \
+                mock.patch("requests.get", side_effect=requests.ConnectionError("offline")):
+            old = os.path.join(mc, "1.20.1.json")
+            with open(old, "w") as f:
+                f.write("{}")
+            with self.assertRaises(requests.ConnectionError):
+                install.download_file("http://127.0.0.1:9/x", old, {}, sha1="0" * 40)
+            self.assertTrue(os.path.isfile(old))
+
+    def test_java_download_can_be_cancelled_too(self):
+        def java(*_args, **_kwargs):
+            self.assertTrue(hasattr(runtime_provisioner._engine_request, "cancelled"))
+            return "java"
+        with tempfile.TemporaryDirectory() as mc, mock.patch.object(RuntimeProvisioner, "ensure_java_runtime", side_effect=java):
+            RuntimeProvisioner(installer_backend=mock.Mock(), mc_dir=mc).install_client_runtime(RuntimeSpec("1.20.1", "fabric"))
+
+    def test_wrong_404_from_the_cache_of_forges_site_is_asked_again(self):
+        # 2026-12-31: a 404 for the existing 47.4.32 installer stayed in the site's cache; the same address with a query worked
+        import requests
+        asked = []
+
+        def send(_adapter, request, **_kwargs):
+            asked.append(request.url)
+            response = requests.Response()
+            response.status_code, response.url, response.request = 200 if "?" in request.url and "there" in request.url else 404, request.url, request
+            response._content = b""
+            return response
+        runtime_provisioner.ensure_safe_natives_extraction()
+        with mock.patch("requests.adapters.HTTPAdapter.send", send):
+            for url, status, tries in (("https://maven.minecraftforge.net/there.jar", 200, 2),
+                                       ("https://maven.minecraftforge.net/missing.jar", 404, 2),
+                                       ("https://libraries.minecraft.net/there.jar", 404, 1)):
+                with self.subTest(url=url):
+                    asked.clear()
+                    self.assertEqual(requests.get(url).status_code, status)
+                    self.assertEqual(len(asked), tries)
+
+    def test_install_fails_when_a_needed_library_does_not_exist_on_the_site(self):
+        import requests
+        missing = requests.Response()
+        missing.status_code = 404
+        runtime_provisioner.ensure_safe_natives_extraction()
+        from minecraft_launcher_lib import install
+        with tempfile.TemporaryDirectory() as mc, mock.patch("requests.Session.request", return_value=missing):
+            library = {"name": "a:need:1", "downloads": {"artifact": {"url": "https://x/need.jar", "path": "need.jar", "sha1": "0" * 40}}}
+            with self.assertRaisesRegex(OSError, "need.jar"):  # the engine counted as installed, but could not start
+                install.install_libraries("v", [library], mc, {})
+            _touch(os.path.join(mc, "libraries", "need.jar"), b"came with the installer")
+            install.install_libraries("v", [library], mc, {})
+            # the game runs without one of its sounds
+            self.assertFalse(install.download_file("https://x/s", os.path.join(mc, "assets", "objects", "s"), {}, sha1="0" * 40))
+
+    def test_java_for_a_server_is_downloaded_with_retries(self):
+        import minecraft_launcher_lib.runtime as rt
+        with tempfile.TemporaryDirectory() as mc, mock.patch.dict(os.environ, {"APPDATA": mc}), \
+                mock.patch.object(runtime_provisioner.DEFAULT_JAVA_PROVISIONER, "find_system_compatible_java", return_value=None), \
+                mock.patch.object(runtime_provisioner.DEFAULT_JAVA_PROVISIONER, "find_portable_temurin", return_value=None), \
+                mock.patch.object(runtime_provisioner, "ensure_safe_natives_extraction") as patch_library, \
+                mock.patch.object(rt, "install_jvm_runtime", side_effect=lambda *a, **k: patch_library.assert_called()) as download:
+            with self.assertRaises(RuntimeError):  # nothing was really downloaded
+                RuntimeProvisioner(mc_dir=mc).ensure_java_runtime("1.20.1", mc)
+        download.assert_called_once()
+        patch_library.assert_called()
+
+    def test_newest_forge_is_chosen_from_an_unsorted_list(self):
+        listed = ["1.20.1-47.4.5", "1.20.1-47.4.0", "1.21.1-52.1.24", "1.20.1-47.4.10", "1.20.1-47.4.32", "1.20.1-47.4.28",
+                  "1.7.10-10.13.4.1614-1.7.10", "1.7.10-10.13.4.1558-1.7.10"]
+        for mc, newest in (("1.20.1", "1.20.1-47.4.32"), ("1.7.10", "1.7.10-10.13.4.1614-1.7.10")):
+            with mock.patch("minecraft_launcher_lib.forge.list_forge_versions", return_value=listed), \
+                    mock.patch("minecraft_launcher_lib.forge.install_forge_version") as install:
+                runtime_provisioner.DefaultClientInstallerBackend().install_forge(mc, "C:/none")
+            self.assertEqual(install.call_args[0][0], newest)
+
+
+class EngineInstallStepTests(unittest.TestCase):
+    """The Java programs a Forge/NeoForge client install runs, with outputs seen when a connection was cut."""
+    CUT = "java.net.SocketException: Unexpected end of file from server"
+
+    def _step(self, *results):
+        runtime_provisioner.ensure_safe_natives_extraction()
+        from minecraft_launcher_lib import fabric, forge, quilt
+        from minecraft_launcher_lib.mod_loader import _neoforge
+        for other in (_neoforge, fabric, quilt):
+            self.assertIs(other.subprocess.run, forge.subprocess.run)
+        runs = [mock.Mock(stdout=out, returncode=code) for out, code in results]
+        with mock.patch.object(runtime_provisioner, "run_cancellable", side_effect=runs, create=True) as run, \
+                mock.patch.object(runtime_provisioner.time, "sleep"):
+            try:
+                forge.subprocess.run(["java", "-jar", "x.jar"], startupinfo=None)
+                error = None
+            except Exception as e:
+                error = str(e)
+        return run.call_count, error
+
+    def test_a_step_that_lost_its_connection_runs_again(self):
+        fabric = "java.io.IOException: Request to https://meta.fabricmc.net/v2/versions/loader using DIRECT failed: meta.fabricmc.net"
+        for output in (self.CUT, fabric, "Caused by: java.net.http.HttpTimeoutException: request timed out"):
+            self.assertEqual(self._step((output, 1), ("ok", 0)), (2, None), output)
+        tries, error = self._step(*[(self.CUT, 1)] * 3)
+        self.assertEqual(tries, 3)
+        self.assertIn("indirilemedi", error)
+
+    def test_a_failed_step_is_never_taken_for_a_finished_install(self):
+        tries, error = self._step(("FileNotFoundException: client-srg.jar", 1))
+        self.assertEqual(tries, 1)
+        self.assertIn("client-srg.jar", error)
+
+    def _cancel_after(self, seconds, install):
+        """Seconds between Cancel and the end of `install(java command)`, run by a client engine install."""
+        cancel_at = time.monotonic() + seconds
+        backend = mock.Mock(install_forge=lambda *_, **__: install())
+        with tempfile.TemporaryDirectory() as mc, \
+                mock.patch.object(RuntimeProvisioner, "ensure_java_runtime", return_value="java"), \
+                self.assertRaisesRegex(Exception, "iptal"):
+            RuntimeProvisioner(installer_backend=backend, mc_dir=mc).install_client_runtime(
+                RuntimeSpec("1.20.1", "forge"), is_cancelled=lambda: time.monotonic() > cancel_at)
+        return time.monotonic() - cancel_at
+
+    def test_cancel_ends_a_running_installer_and_its_children_at_once(self):
+        import psutil
+        runtime_provisioner.ensure_safe_natives_extraction()
+        from minecraft_launcher_lib import forge
+        with tempfile.TemporaryDirectory() as d:
+            pids = os.path.join(d, "pids")
+            child = "import time; time.sleep(30)"
+            parent = (f"import os, subprocess, sys; p = subprocess.Popen([sys.executable, '-c', {child!r}]); "
+                      f"open({pids!r}, 'w').write(f'{{os.getpid()}} {{p.pid}}'); p.wait()")
+            waited = self._cancel_after(1.5, lambda: forge.subprocess.run([sys.executable, "-c", parent]))
+            with open(pids) as f:
+                started = [int(pid) for pid in f.read().split()]
+        self.assertLess(waited, 5)
+        self.assertEqual([pid for pid in started if psutil.pid_exists(pid)], [])
+
+    def test_cancel_ends_the_wait_before_the_next_try(self):
+        runtime_provisioner.ensure_safe_natives_extraction()
+        from minecraft_launcher_lib import forge
+        failing = f"print({self.CUT!r}); raise SystemExit(1)"
+        self.assertLess(self._cancel_after(1, lambda: forge.subprocess.run([sys.executable, "-c", failing])), 1)
+
+    def test_output_arrives_line_by_line_while_the_program_runs(self):
+        seen = []
+        code = "import time; print('one', flush=True); time.sleep(1.5); print('two'); raise SystemExit(3)"
+        done = runtime_provisioner.run_cancellable([sys.executable, "-c", code],
+                                                   on_line=lambda line: seen.append((line.strip(), time.monotonic())))
+        self.assertEqual(([s for s, _ in seen], done.returncode, done.stdout), (["one", "two"], 3, "one\ntwo\n"))
+        self.assertGreater(seen[1][1] - seen[0][1], 0.5)
+
+    def test_a_program_that_never_ends_is_stopped_at_its_time_limit(self):
+        import subprocess
+        begun = time.monotonic()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            runtime_provisioner.run_cancellable([sys.executable, "-c", "import time; time.sleep(30)"], timeout=1)
+        self.assertLess(time.monotonic() - begun, 5)
+
+    def test_a_cancelled_install_gives_back_the_files_other_engines_use(self):
+        # Real Forge 1.20.1: Cancel left half of client-srg.jar, which the two installed Forge versions also start with
+        for loader, ours in (("forge", "net/minecraftforge/forge/1.20.1-47.4.10/client.jar"),
+                             ("neoforge", "net/neoforged/neoforge/20.1.9/client.jar")):
+            for error in (OSError("cancelled"), None):
+                with self.subTest(loader=loader, error=error), tempfile.TemporaryDirectory() as mc:
+                    paths = [os.path.join(mc, "libraries", *p.split("/")) for p in
+                             ("net/minecraft/client/1.20.1-2023/client-srg.jar", "de/oceanlabs/mcp/mcp_config/1.20.1-2023/map.txt", ours)]
+                    for path in paths:
+                        os.makedirs(os.path.dirname(path))
+                        with open(path, "w") as f:
+                            f.write("whole file")
+
+                    def install(*_, **__):
+                        os.remove(paths[1])
+                        for path in (paths[0], paths[2]):
+                            with open(path, "w") as f:
+                                f.write("new")
+                        if error:
+                            raise error
+                        return "id"
+                    backend = mock.Mock(**{f"install_{loader}.side_effect": install})
+                    with mock.patch.object(RuntimeProvisioner, "ensure_java_runtime", return_value="java"), \
+                            self.assertRaises(OSError) if error else contextlib.nullcontext():
+                        RuntimeProvisioner(installer_backend=backend, mc_dir=mc).install_client_runtime(RuntimeSpec("1.20.1", loader))
+                    now = [open(p).read() if os.path.exists(p) else None for p in paths]
+                    self.assertEqual(now, ["whole file"] * 3 if error else ["new", None, "new"])
+
+    def test_a_failed_install_does_not_look_installed(self):
+        others = ("neoforge-21.1.269", "fabric-loader-0.16.10-1.21.4")  # finished by another install meanwhile
+        for loader, new in (("forge", "1.20.1-forge-47.4.10"), ("fabric", "fabric-loader-0.16.10-1.20.1"),
+                            ("quilt", "quilt-loader-0.26.4-1.20.1"), ("vanilla", "1.20.1")):
+            for has_game_jar in (False, True):
+                with self.subTest(loader=loader, has_game_jar=has_game_jar), tempfile.TemporaryDirectory() as mc:
+                    put = lambda v, kind="json": _touch(os.path.join(mc, "versions", v, f"{v}.{kind}"))
+                    old = "1.20.1-forge-47.4.0"
+                    put(old)
+
+                    def fails(*_, **__):
+                        for version in ("1.20.1", new, *others):
+                            put(version)
+                        if has_game_jar:
+                            put("1.20.1", "jar")
+                        raise OSError("cut")
+                    backend = mock.Mock(**{f"install_{loader}.side_effect": fails})
+                    with mock.patch.object(RuntimeProvisioner, "ensure_java_runtime", return_value="java"), self.assertRaises(OSError):
+                        RuntimeProvisioner(installer_backend=backend, mc_dir=mc).install_client_runtime(RuntimeSpec("1.20.1", loader))
+                    left = {v for v in ("1.20.1", new, old, *others) if runtime_provisioner.is_version_installed(mc, v)}
+                    self.assertEqual(left, {old, *others} | ({"1.20.1"} if has_game_jar else set()))
 
 
 class JavaProvisionerTests(unittest.TestCase):
@@ -229,6 +543,24 @@ class _FakeBackend:
     install_optifine = _loader("optifine")
 
 
+class JavaDownloadLockTests(unittest.TestCase):
+    def test_two_downloads_of_the_same_java_become_one(self):
+        prov, installed, results = JavaProvisioner("C:/none"), [], []
+
+        def download(*_):
+            time.sleep(0.6)
+            installed.append("java.exe")
+            return "java.exe"
+        with mock.patch.object(prov, "_download_temurin", side_effect=download) as real, \
+                mock.patch.object(prov, "find_portable_temurin", side_effect=lambda *_: installed[0] if installed else None):
+            threads = [threading.Thread(target=lambda: results.append(prov.download_and_install_temurin(21))) for _ in range(2)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(10)
+        self.assertEqual((results, real.call_count), (["java.exe"] * 2, 1))
+
+
 class RuntimeProvisionerTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -379,6 +711,7 @@ class NeoForgeServerVersionTests(unittest.TestCase):
         listing = b'{"versions": ["21.1.9", "21.1.200", "21.10.1", "26.1.2.7", "26.4.0.33-beta", "26.4.0.34-beta", "26.4.1.5-beta"]}'
         for mc, neo in (("1.21.1", "21.1.200"), ("26.1.2", "26.1.2.7"), ("26.4", "26.4.0.34-beta"), ("26.4.1", "26.4.1.5-beta")):
             with tempfile.TemporaryDirectory() as d, \
+                    mock.patch("mod_manager._RETRY_WAITS", (0, 0)), \
                     mock.patch("urllib.request.urlopen", side_effect=lambda *a, **k: io.BytesIO(listing)), \
                     mock.patch.object(runtime_provisioner.requests, "get", side_effect=OSError("stop"), create=True) as get:
                 with self.assertRaises(OSError):
@@ -390,6 +723,7 @@ class ForgeServerUpgradeTests(unittest.TestCase):
     def _installer_url(self, **kw):
         promos = b'{"promos": {"1.18.2-recommended": "40.3.0", "1.18.2-latest": "40.3.12"}}'
         with tempfile.TemporaryDirectory() as d, \
+                mock.patch("mod_manager._RETRY_WAITS", (0, 0)), \
                 mock.patch("urllib.request.urlopen", side_effect=lambda *a, **k: io.BytesIO(promos)), \
                 mock.patch.object(runtime_provisioner.requests, "get", side_effect=OSError("stop"), create=True) as get:
             with self.assertRaises(Exception):
@@ -400,6 +734,21 @@ class ForgeServerUpgradeTests(unittest.TestCase):
         self.assertIn("1.18.2-40.3.0-installer", self._installer_url())  # a new server stays on the stable build
         self.assertIn("1.18.2-40.3.12-installer", self._installer_url(accept_loader=lambda v: v == "40.3.12"))
         self.assertIsNone(self._installer_url(accept_loader=lambda v: False))
+
+    def test_a_server_made_from_a_profile_gets_the_profiles_own_build(self):
+        self.assertIn("1.18.2-40.2.1-installer", self._installer_url(loader_version="40.2.1"))
+        build = RuntimeProvisioner.loader_build
+        for software, mc, engine, want in (
+                ("Forge (Mod)", "1.20.1", "1.20.1-forge-47.4.10", "47.4.10"),
+                ("NeoForge (Mod)", "26.4", "neoforge-26.4.0.34-beta", "26.4.0.34-beta"),
+                ("Fabric (Mod)", "1.21.1", "fabric-loader-0.16.10-1.21.1", "0.16.10"),
+                ("Forge (Mod)", "1.20.4", "1.20.1-forge-47.4.10", None),  # the server is for another Minecraft version
+                ("NeoForge (Mod)", "1.21.4", "neoforge-21.1.228", None),
+                ("Forge (Mod)", "1.21.1", "neoforge-21.1.228", None),
+                ("Fabric (Mod)", "1.21.1", "quilt-loader-0.26.0-1.21.1", None),
+                ("Purpur (Plugin)", "1.20.1", "1.20.1-forge-47.4.10", None),
+                ("Forge (Mod)", "1.20.1", None, None)):
+            self.assertEqual(build(software, mc, engine), want, (software, mc, engine))
 
     def _install(self, mc, forge, *creates, before=(), code=0):
         """File names in the server folder after an install whose Forge installer writes `creates`."""
@@ -421,6 +770,74 @@ class ForgeServerUpgradeTests(unittest.TestCase):
                 RuntimeProvisioner().provision_server_runtime("Forge (Mod)", mc, os.path.join(d, "server.jar"))
             return sorted(n for n in os.listdir(d) if os.path.isfile(os.path.join(d, n)))
 
+    LIBS_FAILED = "These libraries failed to download. Try again.\norg.ow2.asm:asm:9.9.1\nThere was an error during installation\n"
+
+    def _flaky_install(self, runs, download=(None,), cancel_after=None):
+        """(installer runs, downloads, error, log) when the installer ends as `runs` says and the jar download raises `download`."""
+        logs, started = [], []
+
+        def installer(cmd, cwd, **_):
+            output, code = runs[len(started)]
+            started.append(1)
+            return mock.Mock(stdout=io.StringIO(output), returncode=code)
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch("mod_manager._RETRY_WAITS", (0, 0)), \
+                mock.patch.object(runtime_provisioner.requests, "get", create=True,
+                                  side_effect=[e or mock.MagicMock(headers={}) for e in download]) as get, \
+                mock.patch("runtime_provisioner.save_response"), \
+                mock.patch.object(RuntimeProvisioner, "ensure_java_runtime", return_value="java"), \
+                mock.patch("runtime_provisioner.subprocess.Popen", side_effect=installer):
+            error = None
+            try:
+                RuntimeProvisioner().provision_server_runtime(
+                    "Forge (Mod)", "1.20.1", os.path.join(d, "server.jar"), on_log=logs.append, loader_version="47.4.10",
+                    is_cancelled=lambda: cancel_after is not None and any(cancel_after in line for line in logs))
+            except Exception as e:
+                error = str(e)
+            return len(started), get.call_count, error, "\n".join(logs)
+
+    def test_a_library_that_did_not_download_is_tried_again(self):
+        runs, _, error, log = self._flaky_install([(self.LIBS_FAILED, 1), ("ok", 0)])
+        self.assertEqual((runs, error), (2, None))
+        neoforge = "java.net.SocketException: Unexpected end of file from server\nA problem installing was detected, install cannot continue\n"
+        self.assertEqual(self._flaky_install([(neoforge, 1), ("ok", 0)])[0], 2)
+        self.assertIn("yeniden deneniyor", log)
+        runs, _, error, _ = self._flaky_install([(self.LIBS_FAILED, 1)] * 3)
+        self.assertEqual(runs, 3)
+        self.assertIn("indirilemedi", error)  # says it is the download, not the server
+
+    def test_an_installer_error_that_is_no_download_is_not_repeated(self):
+        self.assertEqual(self._flaky_install([("Processor failed, invalid outputs:", 1)])[0], 1)
+
+    def test_a_skipped_mirror_is_not_blamed_for_another_error(self):
+        output = "Failed to establish connection to https://files.minecraftforge.net/mirrors-2.0.json\n  Processor failed, invalid outputs:\n"
+        runs, _, error, _ = self._flaky_install([(output, 1)] * 3)
+        self.assertEqual(runs, 1)
+        self.assertNotIn("indirilemedi", error)
+
+    def test_half_a_version_list_is_asked_for_again(self):
+        cut = mock.MagicMock()
+        cut.__enter__.return_value.read.side_effect = http.client.IncompleteRead(b"{")
+        good = b'{"promos": {"1.20.1-recommended": "47.4.10"}}'
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch("mod_manager._RETRY_WAITS", (0, 0)), \
+                mock.patch("urllib.request.urlopen", side_effect=[cut, io.BytesIO(b"<html>busy</html>"), io.BytesIO(good)]), \
+                mock.patch.object(runtime_provisioner.requests, "get", side_effect=FileNotFoundError("stop"), create=True) as get:
+            with self.assertRaises(FileNotFoundError):
+                RuntimeProvisioner().provision_server_runtime("Forge (Mod)", "1.20.1", os.path.join(d, "server.jar"))
+        self.assertIn("47.4.10", get.call_args[0][0])
+
+    def test_stop_ends_the_retries(self):
+        runs, _, error, _ = self._flaky_install([(self.LIBS_FAILED, 1)] * 3, cancel_after="yeniden deneniyor")
+        self.assertEqual(runs, 1)
+        self.assertIn("iptal", error)
+
+    def test_the_installer_download_is_tried_again_unless_the_file_does_not_exist(self):
+        self.assertEqual(self._flaky_install([("ok", 0)], download=(OSError("timed out"), None))[:3], (1, 2, None))
+        missing = OSError("404")
+        missing.response = mock.Mock(status_code=404)
+        self.assertEqual(self._flaky_install([], download=(missing,))[1], 1)
+
     def test_new_engine_gets_no_playit_mod_and_drops_the_launchers_old_one(self):
         with tempfile.TemporaryDirectory() as d:
             for name in ("playit-purpur.jar", "own-playit-addon.jar"):
@@ -435,6 +852,31 @@ class ForgeServerUpgradeTests(unittest.TestCase):
         shim = "forge-1.20.4-49.2.13-shim.jar"
         self.assertEqual(self._install("1.20.4", "49.2.13", "run.bat", shim), [shim, "run.bat"])
         self.assertEqual(self._install("1.16.5", "36.2.42", "forge-1.16.5-36.2.42.jar"), ["server.jar"])  # no run.bat
+
+    def test_a_silent_server_installer_is_cancelled_at_once(self):
+        import subprocess
+        real, begun = subprocess.Popen, []
+
+        def installer(cmd, **kw):
+            if cmd[0] == "taskkill":
+                return real(cmd, **kw)
+            begun.append(time.monotonic())
+            return real([sys.executable, "-c", "import time; time.sleep(30)"], **kw)
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(runtime_provisioner.requests, "get", return_value=mock.MagicMock(headers={}), create=True), \
+                mock.patch("runtime_provisioner.save_response"), \
+                mock.patch.object(RuntimeProvisioner, "ensure_java_runtime", return_value="java"), \
+                mock.patch("runtime_provisioner.subprocess.Popen", side_effect=installer), \
+                self.assertRaisesRegex(Exception, "iptal"):
+            RuntimeProvisioner().provision_server_runtime(
+                "Forge (Mod)", "1.20.1", os.path.join(d, "server.jar"), loader_version="47.4.10",
+                is_cancelled=lambda: bool(begun) and time.monotonic() > begun[0] + 0.5)
+        self.assertLess(time.monotonic() - begun[0], 5)
+
+    def test_a_forge_jar_that_cannot_be_renamed_is_not_a_finished_install(self):
+        with mock.patch("runtime_provisioner.replace_file", side_effect=PermissionError("locked")), \
+                self.assertRaises(PermissionError):
+            self._install("1.16.5", "36.2.42", "forge-1.16.5-36.2.42.jar")
 
     def test_switching_to_old_forge_drops_the_new_ones_run_bat(self):
         old = ("run.bat", "run.sh", "forge-1.20.4-49.2.13-shim.jar")

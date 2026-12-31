@@ -41,6 +41,7 @@ from card_widget import (
     elide_lines,
 )
 from i18n import tx, is_en
+from sound_manager import ui_sound
 
 _ACTIVE_BROWSER_THREADS: list = []
 
@@ -748,11 +749,7 @@ class DetailPanel(QWidget):
         self._apply_theme_styles()
 
     def close_drawer(self):
-        try:
-            from sound_manager import SoundManager
-            SoundManager.get_instance().play_enderchest_close()
-        except Exception:
-            pass
+        ui_sound("enderchest_close")
         self.current_project = None
         self.current_data = None
         self._current_preview_pixmap = None
@@ -762,11 +759,7 @@ class DetailPanel(QWidget):
     def set_ram(self, amount):
         if getattr(self, "selected_ram", None) == amount:
             return
-        try:
-            from sound_manager import SoundManager
-            SoundManager.get_instance().play_click()
-        except Exception:
-            pass
+        ui_sound("click")
         self.selected_ram = amount
         self.update_ram_chips()
 
@@ -1083,11 +1076,7 @@ class DetailPanel(QWidget):
             QDesktopServices.openUrl(QUrl(url))
 
     def on_download_click(self):
-        try:
-            from sound_manager import SoundManager
-            SoundManager.get_instance().play_click()
-        except Exception:
-            pass
+        ui_sound("click")
         if not self.current_project:
             return
         payload = dict(self.current_project)
@@ -1926,11 +1915,7 @@ class ModrinthBrowser(QWidget):
     def set_source(self, source):
         if getattr(self, "current_source", "modrinth") == source:
             return
-        try:
-            from sound_manager import SoundManager
-            SoundManager.get_instance().play_click()
-        except Exception:
-            pass
+        ui_sound("click")
         self.current_source = source
         self.update_source_styles()
         self.source_changed.emit(source)

@@ -5,7 +5,9 @@ from PySide6.QtGui import QIcon, QPixmap
 import os
 import re
 import time
+from asset_paths import asset_path
 from i18n import tx
+from sound_manager import ui_sound
 from mc_versions import loader_title
 from net import requests
 
@@ -77,8 +79,7 @@ def ui_icon(group: str, name: str) -> QIcon:
     """SVG from assets/icons/<group>/<name>.svg, resolved like the particle sprites (dev, PyInstaller, installer)."""
     icon = _ICON_CACHE.get((group, name))
     if icon is None:  # cached: mod lists build hundreds of rows with the same icon
-        from particle_overlay import get_particles_dir
-        icon = _ICON_CACHE[(group, name)] = QIcon(os.path.join(os.path.dirname(get_particles_dir()), "icons", group, f"{name}.svg"))
+        icon = _ICON_CACHE[(group, name)] = QIcon(asset_path("icons", group, f"{name}.svg"))
     return icon
 
 
@@ -205,8 +206,7 @@ class UserCard(QFrame):
             self.status_lbl.setText(tx("Sign In ▾", "Giriş Yapılmadı ▾"))
             self.status_lbl.setStyleSheet("font-size: 10px; color: #94A3B8; background: transparent; border: none;")
         if face.isNull():
-            from particle_overlay import get_particles_dir
-            face = QPixmap(os.path.join(os.path.dirname(get_particles_dir()), "unknown_face.png"))
+            face = QPixmap(asset_path("unknown_face.png"))
         ratio = self.devicePixelRatioF()
         face = face.scaled(self.avatar_lbl.size() * ratio, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
         face.setDevicePixelRatio(ratio)
@@ -335,11 +335,7 @@ class NavBar(QFrame):
         if getattr(self, "_current_key", None) == norm_key:
             return
         if play_sound:
-            try:
-                from sound_manager import SoundManager
-                SoundManager.get_instance().play_book_flip()
-            except Exception:
-                pass
+            ui_sound("book_flip")
         self.set_active_tab(norm_key)
         self.nav_clicked.emit(norm_key)
 

@@ -4,11 +4,12 @@ Loads bundled 44.1kHz WAV sound effects read-only from assets/sounds/ via QSound
 """
 
 import os
-import sys
 import time
 from typing import Dict, List
 from PySide6.QtCore import QObject, QUrl
 from PySide6.QtMultimedia import QSoundEffect
+
+from asset_paths import asset_path
 
 
 SOUND_NAMES = (
@@ -36,34 +37,6 @@ SOUND_NAMES = (
 )
 
 
-def get_sounds_dir() -> str:
-    """
-    Path resolver for bundled sound assets across dev, PyInstaller, and Inno Setup environments.
-    Checks candidate directories in order:
-    1. Executable directory (production installed root: <install_dir>/assets/sounds)
-    2. PyInstaller _internal directory (<install_dir>/_internal/assets/sounds)
-    3. PyInstaller temporary extraction directory (sys._MEIPASS/assets/sounds)
-    4. Module directory (development / python main.py: <repo>/assets/sounds)
-    """
-    candidates = []
-    if getattr(sys, "frozen", False):
-        exe_dir = os.path.dirname(sys.executable)
-        candidates.append(os.path.join(exe_dir, "assets", "sounds"))
-        candidates.append(os.path.join(exe_dir, "_internal", "assets", "sounds"))
-    meipass = getattr(sys, "_MEIPASS", "")
-    if meipass:
-        candidates.append(os.path.join(meipass, "assets", "sounds"))
-    mod_dir = os.path.dirname(os.path.abspath(__file__))
-    candidates.append(os.path.join(mod_dir, "assets", "sounds"))
-    parent_dir = os.path.dirname(mod_dir)
-    candidates.append(os.path.join(parent_dir, "assets", "sounds"))
-
-    for c in candidates:
-        if os.path.isdir(c):
-            return c
-    return candidates[0]
-
-
 class SoundManager(QObject):
     """Singleton audio manager for Vega Launcher UI sound effects."""
 
@@ -77,7 +50,7 @@ class SoundManager(QObject):
 
     def __init__(self, parent=None, sounds_dir: str = None):
         super().__init__(parent)
-        self.sounds_dir = sounds_dir if sounds_dir else get_sounds_dir()
+        self.sounds_dir = sounds_dir if sounds_dir else asset_path("sounds")
         self._enabled = True
         self._volume = 70  # 0 to 100
         self._effects: Dict[str, QSoundEffect] = {}
@@ -257,3 +230,11 @@ class SoundManager(QObject):
 
     def play_bookshelf_insert(self, force: bool = False):
         self.play("bookshelf_insert", force=force)
+
+
+def ui_sound(name: str) -> None:
+    """Play one of the play_<name> sounds; a sound problem never stops the action it belongs to."""
+    try:
+        getattr(SoundManager.get_instance(), f"play_{name}")()
+    except Exception as e:
+        print(f"[SoundManager] '{name}' could not be played: {e}")

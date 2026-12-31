@@ -302,7 +302,7 @@ class WindowTests(unittest.TestCase):
             texts.append(panel.download_btn.text())
         self.assertNotEqual(*texts)
         panel.current_project = {"project_type": "modpack"}
-        self.w.dl_thread = mock.Mock(last_result=mock.Mock(already_exists=True))
+        self.w.dl_thread = mock.Mock(last_result=mock.Mock(already_exists=True, conflicting_file="a.jar", filename="a.jar"))
         self.addCleanup(delattr, self.w, "dl_thread")
         with mock.patch.object(self.main.QMessageBox, "information"):
             self.w.on_download_finished(True, "ok")  # a mod download ends while a pack is open
@@ -381,6 +381,39 @@ class WindowTests(unittest.TestCase):
             w.on_modpack_finished(True, "ok", "fabric-loader-0.16.10-1.21.1")
         self.assertIn("Fresh", [p["name"] for p in self._config()["profiles"].values()])
         self.assertEqual(os.listdir(folder), [])
+
+    def test_another_version_of_an_installed_mod_can_be_replaced(self):
+        w = self.w
+        res = mock.Mock(already_exists=True, conflicting_file="sodium-fabric-0.6.5.jar", filename="sodium-fabric-0.6.13.jar")
+        w.dl_thread = first = mock.Mock(last_result=res, project_id="S")
+        self.addCleanup(delattr, w, "dl_thread")
+        self.addCleanup(w.detail_panel.download_btn.setEnabled, True)
+        box = self.main.QMessageBox
+        with mock.patch.object(box, "question", return_value=box.No) as ask, \
+                mock.patch.object(self.main, "DownloadModThread") as thread:
+            w.on_download_finished(False, "already installed")
+            thread.assert_not_called()
+            ask.return_value = box.Yes
+            w.on_download_finished(False, "already installed")
+        self.assertIn("sodium-fabric-0.6.5.jar", ask.call_args[0][2])
+        self.assertEqual(thread.call_args[1]["project_id"], "S")
+        self.assertIs(thread.call_args[1]["target_root"], first.target_root)
+        self.assertTrue(thread.call_args[1]["overwrite"])
+
+    def test_enter_never_confirms_a_question_without_a_chosen_default(self):
+        """Qt makes Yes the default when none is given, so Enter would delete a world or a server."""
+        import ast
+        import glob
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        missing = []
+        for path in glob.glob(os.path.join(root, "*.py")):
+            with open(path, encoding="utf-8-sig") as f:
+                tree = ast.parse(f.read())
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in ("question", "warning") \
+                        and len(node.args) == 4 and "Yes" in ast.unparse(node.args[3]) and not node.keywords:
+                    missing.append(f"{os.path.basename(path)}:{node.lineno}")
+        self.assertEqual(missing, [])
 
     @unittest.skipUnless(os.name == "nt", "Windows file locks")
     def test_replacing_a_mod_the_game_holds_keeps_one_version_and_says_so(self):

@@ -10,7 +10,7 @@ from profile_store import INSTALLING_MARKER, ProfileAndConfigStore, delete_folde
 from server_instance import (
     ServerInstance,
 )
-from sound_manager import SoundManager
+from sound_manager import ui_sound
 from server_console_parser import ServerConsoleParser
 from server_process_coordinator import ServerProcessCoordinator
 from server_console import ServerConsoleMixin
@@ -305,10 +305,7 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
             if getattr(self, "_shortcut_teleport_nav", False):
                 self._shortcut_teleport_nav = False
             else:
-                try:
-                    SoundManager.get_instance().play_book_flip()
-                except Exception:
-                    pass
+                ui_sound("book_flip")
             self.stacked_widget.setCurrentIndex(idx)
             self.update_dashboard_cards()
 
@@ -748,7 +745,7 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
                 self,
                 tx("Warning", "Uyarı"),
                 tx("This action cannot be undone. The server, world, and all backups will be permanently deleted. Do you want to continue?", "Bu işlem geri alınamaz. Sunucu, dünya ve tüm yedekler tamamen silinecek. Devam etmek istiyor musunuz?"),
-                QMessageBox.Yes | QMessageBox.No
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No
             )
             if reply == QMessageBox.Yes:
                 watched = self._fs_watcher.directories() + self._fs_watcher.files()
@@ -767,10 +764,7 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
                         ),
                     )
                     return
-                try:
-                    SoundManager.get_instance().play_break()
-                except Exception:
-                    pass
+                ui_sound("break")
                 self.refresh_server_list()
 
     def _get_config_path(self):

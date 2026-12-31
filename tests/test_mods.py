@@ -175,6 +175,16 @@ class InstallArtifactTests(_Tmp):
         self.assertEqual(mm.apply_mod_updates(self.mods, updates, download=download), (["a-1.jar", "c-1.jar"], [], {}))
         self.assertEqual(sorted(os.listdir(self.mods)), ["a-2.jar.disabled", "c-2.jar"])
 
+    def test_a_mod_swap_cut_short_by_a_power_cut_gives_the_old_mod_back(self):
+        for name in ("a-1.jar.vega-old", "a-1.jar.vega-update",                    # set aside, new one not in place yet
+                     "b-1.jar.disabled.vega-old", "b-1.jar.vega-update",
+                     "c-1.jar.vega-old", "c-2.jar",                                # swapped: the old one must not come back
+                     "d-1.jar", "d-1.jar.vega-update"):                            # not reached
+            _write(os.path.join(self.mods, name))
+        mm.recover_interrupted_mod_updates(self.mods)
+        self.assertEqual(sorted(os.listdir(self.mods)), ["a-1.jar", "b-1.jar.disabled", "c-1.jar.vega-old", "c-2.jar", "d-1.jar"])
+        mm.recover_interrupted_mod_updates(os.path.join(self.root, "none"))
+
     def test_updated_pack_mod_is_not_taken_for_the_players_own(self):
         new = b"PK\x05\x06" + b"\0" * 18  # an empty but valid jar
         for n in ("a-1.jar.disabled", "sodium-0.5.jar", "mine-1.jar"):

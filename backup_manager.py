@@ -347,14 +347,16 @@ class BackupManager:
         if not server_dir or not os.path.exists(server_dir):
             return files_to_zip
         from server_instance import PACK_DIRS, ServerInstance
-        level = ServerInstance(server_dir).read_properties().level_name or "world"
+        inst = ServerInstance(server_dir)
+        content_dirs = {"plugins", "mods", *PACK_DIRS, *inst.synced_dirs()}
+        level = inst.read_properties().level_name or "world"
         level = os.path.normpath(level).split(os.sep)[0]  # "saves/myworld" lives in the top folder "saves"
         for item in os.listdir(server_dir):
             item_path = os.path.join(server_dir, item)
             if os.path.isdir(item_path):
                 is_world = item.startswith("world") or item == level or item.startswith(level + "_") \
                     or os.path.isfile(os.path.join(item_path, "level.dat"))  # worlds a plugin made have any name
-                if is_world or item in ("plugins", "mods", *PACK_DIRS):
+                if is_world or item in content_dirs:
                     for root, _, files in os.walk(item_path):
                         for file in files:
                             if file == SESSION_LOCK:

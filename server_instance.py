@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import filecmp
+import gzip
 import hashlib
 import html
+import io
 import json
 import os
 import re
 import shutil
 import uuid
+import zipfile
 from dataclasses import dataclass
 from itertools import groupby
 from pathlib import Path
@@ -54,6 +57,7 @@ CLIENT_MODS_BLACKLIST = (
     "rubidium",
     "iris",
     "oculus",
+    "emberlens",  # Oculus fork
     "colorwheel",  # Flywheel+Oculus shader addon; hard-requires oculus, so the server crashes without it
     "optifine",
     "immediatelyfast",
@@ -63,12 +67,31 @@ CLIENT_MODS_BLACKLIST = (
     "badoptimizations",
     "crashassistant",
     "memorysweep",  # declares both sides but keeps loading client classes on a server (log spam every second)
+    # CurseForge-only, so Modrinth cannot tell; they load client classes and the server refuses to start
+    "stop_rendering",
+    "holdmyitems",
+    "super_early",
 )
 
 
 # Folders besides mods/ that change how a modpack plays: KubeJS keeps recipes and whole items in kubejs/, 1.12 packs
-# in scripts/ (CraftTweaker), resources/ (ContentTweaker) and structures/ (Recurrent Complex).
-PACK_DIRS = ("config", "kubejs", "defaultconfigs", "scripts", "resources", "structures")
+# in scripts/ (CraftTweaker), resources/ (ContentTweaker) and structures/ (Recurrent Complex). CustomNPCs keeps its
+# NPCs in customnpcs/ and TaCZ its guns and recipes in tacz/. Backups take these and
+# every folder the server got from its profile (synced_dirs).
+PACK_DIRS = ("config", "kubejs", "defaultconfigs", "scripts", "resources", "structures", "customnpcs", "tacz")
+
+# Profile folders that belong to the player or are not the pack's: everything else goes to the server, because any mod
+# can keep its data in a folder of its own.
+NOT_PACK_DIRS = {
+    "saves", "logs", "crash-reports", "screenshots", "resourcepacks", "texturepacks", "shaderpacks", "bendspacks",
+    "downloads", "local", "libraries", "versions", "assets", "natives", "runtime", "plugins", "changelogs", "journeymap",
+    "xaero", "voxelmap", "schematics", "blueprints", "replay_recordings", "replay_videos", "dynamic-resource-pack-cache",
+    "modernfix", "fancymenu_data", "fancymenu_setups", "justzoom_instance_data", "visual_keybinder",
+    "distant_horizons_server_data", "figura", "essential", "emotes", "mcef-libraries",
+}
+
+# Where mods go that crashed the server because they only work on a player's computer.
+CLIENT_MODS_DIR = "mods_sadece_istemci"
 
 # Section-sign colour codes of the game, as the server list draws them.
 MOTD_COLORS = dict(zip("0123456789abcdef", (
@@ -150,6 +173,187 @@ def motd_to_html(motd: str) -> str:
     return "<br>".join(lines)
 
 
+def read_property_lines(server_dir: str) -> list[str]:
+    """Lines of server.properties. An old editor on a Turkish Windows saves it as cp1254 instead of UTF-8."""
+    with open(os.path.join(server_dir, "server.properties"), "rb") as f:
+        data = f.read()
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        text = data.decode("cp1254", errors="replace")
+    return io.StringIO(text, newline=None).readlines()
+
+
+def pack_dirs(profile_dir: str) -> list[str]:
+    """Top-level folders of a profile that a server of the same pack needs."""
+    def _wanted(name: str) -> bool:
+        low = name.lower()
+        return low not in NOT_PACK_DIRS and not low.startswith((".", "mods", "world", "xaero")) \
+            and not re.search(r"backup|yedek|cache", low)
+    return sorted(n for n in os.listdir(profile_dir) if _wanted(n) and os.path.isdir(os.path.join(profile_dir, n)))
+
+
+def client_mod_in_trace(text: str, mods_dir: str, names) -> set[str]:
+    """The jar whose code asked for a client class in the exception that ended the start (Sodium stops the server before
+    any report is written, so only the stack trace tells). `text` is the console or a plain crash report."""
+    fatal = [m.end() for m in re.finditer(r'Exception in thread "main"|Failed to start the minecraft server'
+                                          r'|Encountered an unexpected exception|---- Minecraft Crash Report ----', text)]
+    if not fatal:
+        return set()
+    text = text[fatal[-1]:].split("-- System Details --")[0]
+    if _MIXIN_OF.search(text):
+        return _mixin_jars(text, mods_dir, names) if _CLIENT_CLASS.search(text) else set()
+    from mod_metadata import read_mod_requirements
+    plain = lambda mod_id: mod_id.replace("-", "_")
+    asked, frames = False, []
+    for line in text.splitlines():
+        frame = re.match(r"\s*at (?:.*/)?([\w.$]+)\.([\w$<>]+)\(", line)
+        if frame:
+            if asked and re.match(r"(?:handler|redirect|modify\w*|wrap\w*|localvar|constant)\$", frame.group(2)):
+                # code another mod put into this class: only "handler$zza000$<mod id>$name" tells whose
+                parts = frame.group(2).split("$")
+                culprit = {n for n in names if n.endswith(".jar") and len(parts) > 3 and not frames
+                           and plain(parts[2]) in map(plain, read_mod_requirements(os.path.join(mods_dir, n))[0])}
+                if culprit:
+                    return culprit
+                asked = False
+                continue
+            cls = frame.group(1).split("$$")[0]
+            if asked and not cls.startswith(_NOT_A_MOD) and cls not in frames:
+                frames.append(cls)
+        elif not re.match(r"\s*(?:\.\.\. \d+ more|at )", line):
+            asked = bool(_CLIENT_CLASS.search(line)) and "asm.mixin" not in line  # a failed mixin: the trace shows its victim
+    if not frames:
+        return set()
+    wanted = [c.replace(".", "/") + ".class" for c in frames]
+    owner = {}
+    for name in names:
+        try:
+            with zipfile.ZipFile(os.path.join(mods_dir, name)) as z:
+                inside = set(z.namelist())
+                for nested in [n for n in inside if n.endswith(".jar")]:
+                    with zipfile.ZipFile(io.BytesIO(z.read(nested))) as inner:
+                        inside.update(inner.namelist())
+        except Exception:
+            continue
+        for cls in wanted:
+            if cls in inside:
+                owner.setdefault(cls, name)
+    return next(({owner[c]} for c in wanted if c in owner), set())
+
+
+def _blocks_joining(jar: str) -> bool:
+    """The mod opens a network channel that is not marked optional: Forge and NeoForge then refuse players when the
+    server does not have the mod, even if Modrinth calls it client_only (Pretty Rain, Particular)."""
+    try:
+        with zipfile.ZipFile(jar) as z:
+            for name in z.namelist():
+                if name.endswith(".class"):
+                    code = z.read(name)
+                    if b"net/minecraftforge/network/NetworkRegistry" in code or (
+                            b"net/neoforged/neoforge/network/registration/PayloadRegistrar" in code
+                            and b"\x00\x08optional" not in code):  # the call to PayloadRegistrar.optional()
+                        return True
+    except Exception:
+        pass
+    return False
+
+
+# A class that exists only in the game client is missing: the mod can never run on a server. Fabric's names for the
+# game's classes are numbers (class_310 is the client itself).
+_CLIENT_CLASS = re.compile(r"invalid dist DEDICATED_SERVER|in environment type SERVER|(?:NoClassDefFoundError|ClassNotFoundException|ClassMetadataNotFoundException): "
+                           r"(?:net[/.]minecraft[/.](?:client[/.]|class_\d)|(?:net[/.]fabricmc[/.]fabric[/.]api[/.]client|com[/.]mojang[/.]blaze3d|org[/.]lwjgl)[/.])")
+_NOT_A_MOD = ("java.", "javax.", "jdk.", "sun.", "cpw.mods.", "net.minecraft.", "net.minecraftforge.", "net.neoforged.",
+              "net.fabricmc.loader.", "org.spongepowered.", "com.mojang.", "org.lwjgl.")
+
+
+# "Mixin [shouldersurfing.mixins.json:create.ClientMixin from mod shouldersurfing]": that mod's change to another mod
+# failed. Older versions leave out "from mod", but the config file lies in the culprit's jar.
+_MIXIN_OF = re.compile(r"(?:Mixin \[|Attach error for )([^\]:\s]+):[^\]\s]+(?: from mod ([\w\-]+))?")
+
+
+def _mixin_jars(text: str, mods_dir: str, names) -> set[str]:
+    """Jars whose mixins the text blames. The report names the mod they were applied to (Create), which is innocent."""
+    from mod_metadata import read_mod_requirements
+    configs, ids = (set(found) - {""} for found in zip(*_MIXIN_OF.findall(text)))
+    jars = set()
+    for name in names:
+        path = os.path.join(mods_dir, name)
+        try:
+            with zipfile.ZipFile(path) as z:
+                if configs & set(z.namelist()) or ids & read_mod_requirements(path)[0]:
+                    jars.add(name)
+        except (OSError, zipfile.BadZipFile):
+            continue
+    return jars
+
+
+def _mixins_into(victim: str, missing: str, mods_dir: str, names) -> set[str]:
+    """For a mixin failure that names nobody (Forge 1.20.1): the one jar with a mixin, not a client one, that mentions
+    both a class of the victim and the missing class. Several such jars: nobody."""
+    utf8 = lambda s: len(s).to_bytes(2, "big") + s.encode()  # how a class file stores a name
+    found = set()
+    try:
+        with zipfile.ZipFile(os.path.join(mods_dir, victim)) as z:
+            classes = [n[:-6] for n in z.namelist() if n.endswith(".class")]
+    except (OSError, zipfile.BadZipFile):
+        return found
+    targets = [utf8(form) for c in classes for form in (f"L{c};", c, c.replace("/", "."))]
+    wanted = missing.replace(".", "/").encode()
+    for name in names:
+        if not name.endswith(".jar"):
+            continue
+        try:
+            with zipfile.ZipFile(os.path.join(mods_dir, name)) as z:
+                inside = set(z.namelist())
+                for config in [n for n in inside if n.endswith(".json") and "/" not in n]:
+                    try:
+                        data = json.loads(z.read(config))
+                        mixins = [f"{data['package']}.{m}".replace(".", "/") + ".class"
+                                  for m in (data.get("mixins") or []) + (data.get("server") or [])]
+                    except (ValueError, KeyError, TypeError, AttributeError):
+                        continue  # some other json file
+                    codes = (z.read(m) for m in mixins if m in inside)
+                    if any(wanted in code and any(t in code for t in targets) for code in codes):
+                        found.add(name)
+        except (OSError, zipfile.BadZipFile):
+            continue
+    return found if len(found) == 1 else set()
+
+
+def _adds_content(jar: str) -> bool:
+    """Recipes, loot tables or blocks of its own: it is no client-only mod, whatever a crash or a label says (1.12 uses
+    assets/). Files under minecraft/ only change what the game already has."""
+    try:
+        with zipfile.ZipFile(jar) as z:
+            return any(re.match(r"(?:data|assets)/(?!minecraft/)[^/]+/(?:recipes?|loot_tables?|blockstates)/.", n) for n in z.namelist())
+    except Exception:
+        return True
+
+
+def client_mods_in_crash(text: str, mods_dir: str, names) -> set[str]:
+    """Jars a mod loading report blames because they need classes only the game client has."""
+    jars = set()
+    for section in re.split(r"^-- ", text.split("-- System Details --")[0], flags=re.M):
+        name = re.search(r"^\s*Mod File: (.+\.jar)\s*$", section, re.M | re.I)
+        if not name or "Failure message:" not in section:
+            continue
+        # only the errors themselves, not the stack trace: a trace names other mods' problems too
+        errors = section[name.end():].split("Stacktrace:")[0]
+        if not _CLIENT_CLASS.search(errors):
+            continue
+        if _MIXIN_OF.search(section):
+            jars |= _mixin_jars(section, mods_dir, names)
+            continue
+        jar = re.split(r"[/\\]", name.group(1))[-1]
+        if "org.spongepowered.asm.mixin" in errors:  # another mod's change to this one failed
+            missing = re.search(r"(?:NotFoundException|NoClassDefFoundError): ([\w/.$]+)", errors)
+            jars |= _mixins_into(jar, missing.group(1), mods_dir, names) if missing else set()
+        else:
+            jars.add(jar)
+    return jars
+
+
 def find_client_only_mods(mods_dir: str, names, transport=None) -> set[str]:
     """Entries of mods_dir that must not run on a server: known client mods by name, archives that are
     not mods at all (shader/resource packs) or are Fabric client mods, and mods Modrinth marks client_only.
@@ -181,15 +385,46 @@ def find_client_only_mods(mods_dir: str, names, transport=None) -> set[str]:
                     h.update(chunk)
             by_hash[h.hexdigest()] = name
         versions = transport.get_versions_by_hashes(list(by_hash), algorithm="sha512") or {}
-        owner = {v.get("project_id"): by_hash[h] for h, v in versions.items() if h in by_hash and isinstance(v, dict)}
+    except Exception:
+        versions = {}
+    owner, client_label, server_side = {}, set(), set()
+    for h, v in versions.items():
+        if h not in by_hash or not isinstance(v, dict):
+            continue
+        # The file's own label decides: a project lists the labels of all its versions, old ones included.
+        # Exact "client_only": "client_only_server_optional" mods (e.g. Xaero's maps) are fine on a server.
+        side = v.get("environment") or "unknown"
+        if side == "client_only":
+            client_label.add(by_hash[h])
+        elif side == "unknown":
+            owner[v.get("project_id")] = by_hash[h]
+        elif not side.startswith("client_only"):
+            server_side.add(by_hash[h])
+    try:
         for p in transport.get_projects(sorted(k for k in owner if k)) or []:
-            # exact "client_only": "client_only_server_optional" mods (e.g. Xaero's maps) are fine on a server
-            if isinstance(p, dict) and "client_only" in (p.get("environment") or []):
-                bad.add(owner.get(p.get("id")))
+            if isinstance(p, dict) and p.get("id") in owner and "client_only" in (p.get("environment") or []):
+                client_label.add(owner[p["id"]])
     except Exception:
         pass
-    bad.discard(None)
+    # Labels are typed by people. What is inside the file wins: items, or a network channel the players need.
+    content = {n for n, path in jars.items() if _adds_content(path)}
+    client_label = {n for n in client_label - content if not _blocks_joining(jars[n])}
+    bad |= client_label - _needed_by(mods_dir, (server_side | content) - bad, client_label)
     return bad | _dependents_of(mods_dir, names, bad)
+
+
+def _needed_by(mods_dir: str, keepers, candidates) -> set[str]:
+    """Candidates that a mod which must run on the server requires (Curious Lanterns needs Radiant Gear)."""
+    from mod_metadata import read_mod_requirements
+    read = lambda n: read_mod_requirements(os.path.join(mods_dir, n))
+    info, needed, queue = {n: read(n) for n in candidates}, set(), list(keepers)
+    while queue:
+        name = queue.pop()
+        requires = (info.get(name) or read(name))[1]
+        new = {n for n in candidates if n not in needed and info[n][0] & requires}
+        needed |= new
+        queue += new
+    return needed
 
 
 def _dependents_of(mods_dir: str, names, removed: set) -> set[str]:
@@ -395,13 +630,95 @@ class ServerInstance:
             os.makedirs(target_mods, exist_ok=True)
 
         os.makedirs(os.path.join(self.server_dir, "config"), exist_ok=True)
-        for name in PACK_DIRS:
-            source = os.path.join(c_dir, name)
-            if os.path.isdir(source):
-                shutil.copytree(source, os.path.join(self.server_dir, name), dirs_exist_ok=True)
+        names = pack_dirs(c_dir)
+        for name in names:
+            shutil.copytree(os.path.join(c_dir, name), os.path.join(self.server_dir, name), dirs_exist_ok=True)
+        self._write_names("vega_synced_dirs.json", names)
+
+    @staticmethod
+    def _pack_update_running(client_dir: str | Path) -> bool:
+        backup = os.path.join(str(client_dir), "mods.old_bak")
+        return os.path.exists(backup) and not os.path.exists(backup + ".done")
+
+    def synced_dirs(self) -> set[str]:
+        """Pack folders this server already got from its profile."""
+        try:
+            with open(os.path.join(self.server_dir, "vega_synced_dirs.json"), encoding="utf-8") as f:
+                return set(json.load(f))
+        except (OSError, ValueError, TypeError):
+            return {"config", "kubejs", "defaultconfigs", "scripts", "resources", "structures"}
+
+    def add_missing_pack_dirs(self, client_dir: str | Path) -> list[str]:
+        """Give an older server the pack folders it never got (3.2.0 copied six known names only), each folder once.
+        Files the server already has stay as they are."""
+        if not os.path.isdir(client_dir) or self._pack_update_running(client_dir):
+            return []
+        done = self.synced_dirs()
+        new = [n for n in pack_dirs(str(client_dir)) if n not in done]
+
+        def _copy_if_absent(src, dst):
+            if not os.path.exists(dst):
+                shutil.copy2(src, dst)
+
+        for name in new:
+            shutil.copytree(os.path.join(str(client_dir), name), os.path.join(self.server_dir, name),
+                            dirs_exist_ok=True, copy_function=_copy_if_absent)
+        if new:
+            self._write_names("vega_synced_dirs.json", done | set(new))
+        return new
+
+    def _played_world_data(self) -> Optional[bytes]:
+        """level.dat, which names the world's mods; None while nobody has played there (the first start writes it even
+        when it fails)."""
+        world = os.path.join(self.server_dir, self.read_properties().level_name or "world")
+        players = (os.path.join(world, *p) for p in (("playerdata",), ("players",), ("players", "data")))
+        if not os.path.exists(os.path.join(world, "level.dat")) or not any(os.path.isdir(p) and os.listdir(p) for p in players):
+            return None
+        with gzip.open(os.path.join(world, "level.dat")) as f:
+            return f.read()
+
+    def set_aside_client_mods(self, crash_text: str, console: str = "") -> tuple[list[str], list[str]]:
+        """Move the client-only mods a failed start blames, and mods that need them, out of mods/. Returns (moved, kept):
+        a mod that adds items or that a played world uses stays, because opening the world without it deletes its blocks."""
+        from mod_metadata import read_mod_requirements
+        s_mods = os.path.join(self.server_dir, "mods")
+        names = os.listdir(s_mods) if os.path.isdir(s_mods) else []
+        blamed = (client_mods_in_crash(crash_text, s_mods, names) or client_mod_in_trace(crash_text, s_mods, names)
+                  or client_mod_in_trace(console, s_mods, names)) & set(names)
+        if not blamed:
+            return [], []
+        world = self._played_world_data()
+
+        def _must_stay(name: str) -> bool:
+            path = os.path.join(s_mods, name)
+            ids = read_mod_requirements(path)[0]
+            return _adds_content(path) or (world is not None and (not ids or any(i.encode() in world for i in ids)))
+
+        moved, kept = set(), set()
+        for name in blamed:
+            group = {name} | _dependents_of(s_mods, names, {name})
+            if any(_must_stay(n) for n in group):
+                kept.add(name)
+            else:
+                moved |= group
+        target = os.path.join(self.server_dir, CLIENT_MODS_DIR)
+        os.makedirs(target, exist_ok=True)
+        done = []
+        try:
+            for name in moved:
+                os.replace(os.path.join(s_mods, name), os.path.join(target, name))
+                done.append(name)
+        except OSError:  # one is locked: all of them wait for the next start, or some would be gone without a word
+            for name in done:
+                os.replace(os.path.join(target, name), os.path.join(s_mods, name))
+            raise
+        return sorted(moved), sorted(kept)
 
     def _write_synced_mods(self, names) -> None:
-        path = os.path.join(self.server_dir, "vega_synced_mods.json")
+        self._write_names("vega_synced_mods.json", names)
+
+    def _write_names(self, file_name: str, names) -> None:
+        path = os.path.join(self.server_dir, file_name)
         with open(path + ".tmp", "w", encoding="utf-8") as f:
             json.dump(sorted(names), f)
         os.replace(path + ".tmp", path)
@@ -409,10 +726,8 @@ class ServerInstance:
     def sync_mods_from_client(self, client_dir: str | Path) -> SyncDiff:
         c_mods = os.path.join(str(client_dir), "mods")
         s_mods = os.path.join(self.server_dir, "mods")
-        if not os.path.exists(c_mods):
-            return SyncDiff(0, 0)
-        if os.path.exists(c_mods + ".old_bak") and not os.path.exists(c_mods + ".old_bak.done"):
-            return SyncDiff(0, 0)  # a modpack update is running: mods/ is incomplete, and a world loses missing mods' blocks
+        if not os.path.exists(c_mods) or self._pack_update_running(client_dir):
+            return SyncDiff(0, 0)  # an updating mods/ is incomplete, and a world loses missing mods' blocks
 
         mods_folder_lost = not os.path.isdir(s_mods)
         os.makedirs(s_mods, exist_ok=True)
@@ -526,9 +841,8 @@ class ServerInstance:
             return props
 
         try:
-            with open(props_file, "r", encoding="utf-8") as f:
-                lines = f.readlines()
-        except Exception:
+            lines = read_property_lines(self.server_dir)
+        except OSError:
             return props
 
         for line in lines:
@@ -607,8 +921,7 @@ class ServerInstance:
         os.makedirs(self.server_dir, exist_ok=True)
         props_file = os.path.join(self.server_dir, "server.properties")
         if os.path.exists(props_file):
-            with open(props_file, "r", encoding="utf-8") as f:
-                lines = f.readlines()
+            lines = read_property_lines(self.server_dir)
         else:
             lines = []
 
@@ -643,8 +956,8 @@ class ServerInstance:
 
     def is_whitelist_on(self) -> bool:
         try:
-            with open(os.path.join(self.server_dir, "server.properties"), encoding="utf-8", errors="replace") as f:
-                return any(re.match(r"\s*white-list\s*=\s*true\s*$", line, re.IGNORECASE) for line in f)
+            return any(re.match(r"\s*white-list\s*=\s*true\s*$", line, re.IGNORECASE)
+                       for line in read_property_lines(self.server_dir))
         except OSError:
             return False
 

@@ -1,3 +1,4 @@
+import contextlib
 import os
 import tempfile
 import time
@@ -363,6 +364,89 @@ class ServerWidgetTests(unittest.TestCase):
             t.run()
         self.assertIn("started nogui", logs)
 
+    def test_server_restarts_itself_after_setting_a_client_mod_aside(self):
+        for before, starts in (("", 2), ("[Server thread/INFO]: Done (1s)! For help", 2), ("[Server thread/INFO]: Bob joined the game", 1)):
+            with self.subTest(before=before):
+                self._crash_and_repair(before, starts)
+
+    def _crash_and_repair(self, before, expected_starts):
+        import subprocess
+        import sys
+        import zipfile
+        from server_thread import MinecraftServerThread
+        srv = os.path.join(self.servers, "Alpha")
+        jar = os.path.join(srv, "mods", "hold.jar")
+        os.makedirs(os.path.dirname(jar), exist_ok=True)
+        with zipfile.ZipFile(jar, "w") as z:
+            z.writestr("fabric.mod.json", '{"id": "hold"}')
+        script = os.path.join(srv, "fake.py")
+        with open(script, "w", encoding="utf-8") as f:
+            f.write(f"import os\nif os.path.exists('mods/hold.jar'):\n    print({before!r}, flush=True)\n    os.makedirs('crash-reports', exist_ok=True)\n"
+                    "    open('crash-reports/crash.txt', 'w').write('\\tMod File: /C:/x/mods/hold.jar\\n\\tFailure message: Hold (hold)"
+                    " has failed to load correctly\\n\\t\\tjava.lang.NoClassDefFoundError: net/minecraft/client/A\\nStacktrace:\\n')\n"
+                    "else:\n    print('Done (1s)! For help', flush=True)\n")
+        real, starts, logs, stopped = subprocess.Popen, [], [], []
+        th = MinecraftServerThread(srv, 1)
+        th.log_ready.connect(logs.append)
+        th.server_stopped.connect(lambda: stopped.append(1))
+        restarts = []
+        th.restarting.connect(lambda: restarts.append(1))
+        with mock.patch("server_thread.subprocess.Popen", lambda cmd, **kw: starts.append(1) or real([sys.executable, script], **kw)), \
+             mock.patch.object(th, "_resolve_java_executable", return_value="java"):
+            th.run()
+        self.assertEqual((len(starts), len(stopped), len(restarts)), (expected_starts, 1, expected_starts - 1), logs)
+        self.assertEqual(any("hold.jar" in line for line in logs), expected_starts == 2)
+        self.assertEqual(os.path.exists(jar), expected_starts == 1)
+
+    def test_stop_pressed_during_a_repair_does_not_announce_a_restart(self):
+        from server_thread import MinecraftServerThread
+        t = MinecraftServerThread(os.path.join(self.servers, "Alpha"))
+        restarts, logs = [], []
+        t.restarting.connect(lambda: restarts.append(1))
+        t.log_ready.connect(logs.append)
+
+        def stop_meanwhile(*_a):
+            t.stop_server()
+            return ["hold.jar"], []
+        with mock.patch("server_instance.ServerInstance.set_aside_client_mods", side_effect=stop_meanwhile):
+            self.assertFalse(t._set_aside_client_mods(time.time()))
+        self.assertEqual(restarts, [])
+        self.assertTrue(any("hold.jar" in line for line in logs))  # what was moved is still told
+
+    def test_stop_watchdog_spares_a_server_that_starts_again_after_a_repair(self):
+        from server_process_coordinator import ServerState
+        thread = self.w.server_thread = mock.Mock(is_running=True)
+        thread.process.poll.return_value = 1  # crashed; the thread is still looking for the culprit
+        for line in ("Stopping server", "ThreadedAnvilChunkStorage: All dimensions are saved"):
+            self.w.log("[12:00:00] [Server thread/INFO]: " + line)
+        self.assertTrue(self.w._stop_watchdog_timer.isActive())
+        with mock.patch.object(self.w, "force_kill_server") as kill:
+            self.w._on_stop_watchdog_timeout()
+            kill.assert_not_called()
+            self.w.on_server_restarting()
+            self.assertFalse(self.w._stop_watchdog_timer.isActive())
+            self.assertFalse(self.w._user_stopped)
+            self.assertEqual(self.w.process_coordinator.state, ServerState.STARTING)
+            thread.process.poll.return_value = None
+            self.w.log("[12:00:09] [Server thread/INFO]: Stopping server")  # a real stop is still watched
+            self.w.log("[12:00:09] [Server thread/INFO]: All dimensions are saved")
+            self.w._on_stop_watchdog_timeout()
+            kill.assert_called_once()
+
+    def test_a_pack_folder_that_cannot_be_copied_does_not_block_the_server(self):
+        from server_instance import SyncDiff
+        from server_thread import MinecraftServerThread
+        t = MinecraftServerThread(os.path.join(self.servers, "Alpha"), sync_client_path=self.tmp.name)
+        t._resolve_java_executable = lambda: "java"
+        logs = []
+        t.log_ready.connect(logs.append)
+        with mock.patch("server_instance.ServerInstance.sync_mods_from_client", return_value=SyncDiff(0, 0)), \
+             mock.patch("server_instance.ServerInstance.add_missing_pack_dirs", side_effect=OSError("path too long")), \
+             mock.patch("server_thread.subprocess.Popen", side_effect=OSError("far enough")) as popen:
+            t.run()
+        popen.assert_called_once()
+        self.assertTrue(any("path too long" in line for line in logs))
+
     def test_stop_during_mod_sync_never_starts_the_server(self):
         from server_thread import MinecraftServerThread
         t = MinecraftServerThread(os.path.join(self.servers, "Alpha"), sync_client_path=self.tmp.name)
@@ -627,6 +711,28 @@ class ServerWidgetTests(unittest.TestCase):
         self.w._api_threads.clear()
         dlg.close()
 
+    def test_software_dialog_reinstalls_the_profiles_own_build(self):
+        from server_downloader import ServerSoftwareDialog
+        d = os.path.join(self.servers, "Alpha")
+        with open(os.path.join(d, "run.bat"), "w", encoding="utf-8") as f:
+            f.write("java @libraries/net/minecraftforge/forge/1.20.1-47.4.32/win_args.txt")
+        profile = {"version": "1.20.1-forge-47.4.10", "loader": "forge"}
+        picked = []
+
+        def run(dlg):
+            with mock.patch("server_downloader.ServerDownloadThread") as dl:
+                dlg.install_software()
+                picked.append(dl.call_args.kwargs["loader_version"])
+            dlg.dl_thread = None
+            self.w._api_threads.clear()
+            dlg.close()
+
+        with mock.patch("profile_store.ProfileAndConfigStore.find_client_profile_for_server", return_value=("p", profile)), \
+                mock.patch.object(ServerSoftwareDialog, "exec", run):
+            self.w.server_dir = d
+            self.w.open_software_dialog()
+        self.assertEqual(picked, ["47.4.10"])
+
     def test_app_close_closes_a_port_that_was_still_opening(self):
         from server_net import UpnpMapping
         mapping = UpnpMapping("http://1.1.1.1/", "t", 25565, "TCP", "1.2.3.4", "192.168.1.2")
@@ -658,6 +764,59 @@ class ServerWidgetTests(unittest.TestCase):
             self.w.toggle_upnp_port()
             worker.return_value.start.assert_called_once()
         self.w._api_threads.clear()
+
+    def test_a_leftover_playit_mod_does_not_get_past_the_log4shell_check(self):
+        srv = os.path.join(self.servers, "Alpha")
+        os.makedirs(os.path.join(srv, "mods"), exist_ok=True)
+        open(os.path.join(srv, "mods", "playit-forge.jar"), "w").close()
+        open(os.path.join(srv, "server.jar"), "w").close()
+        self.w.refresh_server_list(preferred_name="Alpha")
+        for hole in (True, False):
+            with self.subTest(hole=hole), \
+                    mock.patch("server_instance.ServerInstance.eula_accepted", return_value=True), \
+                    mock.patch("server_instance.ServerInstance.has_log4j_hole", return_value=hole), \
+                    mock.patch("server_lifecycle.MinecraftServerThread", side_effect=RuntimeError("starts")) as thread:
+                with contextlib.nullcontext() if hole else self.assertRaisesRegex(RuntimeError, "starts"):
+                    self.w.start_server()
+                self.assertEqual(thread.called, not hole)
+        self.assertIn("Log4Shell", self._console())
+
+    def test_a_leftover_playit_mod_asks_before_an_open_door_goes_online(self):
+        srv = os.path.join(self.servers, "Beta")  # online-mode=false, no whitelist
+        os.makedirs(os.path.join(srv, "mods"), exist_ok=True)
+        open(os.path.join(srv, "mods", "playit-forge.jar"), "w").close()
+        open(os.path.join(srv, "server.jar"), "w").close()
+        self.w.refresh_server_list(preferred_name="Beta")
+        with mock.patch("server_instance.ServerInstance.eula_accepted", return_value=True), \
+                mock.patch("server_lifecycle.QMessageBox.warning", return_value=QMessageBox.No) as ask, \
+                mock.patch("server_lifecycle.MinecraftServerThread", side_effect=RuntimeError("starts")) as thread:
+            self.w.start_server()
+            thread.assert_not_called()
+            self.assertEqual(ask.call_args[0][1], "Playit")
+            ask.return_value = QMessageBox.Yes
+            for _ in range(2):  # a restart does not ask again
+                with self.assertRaisesRegex(RuntimeError, "starts"):
+                    self.w.start_server()
+            self.assertEqual(ask.call_count, 2)
+
+    def test_server_start_downloads_a_missing_java(self):
+        from java_provisioner import DEFAULT_JAVA_PROVISIONER as java
+        from runtime_provisioner import RuntimeProvisioner, RuntimeSpec
+        from server_thread import MinecraftServerThread
+        t = MinecraftServerThread(os.path.join(self.servers, "Alpha"))
+        logs = []
+        t.log_ready.connect(logs.append)
+        for loader, asked in (("purpur", 0), ("forge", 0), ("fabric", 21)):  # only Fabric reads what a mod asks for
+            with mock.patch.object(RuntimeProvisioner, "detect_server_runtime", return_value=RuntimeSpec("1.20.1", loader)), \
+                    mock.patch("mod_metadata.mods_min_java", return_value=21), \
+                    mock.patch.object(java, "resolve_java_runtime", return_value=(17, None)) as resolve, \
+                    mock.patch.object(java, "download_and_install_temurin", return_value="C:/j/java.exe") as download:
+                self.assertEqual(t._resolve_java_executable(), "C:/j/java.exe")
+                self.assertEqual(download.call_args[0], (17,))
+                self.assertEqual(resolve.call_args[1]["min_major"], asked)
+                download.side_effect = OSError("no internet")
+                self.assertEqual(t._resolve_java_executable(), "java")
+        self.assertIn("no internet", logs[-1])
 
     def test_port_left_open_by_a_crash_is_closed_at_the_next_start(self):
         from server_net import UpnpError, UpnpMapping
@@ -1027,6 +1186,7 @@ class ServerWidgetTests(unittest.TestCase):
         self.w.refresh_server_list(preferred_name="Alpha")
         fake = mock.Mock(is_running=True)
         fake.isRunning.return_value = True
+        fake.process.poll.return_value = None  # hangs, still alive
         self.w.server_thread = fake
         self.w.btn_stop.setEnabled(True)
         with mock.patch.object(self.w, "force_kill_server",
@@ -1179,6 +1339,19 @@ class ServerSoftwareDialogTests(unittest.TestCase):
             dlg._on_versions_ready([])
             self.assertEqual((box.itemText(0), box.currentText()), ("26.5", "1.21.11"))
             dlg.deleteLater()
+
+
+    def test_a_failed_automatic_install_tells_why(self):
+        import server_downloader as sd
+        QApplication.instance() or QApplication([])
+        cached = [{"version": "1.20.1", "type": "release"}]
+        with mock.patch.object(sd.DEFAULT_META_PROVIDER, "_memory_cache", cached):
+            dialog = sd.ServerSoftwareDialog(None, "x")
+        self.addCleanup(dialog.deleteLater)
+        dialog.lbl_status.setText("[HATA] bir dosya indirilemedi")  # the dialog closes, so its own text is gone
+        with mock.patch("server_downloader.QMessageBox.warning") as warning, mock.patch("sound_manager.SoundManager.get_instance"):
+            dialog.on_finished(False)
+        self.assertIn("bir dosya indirilemedi", warning.call_args[0][2])
 
 
 class ServerThreadTests(unittest.TestCase):
