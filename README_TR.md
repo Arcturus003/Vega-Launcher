@@ -1,41 +1,49 @@
 <div align="center">
 
-<img src="assets/vega_icon.png" width="96" alt="Vega Launcher logosu">
+<img src="readme_art/hero-tr.webp" alt="Vega Launcher. Modu seç. Gerisini Vega kursun." width="100%">
 
-# Vega Launcher
+Modpaketi kurmak, doğru Java'yı bulmak ve arkadaşlarına sunucu açmak için tek bir Minecraft başlatıcısı.
 
-**Windows için modlu Minecraft başlatıcısı ve yerel sunucu yöneticisi.**<br>
-Modpaketlerini tek tıkla kur, her profili ayrı tut, arkadaşların için tek bir ayar dosyası açmadan sunucu aç.
+<a href="https://github.com/Arcturus003/Vega-Launcher/releases/latest"><img src="readme_art/download-tr.webp" alt="Windows için indir" height="62"></a>
 
-[![Sürüm](https://img.shields.io/github/v/release/Arcturus003/Vega-Launcher?style=for-the-badge&color=8B5CF6&label=S%C3%BCr%C3%BCm)](https://github.com/Arcturus003/Vega-Launcher/releases/latest)
-[![İndirmeler](https://img.shields.io/github/downloads/Arcturus003/Vega-Launcher/total?style=for-the-badge&color=22D3EE&label=%C4%B0ndirme)](https://github.com/Arcturus003/Vega-Launcher/releases)
-[![Testler](https://img.shields.io/github/actions/workflow/status/Arcturus003/Vega-Launcher/test.yml?style=for-the-badge&label=Testler)](https://github.com/Arcturus003/Vega-Launcher/actions)
-![Platform](https://img.shields.io/badge/Windows-10%20%7C%2011-0EA5E9?style=for-the-badge&logo=windows&logoColor=white)
-
-### [⬇ Son sürümü indir](https://github.com/Arcturus003/Vega-Launcher/releases/latest)
+Ücretsiz ve reklamsız. Windows 10 ve 11, 64 bit.
 
 [English](README.md) • Türkçe • [Web sitesi](https://arcturus003.github.io/Vega-Launcher/)
 
-<img src="assets/screenshots/discover.jpg" alt="Vega Launcher — Haftanın Paketleri vitrini" width="100%">
+[![Sürüm](https://img.shields.io/github/v/release/Arcturus003/Vega-Launcher?style=flat-square&labelColor=0e1420&color=2b4f7d&label=S%C3%BCr%C3%BCm)](https://github.com/Arcturus003/Vega-Launcher/releases/latest) [![İndirmeler](https://img.shields.io/github/downloads/Arcturus003/Vega-Launcher/total?style=flat-square&labelColor=0e1420&color=2b4f7d&label=%C4%B0ndirme)](https://github.com/Arcturus003/Vega-Launcher/releases) [![Testler](https://img.shields.io/github/actions/workflow/status/Arcturus003/Vega-Launcher/test.yml?style=flat-square&labelColor=0e1420&label=Testler)](https://github.com/Arcturus003/Vega-Launcher/actions)
 
 </div>
 
----
+<img src="readme_art/java-tr.webp" alt="Java aramakla uğraşma. Minecraft 1.16.5 ve öncesi: Java 8. 1.17 - 1.20.4: Java 17. 1.20.5 - 1.21.x: Java 21. 26.1 ve sonrası: Java 25." width="100%">
 
-## Neden Vega?
+Her Minecraft sürümü başka bir Java ister, yanlışı oyunu açtırmaz. Vega hangisinin gerektiğini bilir, indirir ve o profile bağlar.
 
-Çoğu başlatıcı ya her şeyi gizler (ve özel bir şey isteyen pakette bozulur) ya da her şeyi önüne koyar (ve seni JVM ayarlarıyla uğraştırır). Vega ikisinin arasında durur:
+<br>
 
-- **Doğru Java'yı senin yerine seçer.** Java 8, 17, 21 ve 25 otomatik indirilir ve her Minecraft sürümüyle eşleştirilir.
-- **Her profil kendi dünyasıdır.** Modlar, kayıtlar, ayarlar, kaynak paketleri ve shaderlar profiller arasında karışmaz.
-- **Sunucu kurmak bir sekme, bir rehber değil.** Purpur, Fabric, Forge veya NeoForge sunucusu oluştur, başlat ve arkadaşlarına hazır bir katılım paketi gönder.
-- **Oyun çökünce nedenini söyler.** Dahili analiz çökme raporunu okur, olası nedeni (mixin çakışması, çift ya da eksik mod, yanlış Java, yetersiz bellek) gösterir ve ne yapman gerektiğini önerir.
+<img src="readme_art/packs-tr.webp" alt="Modrinth ve CurseForge aynı yerde. Vega Launcher'da mod paketleri sayfası." width="100%">
 
----
+Paketi bul, kur, oyna. Her profilin modları, dünyaları ve ayarları kendi klasöründe durur; biri bozulursa ötekiler etkilenmez.
 
-## Özellikler
+<br>
 
-### ▶ Oyna — Profiller
+<img src="readme_art/server-tr.webp" alt="Arkadaşların bu akşam sunucunda. Sunucu adresi ve arkadaşlar için paket düğmesi." width="100%">
+
+1. **Sunucuyu kur.** Purpur, Fabric, Forge ya da NeoForge seç. Vega dosyaları ve Java'yı indirir.
+2. **Başlat'a bas.** Konsolu, oyuncuları ve yedekleri aynı pencereden yönet.
+3. **Paketi gönder.** Gerekli modları ve adresi içeren tek dosya oluşur. Arkadaşların onu içe aktarıp girer.
+
+<br>
+
+<img src="readme_art/crash-tr.webp" alt="Oyun çöktü mü? Sebebini gör. Örnek çökme: Vega sorunlu modun adını söylüyor." width="100%">
+
+Vega çökme raporunu senin yerine okur: çakışan mod, eksik mod, yanlış Java ya da yetmeyen bellek. Ne yapman gerektiğini de yazar.
+
+## Tüm özellikler
+
+<details>
+<summary><b>Oyna: Profiller</b></summary>
+<br>
+
 <img src="assets/screenshots/profiles.jpg" alt="Profiller sekmesi" width="100%">
 
 - Vanilla, Fabric, Quilt, Forge, NeoForge ve OptiFine profilleri; her biri kendi yükleyici sürümüyle.
@@ -45,7 +53,12 @@ Modpaketlerini tek tıkla kur, her profili ayrı tut, arkadaşların için tek b
 - Diskten `.mrpack` ve `.zip` modpaketi içe aktar, masaüstü kısayolu oluştur, oynama süreni takip et.
 - Klavye dostu: ok tuşlarıyla profil seç, <kbd>Enter</kbd> ile oyna.
 
-### 🔭 Keşfet — Modpaketleri, Modlar, Shaderlar
+</details>
+
+<details>
+<summary><b>Keşfet: Modpaketleri, Modlar, Shaderlar</b></summary>
+<br>
+
 <img src="assets/screenshots/mods.jpg" alt="Detay panelli mod tarayıcısı" width="100%">
 
 - **Modrinth** ve **CurseForge**'da tek yerden ara; sürüme, yükleyiciye ve kategoriye göre filtrele.
@@ -54,7 +67,12 @@ Modpaketlerini tek tıkla kur, her profili ayrı tut, arkadaşların için tek b
 - Doğrudan seçtiğin profile kur; zaten yüklü olanlar rozetle işaretlenir.
 - Numaralı sayfalarla (1 2 3 …) tüm sonuçlarda gezin.
 
-### 🖥 Yönet — Sunucum
+</details>
+
+<details>
+<summary><b>Yönet: Sunucum</b></summary>
+<br>
+
 - **Purpur (eklenti), Fabric, Forge ve NeoForge** için tek tık sunucu kurulumu; doğru Java otomatik seçilir.
 - Filtreli ve aramalı canlı konsol, oyuncu listesi (op, at, yasakla, özel mesaj), TPS göstergesi (Purpur'da sayısal).
 - **Başlat / Yeniden Başlat / Durdur**, LAN adresini kopyalama ve internetten oynamak için **UPnP ile port açma**.
@@ -62,7 +80,12 @@ Modpaketlerini tek tıkla kur, her profili ayrı tut, arkadaşların için tek b
 - Yedekler: al, geri yükle, sil; Google Drive ayarlıysa sunucu yedekleri **Google Drive**'a da yüklenir.
 - **Arkadaş katılım paketi:** arkadaşlarının içe aktarabileceği bir `.mrpack` ve yanında kurulum rehberi hazırlar; yalnızca sunucuda çalışan modlar dışarıda kalır.
 
-### ⚙ Ayarlar
+</details>
+
+<details>
+<summary><b>Ayarlar</b></summary>
+<br>
+
 <table>
 <tr>
 <td width="50%"><img src="assets/screenshots/java_memory.jpg" alt="Java ve bellek ayarları"></td>
@@ -77,7 +100,7 @@ Modpaketlerini tek tıkla kur, her profili ayrı tut, arkadaşların için tek b
 - Microsoft hesabıyla giriş; oturum bilgileri bilgisayarında Windows DPAPI ile şifrelenir.
 - Dahili güncelleyici: yeni sürümler başlatıcının içinden duyurulur ve kurulur.
 
----
+</details>
 
 ## Kurulum
 
@@ -88,8 +111,6 @@ Modpaketlerini tek tıkla kur, her profili ayrı tut, arkadaşların için tek b
 **Gereksinimler:** Windows 10 veya 11 (64 bit), Minecraft: Java Edition hesabı, ilk kurulum için internet bağlantısı. Java senin için indirilir.
 
 Güncelleme: başlatıcı açılışta yeni sürüm olup olmadığına bakar ve kurmayı önerir. Yeni sürümü eskisinin üzerine de kurabilirsin; profillerin ve ayarların korunur.
-
----
 
 ## Sık Sorulanlar
 
@@ -117,8 +138,6 @@ Olası nedeni ve çözüm önerisini gösteren bir çökme penceresi otomatik a�
 Analitik ya da izleme yok. Başlatıcı yalnızca çalışması için gereken servislere bağlanır: Microsoft girişi, Mojang, Modrinth, CurseForge, Java ve yükleyici indirme sunucuları, güncellemeler için GitHub ve avatarın için minotar.net. Google Drive, mclo.gs (çökme logu paylaşma) ve Playit'e yalnızca sen kullanırsan bağlanır. Ayrıntılar <a href="PRIVACY_POLICY.md">gizlilik politikasında</a>.
 </details>
 
----
-
 ## Kaynaktan derleme
 
 Gereksinimler: Windows ve Python 3.12+.
@@ -140,8 +159,6 @@ python tests/run_tests.py
 
 Sürüm derlemeleri PyInstaller ve Inno Setup kullanır; bkz. [RELEASING.md](RELEASING.md).
 
----
-
 ## Geri bildirim
 
 Bir hata mı buldun ya da bir fikrin mi var? [Issue aç](https://github.com/Arcturus003/Vega-Launcher/issues). **Log·Çökme** sekmesindeki log'u eklersen çökmeleri düzeltmek çok daha kolay olur.
@@ -150,3 +167,5 @@ Bir hata mı buldun ya da bir fikrin mi var? [Issue aç](https://github.com/Arct
 
 Telif hakkı © 2026 Arcturus. Tüm hakları saklıdır — bkz. [LICENSE](LICENSE).
 **RESMÎ MINECRAFT ÜRÜNÜ DEĞİLDİR. MOJANG VEYA MICROSOFT TARAFINDAN ONAYLANMAMIŞTIR, ONLARLA BAĞLANTISI YOKTUR.** Minecraft, Mojang Synergies AB şirketinin ticari markasıdır.
+
+Manzaralar Minecraft: Java Edition içinde, Photon (SixthSurge) gölgelendiricisiyle çekildi. Pencere görüntüleri örnek verilerle uygulamanın kendisinden alındı.
