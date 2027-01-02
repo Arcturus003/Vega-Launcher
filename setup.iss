@@ -1,5 +1,5 @@
 ﻿; MyAppVersion version_info.py icindeki __version__ ile AYNI olmalidir (bkz. RELEASING.md)
-#define MyAppVersion "3.2.1"
+#define MyAppVersion "4.0.0"
 ; Onizleme derlemeleri bunlari /D ile degistirir; gercek kurulumda dokunma.
 #ifndef MyAppId
   #define MyAppId "Vega Launcher"
@@ -30,7 +30,9 @@ VersionInfoProductName=Vega Launcher
 DefaultDirName={autopf}\Arcturus\Vega Launcher
 DefaultGroupName={#IconName}
 UninstallDisplayIcon={app}\main.exe
-SetupIconFile=assets\ender_eye.ico
+SetupIconFile=vega_icon.ico
+; Explorer eski simgeyi onbellekte tutmasin
+ChangesAssociations=yes
 WizardStyle=modern dark
 WizardBackColor=#08090f
 WizardSizePercent=150,130
@@ -61,8 +63,8 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [CustomMessages]
 ; Her surumde guncelle: guncelleme ekranindaki "Bu surumde" notlari (%n = yeni satir)
-turkish.WhatsNew=· Oyun, iki ekran kartlı laptoplarda güçlü kartı tercih ediyor%n· Mod paketi sunucuları, açılışı bozan istemci modlarını ayırıp yeniden başlıyor%n· Yarıda kalan indirmeler kendiliğinden yeniden deneniyor
-english.WhatsNew=· The game prefers the faster GPU on laptops with two graphics cards%n· Modpack servers set aside client-only mods that break the start, then start again%n· Interrupted downloads are retried automatically
+turkish.WhatsNew=· Yeni görünüm: gece mavisi tema, taş kapı logosu, yeni manzaralar%n· Büyük Forge ve NeoForge paketleri daha hızlı açılıyor%n· Yedekler, silme ve mod güncellemeleri yarıda kalmaya karşı daha güvenli
+english.WhatsNew=· New look: night blue theme, stone gate logo, new scenery%n· Large Forge and NeoForge packs start faster%n· Backups, deleting and mod updates are safer when interrupted
 
 turkish.WindowTitle=Vega Launcher Kurulumu
 english.WindowTitle=Vega Launcher Setup
@@ -199,12 +201,14 @@ turkish.UnRunning=Vega Launcher açık. Kapatıp Yeniden Dene'ye bas.
 english.UnRunning=Vega Launcher is open. Close it, then choose Retry.
 
 [Files]
-Source: "assets\ender_eye.ico"; Flags: dontcopy
+Source: "vega_icon.ico"; Flags: dontcopy
 Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [InstallDelete]
 ; Eski surumun kitapliklari yeni surumunkilerle karismasin
 Type: filesandordirs; Name: "{app}\_internal"
+Type: filesandordirs; Name: "{app}\assets"
+Type: files; Name: "{app}\enderman_icon.ico"
 
 [Icons]
 Name: "{autodesktop}\{#IconName}"; Filename: "{app}\main.exe"; WorkingDir: "{app}"; Check: WantDesktopIcon
@@ -220,7 +224,7 @@ Filename: "{app}\main.exe"; WorkingDir: "{app}"; Flags: nowait skipifnotsilent r
 const
   // TColor = $BBGGRR (DESIGN.md tokenlari)
   C_BG = $0F0908;      C_RAIL = $150C0B;    C_CARD = $221311;    C_LINE = $30201E;
-  C_VIOLET = $EA3393;  C_PILL = $30151B;    C_PILL_T = $FDB5C4;  C_VIOLET_L = $F755A8;
+  C_ACCENT = $C46F2F;  C_PILL = $381F11;    C_PILL_T = $F8D6B5;  C_ACCENT_L = $EB9D5C;
   C_TEXT = $F9F5F1;    C_SUB = $B8A394;     C_MUTED = $8B7464;   C_SOFT = $E1D5CB;
   C_CYAN = $D4B606;    C_CYAN_BG = $302A06; C_CYAN_T = $F9E867;
   C_GREEN = $81B910;   C_GREEN_BG = $222A06;
@@ -242,6 +246,7 @@ var
   LangHost: TPanel;
   RepairPage, WelcomePage, UpgradePage, RunningPage: TWizardPage;
   DirLabel, SpaceLabel, RunStatus: TNewStaticText;
+  DirMaxWidth: Integer;
   DesktopCheck, StartCheck: TNewCheckBox;
   CloseBtnImg: TBitmapImage;
   CloseTimer, TipTimer: LongWord;
@@ -551,10 +556,10 @@ begin
   Logo.Width := ScaleX(40);
   Logo.Height := ScaleY(40);
   Logo.Stretch := True;
-  ExtractTemporaryFile('ender_eye.ico');
+  ExtractTemporaryFile('vega_icon.ico');
   SetArrayLength(Sizes, 4);
   Sizes[0] := 32; Sizes[1] := 48; Sizes[2] := 64; Sizes[3] := 128;
-  InitializeBitmapImageFromIcon(Logo, ExpandConstant('{tmp}\ender_eye.ico'), C_PILL, Sizes);
+  InitializeBitmapImageFromIcon(Logo, ExpandConstant('{tmp}\vega_icon.ico'), C_PILL, Sizes);
   Name := Txt(Rail, Pad, ScaleY(90), 0, 'Vega Launcher', 13, C_TEXT, True);
   Ver := Txt(Rail, Pad, Below(Name, 0), 0, 'v{#MyAppVersion} · Arcturus', 9, C_MUTED, False);
   Y := Below(Ver, ScaleY(22));
@@ -608,8 +613,13 @@ begin
   S := WizardForm.DiskSpaceLabel.Caption;
   Need := '';
   for I := 1 to Length(S) do
-    if ((S[I] >= '0') and (S[I] <= '9')) or (((S[I] = ',') or (S[I] = '.')) and (Need <> '')) then
+    if (S[I] >= '0') and (S[I] <= '9') then
       Need := Need + S[I]
+    else if ((S[I] = ',') or (S[I] = '.')) and (Need <> '') then
+    begin
+      // Windows'un degil, kurulum dilinin ondalik isareti
+      if ActiveLanguage = 'turkish' then Need := Need + ',' else Need := Need + '.';
+    end
     else if (Need <> '') then
       Break;
   if Pos(' GB', S) > 0 then Need := Need + ' GB' else Need := Need + ' MB';
@@ -617,6 +627,12 @@ begin
     SpaceLabel.Caption := FmtMessage(CustomMessage('SpaceInfo'), [Need, FmtSize(Free)])
   else
     SpaceLabel.Caption := '';
+end;
+
+{ uzun yol, sagdaki Degistir dugmesinin altina girmesin }
+procedure ShowDir;
+begin
+  DirLabel.Caption := MinimizePathName(WizardForm.DirEdit.Text, DirLabel.Font, DirMaxWidth);
 end;
 
 procedure ChangeDirClick(Sender: TObject);
@@ -629,7 +645,7 @@ begin
     if CompareText(ExtractFileName(RemoveBackslash(Dir)), 'Vega Launcher') <> 0 then
       Dir := AddBackslash(Dir) + 'Vega Launcher';
     WizardForm.DirEdit.Text := Dir;
-    DirLabel.Caption := Dir;
+    ShowDir;
     UpdateSpace;
   end;
 end;
@@ -661,6 +677,8 @@ begin
   Btn := GhostBtn(Loc, 0, 0, CustomMessage('Change'), C_CARD, @ChangeDirClick);
   Btn.Left := Loc.Width - Btn.Width - ScaleX(12);
   Btn.Top := (Loc.Height - Btn.Height) div 2;
+  DirMaxWidth := Btn.Left - DirLabel.Left - ScaleX(10);
+  ShowDir;
   Y := Below(Loc.Parent, ScaleY(14));
   DesktopCheck := TNewCheckBox.Create(S);
   DesktopCheck.Parent := S;
@@ -677,7 +695,7 @@ begin
   StartCheck.Caption := CustomMessage('StartMenu');
   StartCheck.Checked := True;
   SpaceLabel := Txt(S, ScaleX(310), Y + ScaleY(1), 0, '', 9, C_MUTED, False);
-  Btn := PrimaryBtn(S, 0, 0, CustomMessage('InstallBtn'), C_VIOLET, @NextClick);
+  Btn := PrimaryBtn(S, 0, 0, CustomMessage('InstallBtn'), C_ACCENT, @NextClick);
   Btn.Top := S.Height - Btn.Height - ScaleY(4);
   T := Txt(S, Btn.Width + ScaleX(14), 0, 0, '© 2026 Arcturus', 9, C_MUTED, False);
   T.Top := Btn.Top + (Btn.Height - T.Height) div 2;
@@ -765,7 +783,7 @@ begin
   T := Txt(Notes, ScaleX(14), Below(T, ScaleY(4)), Notes.Width - ScaleX(28), CustomMessage('WhatsNew'), 9, C_SUB, False);
   Notes.Parent.Height := Below(T, ScaleY(12)) + 2;
   Notes.Height := Notes.Parent.Height - 2;
-  Btn := PrimaryBtn(S, 0, 0, CustomMessage('UpdateBtn'), C_VIOLET, @NextClick);
+  Btn := PrimaryBtn(S, 0, 0, CustomMessage('UpdateBtn'), C_ACCENT, @NextClick);
   Btn.Top := S.Height - Btn.Height - ScaleY(4);
   GhostBtn(S, Btn.Width + ScaleX(10), Btn.Top + (Btn.Height - ScaleY(38)) div 2, CustomMessage('AllNotes'), C_BG, @NotesClick);
 end;
@@ -843,7 +861,7 @@ begin
   T := Txt(C, ScaleX(14), Below(T, ScaleY(4)), C.Width - ScaleX(28), CustomMessage('RunningCard'), 9, C_SUB, False);
   C.Parent.Height := Below(T, ScaleY(12)) + 2;
   C.Height := C.Parent.Height - 2;
-  CloseBtnImg := PrimaryBtn(S, 0, 0, CustomMessage('CloseBtn'), C_VIOLET, @CloseAppClick);
+  CloseBtnImg := PrimaryBtn(S, 0, 0, CustomMessage('CloseBtn'), C_ACCENT, @CloseAppClick);
   CloseBtnImg.Top := S.Height - CloseBtnImg.Height - ScaleY(4);
   GhostBtn(S, CloseBtnImg.Width + ScaleX(10), CloseBtnImg.Top + (CloseBtnImg.Height - ScaleY(38)) div 2, CustomMessage('CancelBtn'), C_BG, @CancelClick);
   RunStatus := Txt(S, 0, CloseBtnImg.Top - ScaleY(34), W, '', 9, C_SUB, False);
@@ -894,7 +912,7 @@ begin
   T := Txt(S, 0, 0, W, FmtMessage(CustomMessage('RepairTitle'), ['{#MyAppVersion}']), 17, C_TEXT, True);
   Txt(S, 0, Below(T, ScaleY(4)), W, CustomMessage('RepairAsk'), 10, C_SUB, False);
   Half := (W - ScaleX(12)) div 2;
-  OptionCard(S, 0, Half, ScaleY(130), '⚒', CustomMessage('RepairOpt'), CustomMessage('RepairDesc'), $95184C, C_VIOLET_L, @RepairClick);
+  OptionCard(S, 0, Half, ScaleY(130), '⚒', CustomMessage('RepairOpt'), CustomMessage('RepairDesc'), $95184C, C_ACCENT_L, @RepairClick);
   OptionCard(S, Half + ScaleX(12), Half, ScaleY(130), '✕', CustomMessage('RemoveOpt'), CustomMessage('RemoveDesc'), C_LINE, C_SUB, @RemoveClick);
 end;
 
@@ -923,7 +941,7 @@ begin
     else if I = N then
     begin
       StepMarks[I].Caption := '●';
-      StepMarks[I].Font.Color := C_VIOLET_L;
+      StepMarks[I].Font.Color := C_ACCENT_L;
       StepTexts[I].Caption := Cur;
       StepTexts[I].Font.Color := C_TEXT;
     end
@@ -962,7 +980,7 @@ begin
   T := Txt(S, 0, 0, 0, CustomMessage('Installing'), 17, C_TEXT, True);
   Y := Below(T, ScaleY(18));
   ProgTrack := Box(S, 0, Y, W, ScaleY(8), C_LINE);
-  ProgFill := Box(ProgTrack, 0, 0, 0, ScaleY(8), C_VIOLET);
+  ProgFill := Box(ProgTrack, 0, 0, 0, ScaleY(8), C_ACCENT);
   FileLabel := Txt(S, 0, Below(ProgTrack, ScaleY(8)), 0, '', 9, C_SUB, False);
   FileLabel.Font.Name := 'Consolas';
   PctLabel := Txt(S, W - ScaleX(40), FileLabel.Top, 0, '0%', 9, C_SUB, False);
@@ -1037,7 +1055,7 @@ begin
   WizardForm.RunList.Width := W;
   WizardForm.RunList.Height := ScaleY(28);
   WizardForm.RunList.Color := C_BG;
-  Btn := PrimaryBtn(S, L, 0, CustomMessage('PlayBtn'), C_VIOLET, @PlayClick);
+  Btn := PrimaryBtn(S, L, 0, CustomMessage('PlayBtn'), C_ACCENT, @PlayClick);
   Btn.Top := WizardForm.Bevel.Top - Btn.Height - ScaleY(4);
   GhostBtn(S, L + Btn.Width + ScaleX(10), Btn.Top + (Btn.Height - ScaleY(38)) div 2, CustomMessage('CloseWizardBtn'), C_BG, @NextClick);
 end;
