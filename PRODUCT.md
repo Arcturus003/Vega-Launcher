@@ -17,7 +17,7 @@ Vega Launcher, oyuncuların teknik Java yapılandırmaları, çakışan kütüph
 
 ## Positioning
 
-Sıradan başlatıcıların hantal ve donuk arayüzlerinden farklı olarak; derin End/Enderman görsel atmosferi, sıfır gecikmeli akıcı animasyonları, entegre tek tık sunucu motoru (Purpur/Paper/Forge) ve doğrudan Minecraft evreninden ilham alan sesli geri bildirimleriyle oyuncuya premium bir AAA istemci hissi yaşatır.
+Sıradan başlatıcıların hantal ve donuk arayüzlerinden farklı olarak; yıldızlı gece göğü atmosferi, sıfır gecikmeli akıcı animasyonları, entegre tek tık sunucu motoru (Purpur/Paper/Forge) ve doğrudan Minecraft evreninden ilham alan sesli geri bildirimleriyle oyuncuya premium bir AAA istemci hissi yaşatır.
 
 ## Operating Context
 
@@ -34,7 +34,7 @@ Sıradan başlatıcıların hantal ve donuk arayüzlerinden farklı olarak; deri
 ## Brand Commitments
 
 - **İsim & Kimlik:** Vega Launcher — Arcturus.
-- **Ana Motif:** The End & Enderman (Derin obsidyen yüzeyler, süzülen mor parçacıklar, telepatik siyan/zümrüt Ender Gözü ışıltıları, Minecraft sesleri).
+- **Ana Motif:** Gece göğü ve parlak yıldız (Vega). Logo, gece göğüne açılan taş kapıdır. Koyu yüzeyler, süzülen yıldız mavisi parçacıklar, siyan/zümrüt vurgular. Logo kendi çizimimizdir; uygulama arka planı ve sitedeki manzaralar, kendi kurduğumuz sahnelerin oyunda çekilmiş görüntüleridir (Photon ve Complementary gölgelendiricileri). Mojang'ın doku dosyaları pakete, Mojang çizimi logoya konmaz, görsellerde oyun karakteri öne çıkarılmaz.
 - **Dil:** Türkçe ve İngilizce çift dil desteği.
 
 ## Product Principles

@@ -7,13 +7,13 @@ from prism_meta_provider import DEFAULT_META_PROVIDER, MetaFetchWorker
 from mc_versions import parse_mc_semver
 from runtime_provisioner import RuntimeProvisioner, DEFAULT_PROVISIONER
 from server_instance import ServerInstance
-from i18n import tx, is_en
+from i18n import current, tx, is_en
 
-_active_download_threads = []
+_kept_threads = []
 
 def _keep_thread(thread, parent_widget):
-    """Strong references that outlive the dialog: the module's list and the server page's."""
-    _active_download_threads[:] = [t for t in _active_download_threads if t.isRunning()] + [thread]
+    """Strong references until the thread ends, also when its dialog is gone: this module's list and the server page's."""
+    _kept_threads[:] = [t for t in _kept_threads if t.isRunning()] + [thread]
     if hasattr(parent_widget, '_api_threads'):
         parent_widget._api_threads = [t for t in parent_widget._api_threads if t.isRunning()] + [thread]
 
@@ -68,21 +68,12 @@ class ServerSoftwareDialog(QDialog):
         if server_dir and not auto_version and ServerInstance(server_dir).has_launch_artifact():
             self._current = RuntimeProvisioner.active_server_engine(server_dir) or RuntimeProvisioner.detect_server_runtime(server_dir)
 
-        self.lang = "tr"
-        p = parent
-        while p:
-            if hasattr(p, "settings") and isinstance(p.settings, dict):
-                self.lang = p.settings.get("language", "tr")
-                break
-            if hasattr(p, "lang") and isinstance(p.lang, str):
-                self.lang = p.lang
-                break
-            p = getattr(p, "parent", lambda: None)()
+        self.lang = current()
         en = is_en()
 
         self.setWindowTitle(tx("Change Server Software / Engine", "Yazılım / Motor Değiştir"))
         self.setFixedSize(400, 290)
-        self.setStyleSheet("background-color: #2D2D30; color: white;")
+        self.setStyleSheet("background-color: #111322; color: white;")
         
         layout = QVBoxLayout(self)
         
@@ -95,7 +86,7 @@ class ServerSoftwareDialog(QDialog):
             if en else
             ["Purpur (Eklenti)", "Fabric (Mod)", "Forge (Mod)", "NeoForge (Mod)"]
         )
-        self.combo_software.setStyleSheet("padding: 5px; background: #1E1E1E;")
+        self.combo_software.setStyleSheet("padding: 5px; background: #0D0E18;")
         if self._current:
             self.combo_software.setCurrentIndex(self._engine_index(self._current.loader))
         layout.addWidget(self.combo_software)
@@ -105,7 +96,7 @@ class ServerSoftwareDialog(QDialog):
         
         self.combo_version = QComboBox()
         self._fill_versions()
-        self.combo_version.setStyleSheet("padding: 5px; background: #1E1E1E;")
+        self.combo_version.setStyleSheet("padding: 5px; background: #0D0E18;")
         layout.addWidget(self.combo_version)
         
         self.progress = QProgressBar()

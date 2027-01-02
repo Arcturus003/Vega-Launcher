@@ -6,12 +6,14 @@ import os
 import re
 import sys
 import tempfile
+import time
 import zipfile
 from dataclasses import dataclass
-from typing import Callable, List, Optional, Protocol, Tuple
+from typing import Callable, List, Optional, Tuple
 
 from auth_vault import AuthenticationVault
 from i18n import tx
+from profile_store import long_path
 
 protect_token = AuthenticationVault.encrypt_secret
 unprotect_token = AuthenticationVault.decrypt_secret
@@ -52,7 +54,7 @@ def __getattr__(name: str):
 
 
 
-def _default_base_dir() -> str:
+def get_base_dir() -> str:
     appdata = os.environ.get("APPDATA") or os.path.expanduser("~")
     data_dir = os.path.join(appdata, ".vega_launcher")
     os.makedirs(data_dir, exist_ok=True)
@@ -65,21 +67,11 @@ class CloudUploadResult:
     message: str
 
 
-class CloudBackupAdapter(Protocol):
-    def upload_archive(
-        self,
-        zip_path: str,
-        on_stage: Optional[Callable[[str], None]] = None,
-        on_progress: Optional[Callable[[int], None]] = None,
-        lang: str = "tr",
-    ) -> CloudUploadResult: ...
-
-
 class GoogleDriveBackupAdapter:
     SCOPES = ["https://www.googleapis.com/auth/drive.file"]
 
     def __init__(self, base_dir: Optional[str] = None, app_dir: Optional[str] = None):
-        self.base_dir = base_dir or _default_base_dir()
+        self.base_dir = base_dir or get_base_dir()
         self.app_dir = app_dir or os.path.dirname(os.path.abspath(__file__))
 
     def _find_credentials(self) -> Tuple[Optional[str], bool]:
@@ -220,7 +212,10 @@ class GoogleDriveBackupAdapter:
                         flow_err = str(e)
 
                 if flow_err or not creds or not getattr(creds, "valid", False):
-                    err_detail = f" (Drive auth error: {flow_err})" if flow_err else " (Drive authentication failed)"
+                    err_detail = tx(" (Google Drive sign-in failed)", " (Google Drive girişi başarısız oldu)", lang)
+                    if flow_err:
+                        err_detail = tx(f" (Google Drive sign-in failed: {flow_err})",
+                                        f" (Google Drive girişi başarısız oldu: {flow_err})", lang)
                     if on_stage:
                         on_stage(tx("Google Drive sign-in failed", "Google Drive girişi başarısız oldu", lang))
                     return CloudUploadResult(False, err_detail)
@@ -271,9 +266,18 @@ class GoogleDriveBackupAdapter:
                 on_progress(60)
 
             request = service.files().create(body=file_metadata, media_body=media, fields="id")
-            response = None
+            import httplib2
+            response, drops = None, 0
             while response is None:
-                status, response = request.next_chunk()
+                try:
+                    status, response = request.next_chunk(num_retries=5)  # its retries cover only error answers from Google
+                    drops = 0
+                except (OSError, httplib2.HttpLib2Error):  # connection lost: the next call goes on where the upload stopped
+                    drops += 1
+                    if drops > 5:
+                        raise
+                    time.sleep(2 ** drops)
+                    continue
                 if status:
                     upload_pct = int(status.progress() * 40)
                     if on_progress:
@@ -319,6 +323,13 @@ def is_world_dir_locked(world_dir: str) -> bool:
         return True
 
 
+def _walk(folder: str):
+    """os.walk that stops at a folder it cannot read: a backup without the world's blocks must not count as done."""
+    def stop(error: OSError):
+        raise error
+    return os.walk(folder, onerror=stop)
+
+
 def _add_to_zip(zipf: zipfile.ZipFile, path: str, arcname: str) -> None:
     """Add one file, also a database that a running plugin holds locked (LuckPerms): Windows refuses to read it,
     but not to map it into memory."""
@@ -343,14 +354,21 @@ class BackupManager:
     """Deep module encapsulating server/world ZIP backup creation, ZipSlip-safe restore, and cloud upload coordination."""
 
     @staticmethod
-    def write_zip(files: List[Tuple[str, str]], zip_path: str, on_file: Optional[Callable[[int], None]] = None) -> int:
-        """Zip (path, arcname) pairs through a .part file: an unreadable file raises and leaves no half backup behind."""
+    def write_zip(files: List[Tuple[str, str]], zip_path: str, on_file: Optional[Callable[[int], None]] = None,
+                  comment: str = "") -> int:
+        """Zip (path, arcname) pairs through a .part file: an unreadable file raises and leaves no half backup behind.
+        A file deleted since it was listed is left out (a plugin's temporary file), unless the world needs it (a mod too)."""
         os.makedirs(os.path.dirname(os.path.abspath(zip_path)), exist_ok=True)
         part = zip_path + ".part"
         try:
             with zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED, strict_timestamps=False) as zipf:
+                zipf.comment = comment.encode("utf-8")
                 for i, (file_path, arcname) in enumerate(files):
-                    _add_to_zip(zipf, file_path, arcname)
+                    try:
+                        _add_to_zip(zipf, file_path, arcname)
+                    except FileNotFoundError:
+                        if arcname.lower().endswith((".mca", "level.dat", ".jar")):
+                            raise
                     if on_file:
                         on_file(i + 1)
             os.replace(part, zip_path)
@@ -367,6 +385,7 @@ class BackupManager:
         files_to_zip: List[Tuple[str, str]] = []
         if not server_dir or not os.path.exists(server_dir):
             return files_to_zip
+        server_dir = long_path(server_dir)
         from server_instance import PACK_DIRS, ServerInstance
         inst = ServerInstance(server_dir)
         content_dirs = {"plugins", "mods", *PACK_DIRS, *inst.synced_dirs()}
@@ -378,7 +397,7 @@ class BackupManager:
                 is_world = item.startswith("world") or item == level or item.startswith(level + "_") \
                     or os.path.isfile(os.path.join(item_path, "level.dat"))  # worlds a plugin made have any name
                 if is_world or item in content_dirs:
-                    for root, _, files in os.walk(item_path):
+                    for root, _, files in _walk(item_path):
                         for file in files:
                             if file == SESSION_LOCK:
                                 continue
@@ -421,8 +440,26 @@ class BackupManager:
             if on_stage and (done % 50 == 0 or done == total_files):
                 on_stage(tx(f"Creating ZIP... ({done}/{total_files})", f"ZIP oluşturuluyor... ({done}/{total_files})", lang))
 
-        cls.write_zip(files_to_zip, zip_path, _on_file)
+        cls.write_zip(files_to_zip, zip_path, _on_file, comment=cls.server_engine(server_dir))
         return zip_path
+
+    @staticmethod
+    def server_engine(server_dir: str) -> str:
+        """Like "Fabric 1.20.1", or "" when unknown. A backup keeps it as its zip comment, since it leaves the engine out."""
+        from runtime_provisioner import RuntimeProvisioner
+        engine = RuntimeProvisioner.active_server_engine(server_dir)
+        if not engine or not engine.mc_version:
+            return ""
+        return f"{ {'neoforge': 'NeoForge'}.get(engine.loader, engine.loader.capitalize())} {engine.mc_version}"
+
+    @staticmethod
+    def backup_engine(zip_path: str) -> str:
+        """server_engine() at the time of the backup; "" for a backup made before this was recorded."""
+        try:
+            with zipfile.ZipFile(zip_path) as z:
+                return z.comment.decode("utf-8", "replace")
+        except (OSError, zipfile.BadZipFile):
+            return ""
 
     @classmethod
     def run_server_backup(
@@ -433,7 +470,7 @@ class BackupManager:
         on_progress: Optional[Callable[[int], None]] = None,
         before_archive: Optional[Callable[[], None]] = None,
         after_archive: Optional[Callable[[], None]] = None,
-        cloud_adapter: Optional[CloudBackupAdapter] = None,
+        cloud_adapter: Optional[GoogleDriveBackupAdapter] = None,
         lang: str = "tr",
     ) -> Tuple[bool, str]:
         try:
@@ -451,7 +488,6 @@ class BackupManager:
             upload_res = adapter.upload_archive(zip_path, on_stage=on_stage, on_progress=on_progress, lang=lang)
             if upload_res.success:
                 if delete_local:
-                    import time
                     deleted = False
                     last_err = ""
                     for attempt in range(4):
@@ -522,7 +558,7 @@ class BackupManager:
     def recover_interrupted_restores(servers_dir: str) -> None:
         """Undo restores cut short by a power cut or a killed launcher. Only call while no restore can be running."""
         for journal in glob.glob(os.path.join(glob.escape(servers_dir), "*", ".before_restore_*", RESTORE_JOURNAL)):
-            aside = os.path.dirname(journal)
+            aside = long_path(os.path.dirname(journal))
             try:
                 BackupManager._undo_restore(os.path.dirname(aside), aside)
             except OSError as e:
@@ -533,6 +569,7 @@ class BackupManager:
         """Replace what the archive contains: newer region files and mods must not survive next to the old ones.
         The current files are set aside first and come back if anything fails."""
         from copy_assets import rmtree_readonly
+        target_dir = long_path(target_dir)
         os.makedirs(target_dir, exist_ok=True)
         with zipfile.ZipFile(zip_path, "r") as zipf:
             tops = set()
@@ -577,9 +614,10 @@ class BackupManager:
 
     @staticmethod
     def collect_world_files(world_dir: str) -> List[Tuple[str, str]]:
+        world_dir = long_path(world_dir)
         return [
             (os.path.join(root, file), os.path.relpath(os.path.join(root, file), world_dir))
-            for root, _, files in os.walk(world_dir) for file in files if file != SESSION_LOCK
+            for root, _, files in _walk(world_dir) for file in files if file != SESSION_LOCK
         ]
 
     @staticmethod

@@ -266,6 +266,8 @@ def discover_igd(timeout: float = UPNP_TIMEOUT_SEC, lang: str = "tr") -> tuple[s
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP) as sock:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
+            # Left to Windows, the search can leave through a virtual adapter (Hyper-V, VPN) the router never hears
+            sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(get_local_ip()))
             for st in IGD_SEARCH_TARGETS[:2]:
                 sock.sendto(build_ssdp_msearch(st, mx=2), SSDP_ADDR)
 
@@ -387,6 +389,16 @@ def open_port_upnp(
                 tx(
                     "The router did not return an external IP, so the port was not left open.",
                     "Yönlendirici dış IP adresi döndürmedi; port açık bırakılmadı.",
+                    lang,
+                )
+            )
+        if not ipaddress.ip_address(external_ip).is_global:  # the provider shares one real address, or a second router
+            raise UpnpError(
+                tx(
+                    f"Your connection has no public address of its own ({external_ip}), so friends could not join this way. "
+                    "The port was not left open. Allow Playit when the server starts and use its address.",
+                    f"Bağlantının internette kendine ait bir adresi yok ({external_ip}); arkadaşların bu yolla giremez. "
+                    "Port açık bırakılmadı. Sunucu başlarken Playit'e izin verip onun adresini kullan.",
                     lang,
                 )
             )

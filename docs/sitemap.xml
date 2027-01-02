@@ -2,8 +2,12 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
     <loc>https://arcturus003.github.io/Vega-Launcher/</loc>
-    <lastmod>2026-10-19</lastmod>
+    <lastmod>2027-01-02</lastmod>
     <changefreq>weekly</changefreq>
     <priority>1.0</priority>
+  </url>
+  <url>
+    <loc>https://arcturus003.github.io/Vega-Launcher/privacy.html</loc>
+    <lastmod>2027-01-02</lastmod>
   </url>
 </urlset>

@@ -42,7 +42,6 @@ class CrashReport:
     raw_log: str = ""
     log_file_path: Optional[str] = None
     recognized: bool = True  # False: no known crash signature in the text
-    mclogs_url: Optional[str] = None
 
 
 class CrashAnalyzer:
@@ -66,6 +65,26 @@ class CrashAnalyzer:
                 if m:
                     return m.group(1) or m.group(2)
         return ""
+
+    _RE_MOD_FAILURE = re.compile(r"Failed to (?:register automatic subscribers|create mod instance)\. ModID: ([\w.-]+)")
+
+    @classmethod
+    def _first_mod_failure(cls, profile_root: str | Path, since: Optional[float]) -> str:
+        """What latest.log says about the first mod that could not be loaded, or "". Forge and NeoForge go on without it
+        and then crash in some other mod, so the crash report names an innocent one."""
+        log = Path(profile_root) / "logs" / "latest.log"
+        found: list[str] = []
+        try:
+            if since is None or os.path.getmtime(log) >= since:
+                with open(log, encoding="utf-8", errors="replace") as f:
+                    for line in f:
+                        if found and (line.startswith("[") or len(found) > 80):
+                            break
+                        if found or ("[CHAT]" not in line and cls._RE_MOD_FAILURE.search(line)):
+                            found.append(line)
+        except OSError:
+            pass
+        return "".join(found)
 
     @classmethod
     def find_latest_crash_file(
@@ -117,6 +136,17 @@ class CrashAnalyzer:
         return (str(latest_log), False) if has_log else None
 
     @classmethod
+    def only_closing_hung(cls, profile_root: str | Path, since: float) -> bool:
+        """The player had quit and the game was done ("post-main"), but a mod's leftover thread kept Java open until
+        Minecraft's own watchdog ended it with an error code and a crash report."""
+        found = cls.find_latest_crash_file(profile_root, since=since) if profile_root else None
+        try:
+            with open(found[0] if found else "", encoding="utf-8", errors="replace") as f:
+                return found[1] and "Description: Client shutdown from post-main" in f.read(2000)
+        except OSError:
+            return False
+
+    @classmethod
     def analyze_profile(
         cls,
         profile_root: str | Path,
@@ -156,6 +186,9 @@ class CrashAnalyzer:
         except Exception as e:
             content = f"Error reading log file: {e}"
 
+        failure = cls._first_mod_failure(profile_root, since)
+        if failure and failure not in content:
+            content = f"{failure}\n{content}"
         return cls.analyze_text(
             content=content,
             exit_code=exit_code,
@@ -173,6 +206,10 @@ class CrashAnalyzer:
         log_file_path: Optional[str] = None,
         lang: str = "tr",
     ) -> CrashReport:
+        raw_log = content
+        # Players type what they like: an error name in the chat must not blame a mod
+        content = "".join(line for line in content.splitlines(keepends=True) if "[CHAT]" not in line)
+
         mods_dir = Path(profile_root) / "mods" if profile_root else None
         installed_jars = []
         if mods_dir and mods_dir.is_dir():
@@ -192,6 +229,20 @@ class CrashAnalyzer:
                     return jar_name, str(mods_dir / jar_name)
             return None
 
+        # 0. Windows itself had no memory left for Java; more RAM for the game makes this worse
+        if "There is insufficient memory for the Java Runtime Environment" in content:
+            return CrashReport(
+                exit_code=exit_code,
+                title=tx("Computer Ran Out of Memory", "Bilgisayarın Belleği Doldu", lang),
+                severity="CRITICAL",
+                diagnosis=tx("Windows could not give Java the memory it asked for. The computer's memory is full, not the game's share of it.",
+                             "Windows, Java'nın istediği belleği veremedi. Dolan, oyuna ayrılan pay değil, bilgisayarın kendi belleği.", lang),
+                suggested_action=tx("Close other programs (browser, a running server) and lower the RAM of this profile. Raising it makes this worse.",
+                                    "Diğer programları (tarayıcı, açık sunucu) kapatın ve bu profilin RAM miktarını düşürün. Artırmak durumu kötüleştirir.", lang),
+                raw_log=raw_log,
+                log_file_path=log_file_path,
+            )
+
         # 1. OutOfMemoryError
         # not the JVM flag -XX:+HeapDumpOnOutOfMemoryError, which crash reports list
         if re.search(r"(?<!On)OutOfMemoryError", content) or "Java heap space" in content or "GC overhead limit exceeded" in content:
@@ -205,7 +256,7 @@ class CrashAnalyzer:
                 suggested_action=(
                     tx("Increase allocated RAM to 6 GB or 8 GB in Launcher Settings or Profile Edit.", "Ayarlar veya Profil Düzenle bölümünden tahsis edilen RAM miktarını 6 GB veya 8 GB'a yükseltin.", lang)
                 ),
-                raw_log=content,
+                raw_log=raw_log,
                 log_file_path=log_file_path,
             )
 
@@ -224,7 +275,7 @@ class CrashAnalyzer:
                 suggested_action=(
                     tx(f"Install and select {req_java} in Launcher Settings.", f"Ayarlar menüsünden {req_java} seçin veya sisteminize {req_java} kurun.", lang)
                 ),
-                raw_log=content,
+                raw_log=raw_log,
                 log_file_path=log_file_path,
             )
 
@@ -253,7 +304,31 @@ class CrashAnalyzer:
                 culprit_file=culprit_file,
                 culprit_path=culprit_path,
                 can_auto_fix=can_fix,
-                raw_log=content,
+                raw_log=raw_log,
+                log_file_path=log_file_path,
+            )
+
+        # 3b. A mod that (Neo)Forge could not load
+        failed = cls._RE_MOD_FAILURE.search(content)
+        if failed:
+            culprit_file, culprit_path = _resolve_culprit_jar(failed.group(1)) or (failed.group(1), None)
+            lost = re.search(r"NoClassDefFoundError: ([\w/$.-]+)", content[failed.end():])
+            reason = (tx(f"It needs a part of another mod that is missing or changed in the installed version:\n{lost.group(1)}",
+                         f"Başka bir modun, kurulu sürümünde olmayan veya değişmiş bir parçasını arıyor:\n{lost.group(1)}", lang)
+                      if lost else content[failed.end():].partition("\n")[2].partition("\n")[0].strip())
+            return CrashReport(
+                exit_code=exit_code,
+                title=tx(f"Mod Could Not Load: {culprit_file}", f"Mod Yüklenemedi: {culprit_file}", lang),
+                severity="CRITICAL",
+                diagnosis=tx(f"'{culprit_file}' could not be loaded, and the game stopped because of it.\n{reason}",
+                             f"'{culprit_file}' yüklenemedi ve oyun bu yüzden durdu.\n{reason}", lang),
+                suggested_action=tx(f"Update '{culprit_file}' and the mod it belongs to from the Mods tab. If that does not help, disable it.",
+                                    f"'{culprit_file}' modunu ve bağlı olduğu modu Modlar sekmesinden güncelleyin. Düzelmezse devre dışı bırakın.", lang),
+                culprit_mod=failed.group(1),
+                culprit_file=culprit_file,
+                culprit_path=culprit_path,
+                can_auto_fix=bool(culprit_path),
+                raw_log=raw_log,
                 log_file_path=log_file_path,
             )
 
@@ -276,7 +351,7 @@ class CrashAnalyzer:
                 suggested_action=(
                     tx("Install the missing dependency (e.g., Fabric API, Cloth Config, Architecturey) from the Mods tab.", "Modlar sekmesinden eksik olan kütüphane modunu (ör. Fabric API, Cloth Config) indirip kurun.", lang)
                 ),
-                raw_log=content,
+                raw_log=raw_log,
                 log_file_path=log_file_path,
             )
 
@@ -295,7 +370,7 @@ class CrashAnalyzer:
                     tx("Open the mods directory and delete the older duplicate .jar file.", "Mods klasörünü açarak eski sürüm kopyayı silin.", lang)
                 ),
                 culprit_mod=dup_id,
-                raw_log=content,
+                raw_log=raw_log,
                 log_file_path=log_file_path,
             )
 
@@ -311,7 +386,7 @@ class CrashAnalyzer:
                 suggested_action=(
                     tx("Update your graphics card driver (NVIDIA, AMD, or Intel) and ensure Minecraft runs on the dedicated GPU.", "Ekran kartı sürücünüzü (NVIDIA / AMD / Intel) güncelleyin ve Windows Grafik Ayarları'ndan Minecraft'ı Yüksek Performanslı GPU'ya atayın.", lang)
                 ),
-                raw_log=content,
+                raw_log=raw_log,
                 log_file_path=log_file_path,
             )
 
@@ -329,7 +404,7 @@ class CrashAnalyzer:
                 suggested_action=(
                     tx(f"Delete or rename 'config/{bad_cfg}' so Minecraft can regenerate clean defaults.", f"'config/{bad_cfg}' dosyasını silin veya adını değiştirin; oyun varsayılan ayarları yeniden oluşturacaktır.", lang)
                 ),
-                raw_log=content,
+                raw_log=raw_log,
                 log_file_path=log_file_path,
             )
 
@@ -345,7 +420,7 @@ class CrashAnalyzer:
                 suggested_action=(
                     tx("Update graphics drivers and ensure your Java version matches your Minecraft loader.", "Ekran kartı sürücülerinizi güncelleyin ve Java sürümünüzün Minecraft sürümüyle uyumlu olduğunu doğrulayın.", lang)
                 ),
-                raw_log=content,
+                raw_log=raw_log,
                 log_file_path=log_file_path,
             )
 
@@ -368,7 +443,7 @@ class CrashAnalyzer:
             suggested_action=(
                 tx("Inspect the full session log below or upload to mclo.gs for assistance.", "Aşağıdaki tam oturum logunu inceleyin veya destek almak için tek tıkla mclo.gs'e yükleyin.", lang)
             ),
-            raw_log=content,
+            raw_log=raw_log,
             log_file_path=log_file_path,
             recognized=False,
         )
@@ -398,14 +473,15 @@ class CrashAnalyzer:
         # 1. Windows & Unix user directory paths (escape backslashes in replacement string)
         s = re.sub(r'(?i)([a-z]:[\\/]+(?:users|documents and settings)[\\/]+)[^\\/\r\n:;,"\']+', r'\g<1><user>', s)
         s = re.sub(r'(?i)(?<![a-z]:)(/(?:home|users)/[^\\/\s:;,]+)', r'/home/<user>', s)
+        s = re.sub(r'(?im)^(USERNAME=).*$', r'\g<1><user>', s)  # Java's own crash file lists the environment
         # 2. Auth tokens, access tokens, bearer headers
         s = re.sub(r'(?i)(bearer\s+)[a-zA-Z0-9_\-\.]{20,}', r'\g<1><redacted_token>', s)
         s = re.sub(r'(?i)([\?&]?(?:access_token|sessionToken|token|auth)=)[a-zA-Z0-9_\-\.]{16,}', r'\g<1><redacted>', s)
         # Minecraft up to 1.12 logs "(Session ID is token:<access token>:<uuid>)"
         s = re.sub(r'(?i)(session id is\s+)[^\s)]+', r'\g<1><redacted>', s)
         # 3. Minecraft launcher argument session IDs
-        s = re.sub(r'(?i)(--uuid\s+)[a-f0-9\-]{32,36}', r'\g<1><redacted_uuid>', s)
-        s = re.sub(r'(?i)(--accessToken[\s=]+)[^\s]+', r'\g<1><redacted_token>', s)
+        s = re.sub(r'(?i)(--uuid[\s=,]+)[a-f0-9\-]{32,36}', r'\g<1><redacted_uuid>', s)
+        s = re.sub(r'(?i)(--accessToken[\s=,]+)[^\s,\]]+', r'\g<1><redacted_token>', s)
         s = re.sub(r'(?i)("(?:access_?token|refresh_?token)"\s*:\s*")[^"]+', r'\g<1><redacted>', s)
         return s
 
@@ -496,10 +572,10 @@ class VegaCrashDetectiveModal(QDialog):
                 border-top-right-radius: 6px;
             }
             QTabBar::tab:selected {
-                background-color: #2D1B4E;
-                color: #C084FC;
+                background-color: #182B52;
+                color: #8CC4F5;
                 font-weight: bold;
-                border: 1px solid #581C87;
+                border: 1px solid #24427F;
                 border-bottom: none;
             }
             QPushButton {
@@ -732,7 +808,6 @@ class VegaCrashDetectiveModal(QDialog):
             self.btn_mclogs.setEnabled(True)
             if success and isinstance(data_or_err, dict) and data_or_err.get("url"):
                 url = data_or_err["url"]
-                self.report.mclogs_url = url
                 self.btn_mclogs.setText(tx("✓ Link Copied!", "✓ Link Kopyalandı!"))
                 QApplication.clipboard().setText(url)
                 QMessageBox.information(

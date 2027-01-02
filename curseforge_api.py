@@ -7,7 +7,7 @@ import sys
 import threading
 from urllib.parse import urlparse
 from typing import Optional, Sequence
-from net import requests, save_response
+from net import plain_text, requests, save_response
 from version_info import __version__
 
 
@@ -42,6 +42,7 @@ CLASS_IDS = {
     "modpack": 4471,
     "shader": 6552,
     "resourcepack": 12,
+    "datapack": 6945,
 }
 
 LOADER_IDS = {
@@ -162,7 +163,7 @@ class CurseForgeAPI:
                 size = min(50, end - start)
                 r = cls._get(url, params={**params, "index": start, "pageSize": size}, timeout=12)
                 r.raise_for_status()
-                body = r.json()
+                body = plain_text(r.json())
                 page = body.get("data", [])
                 total = (body.get("pagination") or {}).get("totalCount") or 0
                 data += page
@@ -225,7 +226,7 @@ class CurseForgeAPI:
         try:
             r = cls._get(url, timeout=12)
             r.raise_for_status()
-            m = r.json().get("data", {})
+            m = plain_text(r.json()).get("data", {})
             if not m:
                 return None
         except Exception as e:
@@ -256,7 +257,7 @@ class CurseForgeAPI:
                     clean_text = html.unescape(clean_text)
                     clean_text = re.sub(r'\s+', ' ', clean_text).strip()
                     if clean_text:
-                        desc = clean_text[:600]
+                        desc = plain_text(clean_text[:600])  # unescape can bring tags back: &lt;img ...&gt;
         except Exception:
             pass
 
@@ -292,7 +293,7 @@ class CurseForgeAPI:
             for loader_id in _loader_ids(loader) or [None]:  # this address takes one loader: Quilt first, then Fabric
                 r = cls._get(url, params={**params, "modLoaderType": loader_id} if loader_id else params, timeout=12)
                 r.raise_for_status()
-                raw_files = r.json().get("data", [])
+                raw_files = plain_text(r.json()).get("data", [])
                 if raw_files:
                     break
         except Exception as e:
@@ -338,6 +339,8 @@ class CurseForgeAPI:
         loader: Optional[str | Sequence[str]] = None,
     ) -> Optional[dict]:
         versions = cls.get_project_versions(project_id, game_version=game_version, loader=loader)
+        if versions is None:
+            raise ConnectionError(f"could not load the versions of {project_id}")
         if not versions:
             return None
         from mod_manager import pick_pack_version  # mod_manager imports this module
@@ -356,23 +359,37 @@ class CurseForgeAPI:
         try:
             r = cls._get(f"{BASE_URL}/mods/{project_id}", timeout=5)
             r.raise_for_status()
-            m = r.json()["data"]
+            m = plain_text(r.json())["data"]
             return f"{m['name']} ({(m.get('links') or {}).get('websiteUrl') or project_id})"
         except Exception:
             return ""
 
     @classmethod
     def get_files(cls, file_ids: Sequence[str | int]) -> dict[str, dict]:
-        """{file id: {"url", "sha1"}} in one request; empty when CurseForge cannot be asked."""
+        """{file id: {"url", "sha1", "name", "gone"}} in one request; empty when CurseForge cannot be asked.
+        gone: the author deleted the file, so the website has no download either (no url alone: website only)."""
         try:
             r = cls.get_session().post(f"{BASE_URL}/mods/files", json={"fileIds": [int(i) for i in file_ids if i]}, timeout=20)
             r.raise_for_status()
             return {str(f["id"]): {
                 "url": f.get("downloadUrl"),
                 "sha1": next((h["value"] for h in f.get("hashes") or [] if h.get("algo") == 1), None),
+                "name": plain_text(f.get("fileName") or ""),
+                "gone": not f.get("downloadUrl") and f.get("isAvailable") is False,
             } for f in r.json()["data"]}
         except Exception as e:
             print(f"[CurseForgeAPI] get_files error: {e}")
+            return {}
+
+    @classmethod
+    def get_classes(cls, project_ids: Sequence[str | int]) -> dict[str, int]:
+        """{project id: class id (see CLASS_IDS)} in one request; empty when CurseForge cannot be asked."""
+        try:
+            r = cls.get_session().post(f"{BASE_URL}/mods", json={"modIds": [int(i) for i in project_ids if i]}, timeout=20)
+            r.raise_for_status()
+            return {str(m["id"]): m.get("classId") for m in r.json()["data"]}
+        except Exception as e:
+            print(f"[CurseForgeAPI] get_classes error: {e}")
             return {}
 
     @classmethod

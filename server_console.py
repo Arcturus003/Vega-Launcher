@@ -298,6 +298,8 @@ class ServerConsoleMixin:
         plain = text.strip()
         if any(m in plain for m in ("All dimensions are saved", "Closing Server")) and not self.console_parser.is_player_text(plain):  # "All chunks are saved" is per dimension
             self._world_saved_since_stop = True  # lets the stop watchdog kill a server that hangs after saving
+            if getattr(self, "_user_stopped", False):  # a backup's "save-all flush" prints the same line
+                self._start_stop_watchdog()  # counted from here: mods and Paper still write files after this line
         now = time.monotonic()
         in_silent_tps = now <= getattr(self, "_pending_silent_tps_until", 0.0)
         if in_silent_tps and getattr(self, "_last_user_cmd_at", 0.0) >= getattr(self, "_silent_tps_started_at", 0.0):  # equal: same clock tick
@@ -373,9 +375,6 @@ class ServerConsoleMixin:
                 self._world_saved_since_stop = False
                 self._stop_requested_at = time.monotonic()
                 self._start_stop_watchdog(timeout_ms=10000)
-            elif ev.event_type == "world_saved" and getattr(self, "_user_stopped", False):
-                # a backup's "save-all flush" prints the same line; only a stopping server may be killed after it
-                self._start_stop_watchdog(timeout_ms=3000)
 
         if not hasattr(self, 'chk_info'):
             self.console_output.appendPlainText(text)

@@ -23,7 +23,7 @@ except (AttributeError, OSError, Exception): pass
 # QtWebEngineWidgets deferred to eliminate 0.8s startup freeze and 150MB RAM overhead
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QSizePolicy, 
                                QHBoxLayout, QPushButton, QLabel, QLineEdit,
-                               QStackedWidget, QSplitter, QMessageBox, QDialog, QListWidget, QListWidgetItem, QProgressDialog,
+                               QStackedWidget, QSplitter, QMessageBox, QDialog, QListWidget, QListWidgetItem,
                                QFrame, QFileDialog, QMenu)
 from PySide6.QtCore import Qt, QTimer, QSize, QUrl, QPoint, QStandardPaths
 from PySide6.QtGui import QIcon, QShortcut, QKeySequence
@@ -39,19 +39,23 @@ from mod_manager import (
     DEFAULT_CATALOG,
     DEFAULT_CURSEFORGE_CATALOG,
 )
-from ui_components import NavBar, ActionBar, safe_open_path, park_thread, _PARKED_THREADS
-from installed_mods import InstalledModsPanel, _thread_alive, mod_list_theme_qss
+from ui_components import NavBar, ActionBar, safe_open_path, exit_now, park_thread, _PARKED_THREADS
+from installed_mods import InstalledModsPanel, _thread_alive, mod_list_qss
 from card_widget import CardWidget
 from settings_page import SettingsPageMixin
 from launch_flow import LaunchFlowMixin
-from runtime_provisioner import RuntimeSpec, RuntimeInstallThread
-from profile_store import ProfileAndConfigStore, DEFAULT_SETTINGS, ProfileSessionManager
+from mod_metadata import JAR_FACTS
+from runtime_provisioner import RuntimeSpec, RuntimeInstallThread, recover_interrupted_engine_installs
+from profile_store import ProfileAndConfigStore, DEFAULT_SETTINGS
+from backup_manager import BackupManager
+from server_content import get_base_dir
+from server_lifecycle import UPNP_RECORD
 from server_widget import ServerWidget
-from sound_manager import SoundManager
+from sound_manager import SoundManager, ui_sound
+from game_assets import GameAssets
 from particle_overlay import ParticleOverlay
 from launch_pipeline import GameLaunchPipeline
 from mc_versions import extract_base_version, is_loader_supported_for_version, loader_title
-from auth_vault import DEFAULT_AUTH_VAULT
 import theme_manager
 
 from profile_dialogs import (
@@ -81,7 +85,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
             self.base_dir = os.path.dirname(os.path.abspath(__file__))
 
         load_custom_fonts(self.base_dir)
-        self.setWindowIcon(QIcon(os.path.join(self.base_dir, "enderman_icon.ico")))
+        self.setWindowIcon(QIcon(os.path.join(self.base_dir, "vega_icon.ico")))
         self._active_threads = []
         self.active_profile_version = None
         self.active_profile_loader = None
@@ -99,6 +103,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
 
         self.data_dir = data_dir if data_dir else os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), ".vega_launcher")
         os.makedirs(self.data_dir, exist_ok=True)
+        JAR_FACTS.file = os.path.join(self.data_dir, "mod_cache.json")
         self.profiles_dir = os.path.join(self.data_dir, "profiles")
         self.config_file = os.path.join(self.data_dir, "launcher_config.json")
         self.profiles = {}
@@ -110,7 +115,6 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         self.mc_dir = (os.path.join(data_dir, ".minecraft") if data_dir
                        else os.path.join(os.getenv("APPDATA", ""), ".minecraft"))
         self.launch_pipeline = GameLaunchPipeline(mc_dir=self.mc_dir)
-        self.auth_vault = DEFAULT_AUTH_VAULT
         self.profile_store = ProfileAndConfigStore(
             data_dir=self.data_dir,
             config_file=self.config_file,
@@ -119,6 +123,8 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         )
 
         self.sound_mgr = SoundManager.get_instance()
+        self.game_assets = GameAssets(self.mc_dir, os.path.join(self.data_dir, "cache", "game_assets"), self)
+        self.sound_mgr.load(self.game_assets.sounds_dir)
 
         self.ensure_directories()
         self.load_config()
@@ -130,6 +136,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
                    "The old file is kept as a .bak copy next to it:\n",
                    "Profillerin, girişin ve ayarların okunamadı; başlatıcı varsayılanlarla açılıyor.\n\n"
                    "Eski dosya aynı klasörde .bak kopyası olarak saklanır:\n") + self.config_file)
+        recover_interrupted_engine_installs()
         for pdata in self.profiles.values():  # a modpack update cut short by a crash or a forced close
             if isinstance(pdata, dict) and pdata.get("path"):
                 TransactionalRollback(pdata["path"]).rollback()
@@ -142,15 +149,18 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
             self.sound_mgr.set_volume(self.settings.get("sound_volume", 70))
 
         self.init_ui()
-        self.apply_theme(self.settings.get("theme", "electric_amethyst"))
+        self.apply_theme()
         self._fit_stack_to_current(self.stack)
         self.apply_window_size_setting(initial=True)
         self.apply_language(self.settings.get("language", "tr"))
+        # What must not wait until the server page is opened
+        BackupManager.recover_interrupted_restores(os.path.join(get_base_dir(), "servers"))
+        if os.path.exists(os.path.join(get_base_dir(), UPNP_RECORD)):
+            self._ensure_server_page()  # closes the port left open in the router
 
-    def _get_slider_qss(self, theme_key):
-        t = theme_manager.get_theme(theme_key)
+    def _get_slider_qss(self):
+        t = theme_manager.THEME
         prim = t["primary"]
-        prim_light = t["primary_light"]
 
         return f"""
 
@@ -190,13 +200,8 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
 
         """
 
-    def apply_theme(self, theme_key=None):
-        if not theme_key:
-            theme_key = (getattr(self, "settings", {}) or {}).get("theme", "electric_amethyst")
-        self.settings["theme"] = theme_key
-
-        base_qss = getattr(self, "_base_qss", "")
-        themed_qss = theme_manager.generate_theme_qss(base_qss, theme_key)
+    def apply_theme(self):
+        qss = getattr(self, "_base_qss", "")
 
         custom_bg = (getattr(self, "settings", {}) or {}).get("custom_bg", "")
         if custom_bg in ("none", "solid"):
@@ -210,32 +215,20 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         if bg_path and os.path.exists(bg_path):
             bg_path_fwd = bg_path.replace("\\", "/")
             extra_css = f"\nQMainWindow {{ background-image: url(\"{bg_path_fwd}\"); background-position: center; }}"
-            themed_qss += extra_css
+            qss += extra_css
         else:
-            themed_qss += "\nQMainWindow { background-color: #08090F; }"
-        themed_qss += mod_list_theme_qss(theme_key)
+            qss += "\nQMainWindow { background-color: #08090F; }"
+        qss += mod_list_qss()
 
-        self.setStyleSheet(themed_qss)
+        self.setStyleSheet(qss)
 
-        t_data = theme_manager.get_theme(theme_key)
-        glow = t_data.get("glow", "#C084FC")
-
-        if hasattr(self, "combo_theme"):
-            self.combo_theme.set_current_key(theme_key)
-
-        card_base = getattr(self, "_settings_card_base_qss", "")
-        if card_base:
-            card_themed_qss = theme_manager.generate_theme_qss(card_base, theme_key)
-            for card in self.findChildren(QFrame, "SettingsCard"):
-                try:
-                    card.setStyleSheet(card_themed_qss)
-                except Exception:
-                    pass
+        t_data = theme_manager.THEME
+        glow = t_data.get("glow", "#8CC4F5")
 
         if hasattr(self, "slider_particle_opacity"):
-            self.slider_particle_opacity.setStyleSheet(self._get_slider_qss(theme_key))
+            self.slider_particle_opacity.setStyleSheet(self._get_slider_qss())
         if hasattr(self, "slider_volume"):
-            self.slider_volume.setStyleSheet(self._get_slider_qss(theme_key))
+            self.slider_volume.setStyleSheet(self._get_slider_qss())
         if hasattr(self, "lbl_part_opacity_val"):
             self.lbl_part_opacity_val.setStyleSheet(f"color: {glow}; font-weight: 700; font-size: 12px; min-width: 38px;")
         if hasattr(self, "lbl_vol_val"):
@@ -248,45 +241,23 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
             pid, pdata = self.get_selected_profile()
             self._update_hero_card_banner(pdata)
 
-        if hasattr(self, "nav_bar") and self.nav_bar and hasattr(self.nav_bar, "set_theme"):
-            self.nav_bar.set_theme(theme_key)
+        if hasattr(self, "action_bar") and self.action_bar and hasattr(self.action_bar, "apply_accent"):
+            self.action_bar.apply_accent()
 
-        if hasattr(self, "action_bar") and self.action_bar and hasattr(self.action_bar, "set_theme"):
-            self.action_bar.set_theme(theme_key)
+        if hasattr(self, "server_page") and self.server_page and hasattr(self.server_page, "apply_accent"):
+            self.server_page.apply_accent()
 
-        if hasattr(self, "server_page") and self.server_page and hasattr(self.server_page, "set_theme"):
-            self.server_page.set_theme(theme_key)
-
-        if hasattr(self, "installed_mods_panel") and self.installed_mods_panel and hasattr(self.installed_mods_panel, "set_theme"):
-            self.installed_mods_panel.set_theme(theme_key)
-
-        for name in ("pack_browser", "mod_browser", "shader_browser", "detail_panel"):
-            w = getattr(self, name, None)
-            if w is not None and hasattr(w, "set_theme"):
-                w.set_theme(theme_key)  # banner dots, filter strip and open drawer keep the old accent otherwise
-
-        from card_widget import CardWidget
-        for card in self.findChildren(CardWidget):
-            try:
-                card.set_theme(theme_key)
-            except Exception:
-                pass
-
-        if hasattr(self, "profile_list"):
-            for i in range(self.profile_list.count()):
-                item = self.profile_list.item(i)
-                w = self.profile_list.itemWidget(item)
-                if w and hasattr(w, "set_theme"):
-                    w.set_theme(theme_key)
+        if hasattr(self, "installed_mods_panel") and self.installed_mods_panel and hasattr(self.installed_mods_panel, "apply_accent"):
+            self.installed_mods_panel.apply_accent()
 
         for lbl in self.findChildren(QLabel, "SettingsCardHeader"):
             try:
-                lbl.setStyleSheet(f"font-size: 15px; font-weight: 800; color: {glow}; background: transparent; border: none;")
+                lbl.setStyleSheet(f"font-size: 20px; font-weight: 800; color: {glow}; background: transparent; border: none;")
             except Exception:
                 pass
 
     def apply_background(self):
-        self.apply_theme(self.settings.get("theme", "electric_amethyst"))
+        self.apply_theme()
 
     def apply_window_size_setting(self, mode=None, initial=False):
         if mode is None:
@@ -366,33 +337,17 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         self._get_profile_store().ensure_directories(getattr(self, "settings", {}))
 
     def load_config(self):
-        if __author__ != "Arcturus":
-            sys.exit(1)
         self.profiles, self.ms_login, self.settings = self._get_profile_store().load()
-        if not hasattr(self, "profile_session"):
-            self.profile_session = ProfileSessionManager(self._get_profile_store(), self.profiles, self)
-        else:
-            self.profile_session.set_profiles(self.profiles)
 
     def save_config(self):
         timer = getattr(self, "_config_save_timer", None)
         if timer is not None:
             timer.stop()  # this write already covers the pending debounced one
-        self.profile_session.save(self.ms_login, self.settings, sync_standard=False)
-        try:
-            self.sync_with_standard_launchers()
-        except Exception as e:
-            print(f"[Config] sync_with_standard_launchers error: {e}")
+        self._get_profile_store().save(self.profiles, self.ms_login, self.settings)
 
     def _remember_source(self, key, source):
         self.settings[key] = source
         self._schedule_config_save()
-
-    def sync_with_standard_launchers(self):
-        self._get_profile_store().sync_with_standard_launchers(
-            getattr(self, "profiles", {}),
-            getattr(self, "mc_dir", None),
-        )
 
     def _open_mc_dir(self):
         try:
@@ -402,7 +357,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         safe_open_path(self.mc_dir)
 
     def update_profile_runtime(self, profile_id, version, loader):
-        self.profile_session.update_runtime(profile_id, version, loader, self.ms_login, self.settings)
+        self._get_profile_store().update_runtime(self.profiles, profile_id, version, loader, self.ms_login, self.settings)
         widget = self._get_profile_widget(profile_id)
         if widget is not None and hasattr(widget, "v_badge"):
             new_ver = self.profiles.get(profile_id, {}).get("version", version)
@@ -460,13 +415,13 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         self.hero_icon_box.setFixedSize(48, 48)
         self.hero_icon_box.setCursor(Qt.PointingHandCursor)
         self.hero_icon_box.setToolTip("Profili Düzenle / Simgeyi Değiştir")
-        self.hero_icon_box.setStyleSheet("QFrame { background: rgba(139, 92, 246, 0.18); border: 1px solid rgba(168, 85, 247, 0.45); border-radius: 12px; } QFrame:hover { background: rgba(139, 92, 246, 0.32); border-color: #C084FC; }")
+        self.hero_icon_box.setStyleSheet("QFrame { background: rgba(58, 120, 207, 0.18); border: 1px solid rgba(92, 157, 235, 0.45); border-radius: 12px; } QFrame:hover { background: rgba(58, 120, 207, 0.32); border-color: #8CC4F5; }")
         self.hero_icon_box.mousePressEvent = lambda e: self.edit_profile() if e.button() == Qt.LeftButton else None
         hero_icon_lay = QVBoxLayout(self.hero_icon_box)
         hero_icon_lay.setContentsMargins(0, 0, 0, 0)
         self.hero_icon_lbl = QLabel("")
         self.hero_icon_lbl.setAlignment(Qt.AlignCenter)
-        self.hero_icon_lbl.setStyleSheet("font-size: 30px; font-weight: bold; color: #EDE9FE; background: transparent; font-family: 'Segoe UI Emoji', 'Apple Color Emoji', 'Noto Color Emoji', 'Segoe UI', sans-serif;")
+        self.hero_icon_lbl.setStyleSheet("font-size: 30px; font-weight: bold; color: #E8F3FE; background: transparent; font-family: 'Segoe UI Emoji', 'Apple Color Emoji', 'Noto Color Emoji', 'Segoe UI', sans-serif;")
         hero_icon_lay.addWidget(self.hero_icon_lbl)
         hero_layout.addWidget(self.hero_icon_box)
 
@@ -474,7 +429,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         hero_text_lay.setSpacing(6)
 
         self.hero_eyebrow = QLabel("SEÇİLİ PROFİL")
-        self.hero_eyebrow.setStyleSheet("font-family: 'Segoe UI', sans-serif; font-size: 11px; font-weight: 700; color: #C084FC; letter-spacing: 1.5px; background: transparent;")
+        self.hero_eyebrow.setStyleSheet("font-family: 'Segoe UI', sans-serif; font-size: 11px; font-weight: 700; color: #8CC4F5; letter-spacing: 1.5px; background: transparent;")
         hero_text_lay.addWidget(self.hero_eyebrow)
         self.hero_eyebrow.hide()
 
@@ -488,7 +443,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         hero_badges_lay.setAlignment(Qt.AlignVCenter)
 
         self.hero_badge_ver = QLabel("v --")
-        self.hero_badge_ver.setStyleSheet("background: rgba(139, 92, 246, 0.16); color: #C084FC; border: 1px solid rgba(139, 92, 246, 0.28); border-radius: 6px; padding: 2px 8px; font-size: 11px; font-weight: 700;")
+        self.hero_badge_ver.setStyleSheet("background: rgba(58, 120, 207, 0.16); color: #8CC4F5; border: 1px solid rgba(58, 120, 207, 0.28); border-radius: 6px; padding: 2px 8px; font-size: 11px; font-weight: 700;")
 
         self.hero_badge_sep1 = QLabel("·")
         self.hero_badge_sep1.setStyleSheet("color: #475569; font-weight: bold; font-size: 13px; background: transparent;")
@@ -571,7 +526,6 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         self.profile_search.textChanged.connect(self.filter_profiles)
         profile_layout.addWidget(self.profile_search)
 
-        from PySide6.QtGui import QShortcut, QKeySequence
 
         self.profile_list = QListWidget()
         self.profile_list.setObjectName("ProfileList")
@@ -624,9 +578,8 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         self.stack.addWidget(self.mod_browser)
         self.stack.addWidget(self.shader_browser)
 
-        self.server_page = ServerWidget(self)
-        self.server_widget = self.server_page
-        self.stack.addWidget(self.server_page)
+        self.server_page = None
+        self.stack.addWidget(QWidget())  # the server page takes this place when it is first opened
 
         self.settings_page = self._build_settings_page()
         self.stack.addWidget(self.settings_page)
@@ -680,18 +633,20 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         self.detail_panel.hide()
 
         # Ambient Particle Canvas Overlay
-        self.particle_overlay = ParticleOverlay(self)
+        self.particle_overlay = ParticleOverlay(self, sprites_dir=self.game_assets.particles_dir)
         self.particle_overlay.set_enabled(self.settings.get("particles_enabled", True))
-        t_key = self.settings.get("theme", "electric_amethyst")
-        self.particle_overlay.set_palette(theme_manager.get_theme(t_key).get("particles", []))
+        self.particle_overlay.set_palette(theme_manager.THEME["particles"])
         self.particle_overlay.set_preset(self.settings.get("particle_preset", "portal"))
         self.particle_overlay.set_opacity_percent(self.settings.get("particle_opacity", 50))
         self.particle_overlay.resize(self.size())
         self.particle_overlay.raise_()
+        self.game_assets.ready.connect(self._on_game_assets_ready)
+        self.game_assets.refresh()
 
         # Durum çubuğu
         self.statusBar().setStyleSheet("")
-        self.statusBar().showMessage("Vega Launcher hazır — Profil seçip OYNA'ya basın!")
+        self.statusBar().showMessage(tx("Vega Launcher is ready — pick a profile and press PLAY!",
+                                        "Vega Launcher hazır — Profil seçip OYNA'ya basın!"))
         self.start_update_checker()
 
     def resizeEvent(self, event):
@@ -721,7 +676,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         if not getattr(self, '_has_played_startup_sound', False):
             self._has_played_startup_sound = True
             if hasattr(self, 'sound_mgr') and self.sound_mgr and self.sound_mgr.is_enabled():
-                QTimer.singleShot(150, self.sound_mgr.play_door_open)
+                QTimer.singleShot(150, lambda: self.sound_mgr.play("door_open"))
 
     def apply_language(self, lang="tr"):
         i18n.set_language(lang)
@@ -743,11 +698,6 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
             self.install_file_btn.setText(tx("Install Zip", "Zip'ten Kur"))
             self.profile_search.setPlaceholderText(tx("Search profiles...", "Profillerde ara..."))
         if hasattr(self, "lbl_settings_title"):
-            self.lbl_settings_title.setText(tx("Application Settings", "Uygulama Ayarları"))
-            self.lbl_card_gen_hdr.setText(tx("General, Language & Window", "Genel, Dil & Pencere"))
-            self.lbl_card_perf_hdr.setText(tx("Game & Performance (Java / RAM)", "Oyun & Performans (Java / RAM)"))
-            self.lbl_card_acc_hdr.setText(tx("Microsoft Account & Appearance", "Microsoft Hesabı & Görünüm"))
-            self.lbl_card_sys_hdr.setText(tx("Storage & Updates", "Depolama & Güncelleme"))
             self.lbl_lang_field.setText(tx("Interface Language:", "Arayüz Dili / Language:"))
             self.lbl_winsize_field.setText(tx("Startup & Window Size:", "Açılış & Pencere Boyutu:"))
             self.lbl_onlaunch_field.setText(tx("When Game Launches:", "Oyun Başladığında Başlatıcı:"))
@@ -780,7 +730,6 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
             self.btn_browse_java.setText(tx("Browse...", "Gözat..."))
             self.btn_reset_java.setText(tx("Reset", "Sıfırla"))
             if hasattr(self, "lbl_temurin_field"):
-                self.lbl_temurin_field.setText(tx("Adoptium Temurin Java Runtimes:", "Dahili Java Runtimes (Adoptium Temurin):"))
                 self._refresh_temurin_ui()
             self.line_jvm_args.setPlaceholderText(
                 tx("E.g.: -XX:+UseG1GC -Dsun.rmi.dgc.server.gcInterval=2147483646", "Örn: -XX:+UseG1GC -Dsun.rmi.dgc.server.gcInterval=2147483646")
@@ -799,9 +748,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
             self.btn_playit.setText(tx("Delete Playit Program && Permissions", "Playit Programını && İzinlerini Sil"))
             self.btn_check_updates.setText(tx("Check for Updates", "Güncellemeleri Kontrol Et"))
 
-            if hasattr(self, "lbl_theme_field"):
-                self.lbl_card_acc_hdr.setText(tx("Account, Appearance & Sounds", "Hesap, Görünüm & Sesler"))
-                self.lbl_theme_field.setText(tx("Interface Theme / Accent:", "Arayüz Teması / Vurgu:"))
+            if hasattr(self, "check_particles"):
                 if hasattr(self, "check_particles"):
                     self.check_particles.blockSignals(True)
                     self.check_particles.setText(tx("Ambient Particles (Smart Performance Mode)", "Ortam Parçacıkları (Akıllı Performans Modu)"))
@@ -835,10 +782,8 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
                 self.lbl_volume_field.setText(tx("Volume:", "Ses Düzeyi:"))
                 self.btn_test_sound.setText("Test")
 
-                self.combo_theme.refresh_names(lang)
+                self._refresh_settings_language(lang)
 
-        if hasattr(self, "nav_bar"):
-            self.nav_bar.set_language(lang)
         if hasattr(self, "installed_mods_panel"):
             self.installed_mods_panel.set_language(lang)
         if hasattr(self, "detail_panel"):
@@ -902,12 +847,9 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         is_frozen = getattr(sys, "frozen", False)
         base_dir = os.path.dirname(sys.executable if is_frozen else os.path.abspath(__file__))
 
-        icon_candidates = [
-            os.path.join(base_dir, "assets", "ender_pearl.ico"),
-            os.path.join(base_dir, "ender_pearl.ico"),
-            os.path.join(base_dir, "enderman_icon.ico"),
-        ]
-        icon_path = next((ic for ic in icon_candidates if os.path.exists(ic)), sys.executable)
+        icon_path = os.path.join(base_dir, "vega_icon.ico")
+        if not os.path.exists(icon_path):
+            icon_path = sys.executable
 
         if is_frozen:
             target_path = sys.executable
@@ -921,53 +863,28 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
             work_dir = base_dir
 
         try:
-            created = False
-            # Method 1: Direct Windows COM dispatch (fastest, in-process, zero temp files)
-            try:
-                import win32com.client
-                shell = win32com.client.Dispatch("WScript.Shell")
-                shortcut = shell.CreateShortcut(temp_path)
-                shortcut.TargetPath = target_path
-                shortcut.Arguments = arguments
-                shortcut.Description = f"{safe_name} - Vega Launcher"
-                shortcut.IconLocation = f"{icon_path}, 0"
-                shortcut.WorkingDirectory = work_dir
-                shortcut.Save()
-                created = True
-            except Exception:
-                created = False
-
-            # Method 2: Native PowerShell COM call (no script file on disk)
-            if not created:
-                try:
-                    import base64
-                    _ps = lambda s: str(s).replace("'", "''")
-                    ps_script = (
-                        "$ws = New-Object -ComObject WScript.Shell\n"
-                        f"$s = $ws.CreateShortcut('{_ps(temp_path)}')\n"
-                        f"$s.TargetPath = '{_ps(target_path)}'\n"
-                        f"$s.Arguments = '{_ps(arguments)}'\n"
-                        f"$s.Description = '{_ps(safe_name)} - Vega Launcher'\n"
-                        f"$s.IconLocation = '{_ps(icon_path)}, 0'\n"
-                        f"$s.WorkingDirectory = '{_ps(work_dir)}'\n"
-                        "$s.Save()\n"
-                    )
-                    enc = base64.b64encode(ps_script.encode("utf-16le")).decode("ascii")
-                    subprocess.run(
-                        ["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", enc],
-                        check=True,
-                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
-                    )
-                    created = True
-                except Exception:
-                    created = False
-
-            if not created or not os.path.exists(temp_path):
+            import base64
+            _ps = lambda s: re.sub("(['\u2018\u2019\u201a\u201b])", r"\1\1", str(s))  # PowerShell ends a text at curly quotes too
+            ps_script = (
+                "$ws = New-Object -ComObject WScript.Shell\n"
+                f"$s = $ws.CreateShortcut('{_ps(temp_path)}')\n"
+                f"$s.TargetPath = '{_ps(target_path)}'\n"
+                f"$s.Arguments = '{_ps(arguments)}'\n"
+                f"$s.Description = '{_ps(safe_name)} - Vega Launcher'\n"
+                f"$s.IconLocation = '{_ps(icon_path)}, 0'\n"
+                f"$s.WorkingDirectory = '{_ps(work_dir)}'\n"
+                "$s.Save()\n"
+            )
+            enc = base64.b64encode(ps_script.encode("utf-16le")).decode("ascii")
+            subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", enc],
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            )
+            if not os.path.exists(temp_path):
                 raise RuntimeError("Shortcut file was not generated.")
             os.replace(temp_path, shortcut_path)
 
             try:
-                import ctypes
                 ctypes.windll.shell32.SHChangeNotify(0x00002000, 0x0005, shortcut_path, None)
                 ctypes.windll.shell32.SHChangeNotify(0x08000000, 0, None, None)
             except Exception:
@@ -993,10 +910,25 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         total_w = self.splitter.width() or self.width() or 1440
         self.splitter.setSizes([320, max(total_w - 320, 600)])
 
+    def _ensure_server_page(self):
+        """Built on first use: it took a quarter of the launcher's start, also for players without a server."""
+        if self.server_page is not None:
+            return
+        page = ServerWidget(self)
+        page.apply_accent()
+        page.set_language(self.settings.get("language", "tr"))
+        placeholder = self.stack.widget(4)
+        self.stack.insertWidget(4, page)
+        self.stack.removeWidget(placeholder)
+        placeholder.deleteLater()
+        self.server_page = page
+
     def switch_tab(self, key):
         key = "home" if key == "profiles" else key
         if getattr(self, "_current_tab_key", None) == key:
             return
+        if key == "server":
+            self._ensure_server_page()
         self._current_tab_key = key
         if hasattr(self, "nav_bar") and hasattr(self.nav_bar, "set_active_tab"):
             self.nav_bar.set_active_tab(key)
@@ -1066,8 +998,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
                 and prev.get("filter_loader") == data.get("filter_loader")
             ):
                 return
-        if hasattr(self, "sound_mgr") and self.sound_mgr:
-            self.sound_mgr.play_enderchest_open()
+        ui_sound("enderchest_open")
         self.right_stack.setCurrentWidget(self.detail_panel)
         self.detail_panel.update_info(data)
         self.detail_panel.show()
@@ -1110,7 +1041,6 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
                 lang=lang,
             )
 
-            from PySide6.QtCore import QSize
             item.setSizeHint(QSize(100, 54))
 
             self.profile_list.addItem(item)
@@ -1176,7 +1106,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
 
                     background-position: center;
 
-                    border: 1.5px solid rgba(139, 92, 246, 0.35);
+                    border: 1.5px solid rgba(58, 120, 207, 0.35);
 
                     border-radius: 10px;
 
@@ -1190,8 +1120,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         clicked_pid = item.data(Qt.UserRole) if item is not None else self.get_selected_profile()[0]
         if clicked_pid is not None and clicked_pid == getattr(self, "_active_selected_profile_id", None):
             return
-        if hasattr(self, 'sound_mgr') and self.sound_mgr:
-            self.sound_mgr.play_click()
+        ui_sound("click")
         self.on_profile_selected()
 
     def on_profile_selected(self, force=False):
@@ -1222,7 +1151,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
             if hasattr(self, 'hero_title'):
                 self.hero_title.setText(pdata['name']); self.hero_title.setToolTip(pdata['name'])
                 if hasattr(self, 'hero_icon_lbl'):
-                    disp_icon = pdata.get('icon') or '🎮'
+                    disp_icon = pdata.get('icon') or '⛏️'
                     self.hero_icon_lbl.setText(disp_icon)
                 disp_v = str(pdata['version']).replace("fabric-loader-", "fabric-")
                 self.hero_badge_ver.setText(f"v {disp_v}")
@@ -1309,7 +1238,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
 
                 color: #F8FAFC;
 
-                border: 1px solid rgba(139, 92, 246, 0.45);
+                border: 1px solid rgba(58, 120, 207, 0.45);
 
                 border-radius: 8px;
 
@@ -1329,7 +1258,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
 
             QMenu::item:selected {
 
-                background-color: #8B5CF6;
+                background-color: #3A78CF;
 
                 color: #FFFFFF;
 
@@ -1403,8 +1332,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
                 if item:
                     self.profile_list.setCurrentItem(item)
                     self.on_profile_selected()
-            if hasattr(self, "sound_mgr") and self.sound_mgr:
-                self.sound_mgr.play_levelup()
+            ui_sound("levelup")
             self.statusBar().showMessage(
                 tx(f"{loader_title(loader)} engine ready ({existing})", f"{loader_title(loader)} motoru hazır ({existing})"),
                 4000
@@ -1413,40 +1341,16 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
 
         engine_name = loader_title(loader)
 
-        progress_dlg = QProgressDialog(
-            tx(f"Downloading and installing {engine_name} {mc_version} engine...", f"{engine_name} {mc_version} oyun motoru indiriliyor ve kuruluyor..."),
-            tx("Cancel", "İptal"),
-            0,
-            100,
-            self
-        )
-        progress_dlg.setWindowTitle(tx("Game Engine Installer", "Oyun Motoru Kurulumu"))
-        progress_dlg.setWindowModality(Qt.WindowModal)
-        progress_dlg.setAutoClose(False)  # 100% is not the end: the install keeps going after it
-        progress_dlg.setAutoReset(False)
-        progress_dlg.setMinimumDuration(0)
-        progress_dlg.setValue(0)
-
         spec = RuntimeSpec(mc_version=mc_version, loader=loader, loader_version=loader_version)
         thread = RuntimeInstallThread(spec, mc_dir=self.mc_dir, lang=lang)
-        self._active_threads = [t for t in getattr(self, "_active_threads", []) if t.isRunning()]
-        self._active_threads.append(thread)
-
-        thread.progress_val.connect(progress_dlg.setValue)
-        thread.progress_update.connect(progress_dlg.setLabelText)
         thread.progress_update.connect(lambda s: self.statusBar().showMessage(s, 3000))
-        progress_dlg.canceled.connect(thread.cancel)
 
-        def _on_install_done(success, result):
-            # read before close(): QProgressDialog.closeEvent emits canceled -> thread.cancel()
-            cancelled = getattr(thread, "_is_cancelled", False)
-            progress_dlg.close()
+        def _on_install_done(cancelled, success, result):
             if cancelled:
                 self.statusBar().showMessage(tx("Cancelled", "Motor indirme işlemi iptal edildi."), 3000)
                 return
             if success:
-                if hasattr(self, "sound_mgr") and self.sound_mgr:
-                    self.sound_mgr.play_levelup()
+                ui_sound("levelup")
                 if profile_id in self.profiles:
                     self.profiles[profile_id]["version"] = result
                     self.profiles[profile_id]["loader"] = loader
@@ -1467,8 +1371,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
                     f"{tx('Version:', 'Sürüm:')} {result}"
                 )
             else:
-                if hasattr(self, "sound_mgr") and self.sound_mgr:
-                    self.sound_mgr.play_error()
+                ui_sound("error")
                 self.statusBar().showMessage(tx("Error", "Motor kurulum hatası"), 4000)
                 QMessageBox.warning(
                     self,
@@ -1477,17 +1380,18 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
                     f"{tx('Profile has been created. You can retry installing the engine anytime via the \"Install Engine\" button.', 'Profil oluşturuldu. İnternet bağlantınızı kontrol edip sağ paneldeki \"Motor Kur\" butonundan tekrar deneyebilirsiniz.')}"
                 )
 
-        thread.task_finished.connect(_on_install_done)
-        thread.start()
-        progress_dlg.exec()
+        self._show_download(
+            thread, thread.progress_update, thread.task_finished, _on_install_done,
+            title=tx("Game Engine Installer", "Oyun Motoru Kurulumu"),
+            label=tx(f"Downloading and installing {engine_name} {mc_version} engine...", f"{engine_name} {mc_version} oyun motoru indiriliyor ve kuruluyor..."),
+        )
 
     def add_profile(self):
         dialog = AddProfileDialog(self)
         if dialog.exec() == QDialog.Accepted:
             data = dialog.get_data()
             if not data['name'] or not data['version']:
-                if hasattr(self, 'sound_mgr') and self.sound_mgr:
-                    self.sound_mgr.play_error()
+                ui_sound("error")
                 QMessageBox.warning(
                     self,
                     tx("Error", "Hata"),
@@ -1498,6 +1402,10 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
             raw_version = data['version']
             loader_type = (data.get('loader') or 'fabric').lower()
             base_mc_version = extract_base_version(raw_version, default=raw_version)
+            build = data.get("loader_version")
+            if build:  # kept in the id, so Play still asks for this exact build when its download fails below
+                raw_version = {"fabric": f"fabric-loader-{build}-{base_mc_version}", "quilt": f"quilt-loader-{build}-{base_mc_version}",
+                               "forge": f"{base_mc_version}-forge-{build}", "neoforge": f"neoforge-{build}"}.get(loader_type, raw_version)
 
             if data.get("imported_path"):
                 profile_path = data["imported_path"]
@@ -1516,15 +1424,14 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
                 "icon": "",
                 "last_played": int(time.time()),
             }
-            self.profile_session.create_profile(profile_id, new_pdata, self.ms_login, self.settings)
+            self._get_profile_store().create_profile(self.profiles, profile_id, new_pdata, self.ms_login, self.settings)
             self.profile_store.finish_install(profile_path)  # an import leaves the marker until the profile is saved
             self.refresh_profile_list()
             item = self._get_profile_item(profile_id)
             if item:
                 self.profile_list.setCurrentItem(item)
                 self.on_profile_selected()
-            if hasattr(self, 'sound_mgr') and self.sound_mgr:
-                self.sound_mgr.play_pop()
+            ui_sound("pop")
 
             # Otomatik motor indirme ve profil ile eşleştirme
             self.install_engine_for_profile(profile_id, base_mc_version, loader_type, data.get("loader_version") or None)
@@ -1544,7 +1451,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
             reply = QMessageBox.question(
                 self,
                 tx('Confirm Delete', 'Emin misiniz?'), 
-                tx(f"Are you sure you want to permanently delete profile '{pdata.get('name', 'Profile')}' (including all mods and settings)?", f"'{pdata.get('name', 'Profil')}' profilini tamamen silmek (tüm modlar ve ayarlar dahil) istediğinize emin misiniz?"),
+                tx(f"Are you sure you want to permanently delete profile '{pdata.get('name', 'Profile')}' with its worlds, world backups, mods and settings?", f"'{pdata.get('name', 'Profil')}' profilini dünyaları, dünya yedekleri, modları ve ayarlarıyla birlikte kalıcı olarak silmek istediğinize emin misiniz?"),
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No
             )
             if reply != QMessageBox.Yes:
@@ -1566,9 +1473,8 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
                 return
 
         # Klasör başarıyla silindi (veya zaten yoktu) -> config'den de kaldır
-        self.profile_session.delete_profile(pid, self.ms_login, self.settings)
-        if hasattr(self, 'sound_mgr') and self.sound_mgr:
-            self.sound_mgr.play_break()
+        self._get_profile_store().delete_profile(self.profiles, pid, self.ms_login, self.settings)
+        ui_sound("break")
         self.refresh_profile_list()
         visible = [i for i in range(self.profile_list.count()) if not self.profile_list.item(i).isHidden()]
         if visible:  # with a search filter active, row 0 may be hidden
@@ -1580,8 +1486,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
     def edit_profile(self):
         pid, pdata = self.get_selected_profile()
         if not pid or not pdata:
-            if hasattr(self, 'sound_mgr') and self.sound_mgr:
-                self.sound_mgr.play_error()
+            ui_sound("error")
             QMessageBox.warning(
                 self,
                 tx("Warning", "Uyarı"),
@@ -1604,8 +1509,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         if result == QDialog.Accepted:
             new_name, new_ram, new_icon, new_banner = dialog.get_data()
             if not new_name:
-                if hasattr(self, 'sound_mgr') and self.sound_mgr:
-                    self.sound_mgr.play_error()
+                ui_sound("error")
                 QMessageBox.warning(
                     self,
                     tx("Error", "Hata"),
@@ -1614,8 +1518,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
                 return
 
             if any(p.get("name") == new_name and p_id != pid for p_id, p in self.profiles.items()):
-                if hasattr(self, 'sound_mgr') and self.sound_mgr:
-                    self.sound_mgr.play_error()
+                ui_sound("error")
                 QMessageBox.warning(
                     self,
                     tx("Error", "Hata"),
@@ -1623,15 +1526,15 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
                 )
                 return
 
-            self.profile_session.update_profile(
+            self._get_profile_store().update_profile(
+                self.profiles,
                 pid,
                 {"name": new_name, "ram": new_ram, "icon": new_icon, "banner": new_banner},
                 self.ms_login,
                 self.settings,
             )
             self.refresh_profile_list()
-            if hasattr(self, 'sound_mgr') and self.sound_mgr:
-                self.sound_mgr.play_levelup()
+            ui_sound("levelup")
 
             item = self._get_profile_item(pid)
             if item:
@@ -1666,7 +1569,6 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
             return
         lang = (getattr(self, "settings", {}) or {}).get("language", "tr")
         try:
-            from PySide6.QtWidgets import QFileDialog
             file_path, _ = QFileDialog.getOpenFileName(
                 self,
                 tx("Select Modpack Archive", "Modpack Arşivi Seç"),
@@ -1697,8 +1599,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         if self._download_busy():
             return
         lang = (getattr(self, "settings", {}) or {}).get("language", "tr")
-        if hasattr(self, 'sound_mgr') and self.sound_mgr:
-            self.sound_mgr.play_click()
+        ui_sound("click")
         ptype = project.get("project_type", "mod")
 
         if ptype == "modpack":
@@ -1733,8 +1634,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         # MODS & SHADERS (requires active profile)
         pid, pdata = self.get_selected_profile()
         if not pid:
-            if hasattr(self, 'sound_mgr') and self.sound_mgr:
-                self.sound_mgr.play_error()
+            ui_sound("error")
             QMessageBox.warning(
                 self,
                 tx("Warning", "Uyarı"),
@@ -1768,6 +1668,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         self.statusBar().showMessage(
             tx(f"Downloading: {project.get('title', '')}...", f"İndiriliyor: {project.get('title', '')}...")
         )
+        self._download_page = project.get("website_url")  # the panel may show another project when this one ends
         self._start_mod_download(project.get("project_id"), pdata["path"], policy, cat, overwrite)
 
     def _ask_replace_mod(self, old_file, source):
@@ -1808,12 +1709,11 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
                 # another version, which only the real file name or mod id gave away
                 self._start_mod_download(th.project_id, th.target_root, th.policy, th.catalog, overwrite=True)
             return
-        locked = bool(last_res and last_res.conflicting_file)  # not a download problem: no "open CurseForge" offer
         old_file, self._replaced_mod_file = getattr(self, "_replaced_mod_file", None), None
         if success and old_file and last_res and os.path.normcase(os.path.basename(old_file)) != os.path.normcase(last_res.filename):
             from mod_manager import remove_replaced_mod, replaced_mod_locked_msg
             if not remove_replaced_mod(old_file, os.path.join(os.path.dirname(old_file), last_res.filename)):
-                success, msg, locked = False, replaced_mod_locked_msg(old_file), True
+                success, msg = False, replaced_mod_locked_msg(old_file)
         if success:
             self._active_selected_profile_id = None
             pid, pdata = self.get_selected_profile()
@@ -1825,8 +1725,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
                 browser = getattr(self, browser_name, None)
                 if browser is not None:
                     browser.refresh_installed_badges()
-            if hasattr(self, 'sound_mgr') and self.sound_mgr:
-                self.sound_mgr.play_levelup()
+            ui_sound("levelup")
             self.statusBar().showMessage(tx("Download complete!", "İndirme işlemi tamamlandı!"))
             QMessageBox.information(
                 self,
@@ -1834,9 +1733,8 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
                 msg  # names the required mods that came along, or could not
             )
         else:
-            cur_proj = getattr(self.detail_panel, "current_project", {}) or {}
-            web_url = cur_proj.get("website_url")
-            if web_url and cur_proj.get("source") == "curseforge" and not locked:
+            web_url = getattr(self, "_download_page", None)
+            if web_url and last_res and last_res.website_only:
                 reply = QMessageBox.question(
                     self,
                     tx("Manual Download Required", "Manuel İndirme Gerekli"),
@@ -1853,8 +1751,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
                     QDesktopServices.openUrl(QUrl(web_url))
                 return
 
-            if hasattr(self, 'sound_mgr') and self.sound_mgr:
-                self.sound_mgr.play_error()
+            ui_sound("error")
             self.statusBar().showMessage(tx(f"Download error: {msg}", f"İndirme hatası: {msg}"))
             QMessageBox.critical(self, tx("Error", "Hata"), msg)
 
@@ -1883,8 +1780,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
                 ver_id = resolved_vid
 
             if success:
-                if hasattr(self, 'sound_mgr') and self.sound_mgr:
-                    self.sound_mgr.play_challenge_complete()
+                ui_sound("challenge_complete")
 
                 if existing_pid and existing_pid in self.profiles:
                     profile_id = existing_pid
@@ -1895,7 +1791,10 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
                         self.profiles[profile_id]["project_id"] = proj_id
                     if ver_id:
                         self.profiles[profile_id]["version_id"] = ver_id
-                    det_loader = self.get_active_profile_loader(self.profiles[profile_id])
+                    # The new version's own loader first: a Quilt pack may have moved to Fabric
+                    det_loader = self.launch_pipeline.detect_loader_type(new_version_id)
+                    if det_loader == "vanilla":
+                        det_loader = self.get_active_profile_loader(self.profiles[profile_id])
                     if det_loader:
                         self.profiles[profile_id]["loader"] = det_loader
 
@@ -1921,8 +1820,10 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
 
                     # Add new profile to the top of profiles dict
                     self.profiles = {profile_id: new_prof, **self.profiles}
-                    self.profile_session.set_profiles(self.profiles)  # session saves its own dict reference
 
+                own_name = getattr(getattr(getattr(self, "dl_thread", None), "last_result", None), "pack_name", "")
+                if own_name:  # for the game's window: the profile may be called anything
+                    self.profiles[profile_id]["pack_name"] = own_name
                 self.save_config()
                 if not existing_pid:
                     self.profile_store.finish_install(pack_path)
@@ -1942,8 +1843,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
 
                 self._show_pack_result(True, tx("Success", "Başarılı"), msg)
             else:
-                if hasattr(self, 'sound_mgr') and self.sound_mgr:
-                    self.sound_mgr.play_error()
+                ui_sound("error")
                 if not existing_pid:  # this install made the folder; left behind it would come back as a "1.20.1" profile
                     self._get_profile_store().delete_profile_directory(pack_path)
                 if getattr(getattr(self, "dl_thread", None), "_cancelled", False):  # not from msg: it can name a "Cancel..." mod
@@ -1951,8 +1851,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
                 else:
                     self._show_pack_result(False, tx("Installation Error", "Kurulum Hatası"), msg)
         except Exception as e:
-            if hasattr(self, 'sound_mgr') and self.sound_mgr:
-                self.sound_mgr.play_error()
+            ui_sound("error")
             QMessageBox.critical(
                 self,
                 tx("Critical Error", "Kritik Hata"),
@@ -1978,8 +1877,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
             return
         policy = CompatibilityPolicy.for_profile(pdata, "modpack_update")
         if not policy.effective_loaders:
-            if hasattr(self, 'sound_mgr') and self.sound_mgr:
-                self.sound_mgr.play_error()
+            ui_sound("error")
             QMessageBox.warning(
                 self,
                 tx("Update Warning", "Güncelleme Uyarısı"),
@@ -2011,8 +1909,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         if reply != QMessageBox.Yes:
             return
 
-        if hasattr(self, 'sound_mgr') and self.sound_mgr:
-            self.sound_mgr.play_click()
+        ui_sound("click")
 
         self.pending_modpack = (pdata["name"], pdata["path"], project_id, new_version_id, profile_id, None)
 
@@ -2049,6 +1946,10 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         self._active_threads.append(self.update_checker)
         self.update_checker.start()
 
+    def _on_game_assets_ready(self):
+        self.particle_overlay.reload_sprites()
+        self.sound_mgr.load(self.game_assets.sounds_dir)
+
     def closeEvent(self, event):
         proc = getattr(getattr(self, 'tracker_thread', None), 'process', None)
         if getattr(self, "_is_game_running", False) and proc and hasattr(proc, 'poll') and proc.poll() is None:
@@ -2065,7 +1966,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
                     event.ignore()
                 return
 
-        server_w = getattr(self, 'server_widget', None) or getattr(self, 'server_page', None)
+        server_w = getattr(self, 'server_page', None)
         server_running = bool(server_w and hasattr(server_w, 'is_running') and server_w.is_running())
         if server_running:
             ans = QMessageBox.question(
@@ -2087,7 +1988,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         close_effect = None
         if hasattr(self, "sound_mgr") and self.sound_mgr and self.sound_mgr.is_enabled():
             try:
-                self.sound_mgr.play_door_close()
+                self.sound_mgr.play("door_close")
                 close_effect = getattr(self.sound_mgr, "_effects", {}).get("door_close")
                 from PySide6.QtCore import QElapsedTimer
                 close_timer = QElapsedTimer()
@@ -2096,7 +1997,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
                 pass
         if hasattr(self, "settings") and isinstance(self.settings, dict):
             try:
-                server_w = getattr(self, 'server_widget', None) or getattr(self, 'server_page', None)
+                server_w = getattr(self, 'server_page', None)
                 if server_w and hasattr(server_w, 'server_selector'):
                     curr = server_w.server_selector.currentText()
                     if curr:
@@ -2108,18 +2009,15 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
             except Exception:
                 pass
         # 1. Cleanup server widget / page
-        server_w = getattr(self, 'server_widget', None) or getattr(self, 'server_page', None)
+        server_w = getattr(self, 'server_page', None)
         if server_w:
-            if hasattr(server_w, 'cleanup'):
-                try:
-                    server_w.cleanup()
-                except Exception:
-                    pass
-            elif hasattr(server_w, 'force_kill_server'):
-                try:
-                    server_w.force_kill_server()
-                except Exception:
-                    pass
+            try:
+                server_w.cleanup()
+            except Exception:
+                pass
+
+        if hasattr(self, "game_assets"):
+            self.game_assets.stop()
 
         # 2. Stop card widget background threads
         try:
@@ -2150,7 +2048,7 @@ class VegaLauncher(SettingsPageMixin, LaunchFlowMixin, QMainWindow):
         updater = getattr(self, '_app_updater', None)
         if updater:
             threads_to_stop.extend(getattr(updater, '_threads', []))
-        for attr in ['update_checker', 'tracker_thread', 'vanilla_thread', 'dl_thread']:
+        for attr in ['update_checker', 'tracker_thread', 'dl_thread']:
             th = getattr(self, attr, None)
             if th and th not in threads_to_stop:
                 threads_to_stop.append(th)
@@ -2275,7 +2173,6 @@ def activate_window(window):
         window.raise_()
         window.activateWindow()
         try:
-            import ctypes
             user32 = ctypes.windll.user32
             hwnd = int(window.winId())
             user32.ShowWindow(hwnd, 9)  # SW_RESTORE
@@ -2357,7 +2254,6 @@ if __name__ == "__main__":
     if os.environ.get("VEGA_ALLOW_MULTIPLE") != "1":
         already_running = False
         try:
-            import ctypes
             kernel32 = ctypes.windll.kernel32
             mutex_handle = kernel32.CreateMutexW(None, False, SINGLE_INSTANCE_MUTEX)
             if kernel32.GetLastError() in (183, 5):  # ERROR_ALREADY_EXISTS or ERROR_ACCESS_DENIED
@@ -2367,7 +2263,6 @@ if __name__ == "__main__":
 
         if already_running:
             from PySide6.QtNetwork import QLocalSocket
-            import time
             sock = QLocalSocket()
             connected = False
             for _ in range(30):  # Retry for up to 3.0s if primary instance is still initializing
@@ -2384,7 +2279,6 @@ if __name__ == "__main__":
                 sock.disconnectFromServer()
             else:
                 try:
-                    import ctypes
                     user32 = ctypes.windll.user32
                     hwnd = user32.FindWindowW(None, WINDOW_TITLE)
                     if hwnd:
@@ -2402,7 +2296,7 @@ if __name__ == "__main__":
     load_custom_fonts(app_base_dir)
     from PySide6.QtGui import QFont
     app.setFont(QFont("Segoe UI", 10))
-    app.setWindowIcon(QIcon(os.path.join(app_base_dir, 'enderman_icon.ico')))
+    app.setWindowIcon(QIcon(os.path.join(app_base_dir, 'vega_icon.ico')))
 
 
 
@@ -2435,5 +2329,5 @@ if __name__ == "__main__":
     if any(t.isRunning() for t in _PARKED_THREADS):
         # Config is saved; a QThread still blocked on HTTP would make interpreter teardown abort
         # with a crash dialog, so leave without it.
-        os._exit(exit_code)
+        exit_now(exit_code)
     sys.exit(exit_code)

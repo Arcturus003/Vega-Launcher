@@ -2,8 +2,10 @@ import contextlib
 import hashlib
 import http.client
 import io
+import json
 import os
 import sys
+import subprocess
 import tempfile
 import threading
 import time
@@ -204,6 +206,117 @@ class EngineDownloadRetryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as mc, mock.patch.object(RuntimeProvisioner, "ensure_java_runtime", side_effect=java):
             RuntimeProvisioner(installer_backend=mock.Mock(), mc_dir=mc).install_client_runtime(RuntimeSpec("1.20.1", "fabric"))
 
+    def test_java_install_is_reused_only_within_the_same_engine_install(self):
+        from minecraft_launcher_lib import install, runtime
+
+        runtime_provisioner.ensure_safe_natives_extraction()
+        component = "java-runtime-delta"
+        with tempfile.TemporaryDirectory() as mc, mock.patch.object(runtime, "install_jvm_runtime") as download, \
+                mock.patch.object(runtime, "get_executable_path", return_value="java") as executable:
+            with runtime_provisioner._engine_install(mc, "1.21.1", "fabric", lambda: False):
+                runtime_provisioner._install_jvm_once(component, mc)
+                install.install_jvm_runtime(component, mc)
+                download.assert_called_once_with(component, mc)
+
+                executable.return_value = None
+                install.install_jvm_runtime(component, mc)
+                self.assertEqual(download.call_count, 2)
+
+            executable.return_value = "java"
+            with runtime_provisioner._engine_install(mc, "1.21.1", "fabric", lambda: False):
+                install.install_jvm_runtime(component, mc)
+                self.assertEqual(download.call_count, 3)
+
+    def test_forge_step_runs_again_only_when_its_files_changed(self):
+        with tempfile.TemporaryDirectory() as d:
+            source, out = os.path.join(d, "in.jar"), os.path.join(d, "out.jar")
+            runs = []
+
+            def write(path, text):
+                with open(path, "w") as f:
+                    f.write(text)
+
+            def program(command, *_args, **_kwargs):
+                runs.append(command)
+                write(out, "made")
+                return subprocess.CompletedProcess(command, 0, "")
+
+            def step(java="java"):
+                with mock.patch.object(runtime_provisioner, "run_cancellable", program):
+                    runtime_provisioner._run_engine_step([java, "-cp", "x", "Main", "--input", source, "--output", out])
+                return len(runs)
+            write(source, "a")
+            self.assertEqual((step(), step(), step(java="other java")), (1, 1, 1))
+            write(out, "broken")
+            self.assertEqual((step(), step()), (2, 2))
+            os.remove(out)
+            self.assertEqual(step(), 3)
+            write(source, "b")
+            self.assertEqual((step(), step()), (4, 4))
+
+    def test_files_of_one_install_are_checked_once_and_asked_at_the_listed_address(self):
+        import hashlib
+        import requests
+        from minecraft_launcher_lib import _helper, install
+        runtime_provisioner.ensure_safe_natives_extraction()
+        sha1 = hashlib.sha1(b"jar").hexdigest()
+        lib = lambda name, host: {"name": f"g:{name}:1", "downloads": {"artifact": {
+            "url": f"https://{host}/g/{name}/1/{name}-1.jar", "path": f"g/{name}/1/{name}-1.jar", "sha1": sha1}}}
+        asked = []
+
+        def send(_adapter, request, **_kwargs):
+            import io
+            from urllib3 import HTTPResponse
+            asked.append(request.url)
+            response = requests.Response()
+            response.status_code, response.url, response.request = 200, request.url, request
+            response.raw = HTTPResponse(io.BytesIO(b"jar"), status=200, preload_content=False)
+            return response
+        with tempfile.TemporaryDirectory() as mc, mock.patch("requests.adapters.HTTPAdapter.send", send), \
+                mock.patch.object(_helper, "get_sha1_hash", wraps=_helper.get_sha1_hash) as checks:
+            libraries = [lib("forge", "maven.minecraftforge.net"), lib("mojang", "libraries.minecraft.net")]
+            callback = {"cancelled": lambda: False, "vega_verified": {}}
+            install.install_libraries("v", libraries, mc, callback)
+            self.assertEqual(sorted(asked), ["https://libraries.minecraft.net/g/mojang/1/mojang-1.jar",
+                                             "https://maven.minecraftforge.net/g/forge/1/forge-1.jar"])
+            checks.reset_mock()
+            install.install_libraries("v", libraries, mc, callback)
+            checks.assert_not_called()
+            with open(os.path.join(mc, "libraries", "g", "forge", "1", "forge-1.jar"), "w") as f:
+                f.write("changed since")
+            install.install_libraries("v", libraries, mc, callback)
+            self.assertEqual(len(asked), 3)
+            install.install_libraries("v", libraries, mc, {"cancelled": lambda: False, "vega_verified": {}})  # the next install
+            self.assertEqual(checks.call_count, 4)
+
+    def test_engine_waits_for_the_game_files_it_loads_beside(self):
+        import threading
+        go, calls = threading.Event(), []
+
+        def assets(data, path, callback):
+            calls.append(data)
+            while not go.wait(0.01):
+                if callback["cancelled"]():
+                    raise OSError("stopped")
+            if data.get("bad"):
+                raise OSError("no sounds")
+        data = {"assetIndex": {"sha1": "1"}}
+        beside = lambda d: runtime_provisioner._install_assets_beside(assets, d, "mc", {"cancelled": lambda: False})
+        with tempfile.TemporaryDirectory() as mc:
+            with runtime_provisioner._engine_install(mc, "1.21.1", "fabric", lambda: False):
+                beside(data)
+                beside(data)  # the loader's own version lists the same files
+                threading.Timer(0.3, go.set).start()
+            self.assertEqual((go.is_set(), len(calls)), (True, 1))
+            with self.assertRaisesRegex(OSError, "no sounds"):
+                with runtime_provisioner._engine_install(mc, "1.21.1", "fabric", lambda: False):
+                    beside({**data, "bad": True})
+            go.clear()
+            with self.assertRaisesRegex(ValueError, "installer"):  # and does not wait when something else failed
+                with runtime_provisioner._engine_install(mc, "1.21.1", "fabric", lambda: False):
+                    beside(data)
+                    raise ValueError("installer")
+
     def test_wrong_404_from_the_cache_of_forges_site_is_asked_again(self):
         # 2026-12-31: a 404 for the existing 47.4.32 installer stayed in the site's cache; the same address with a query worked
         import requests
@@ -219,11 +332,14 @@ class EngineDownloadRetryTests(unittest.TestCase):
         with mock.patch("requests.adapters.HTTPAdapter.send", send):
             for url, status, tries in (("https://maven.minecraftforge.net/there.jar", 200, 2),
                                        ("https://maven.minecraftforge.net/missing.jar", 404, 2),
+                                       ("https://maven.minecraftforge.net/net/minecraftforge/forge/1.20.1-47.1.99/a.jar", 404, 3),
                                        ("https://libraries.minecraft.net/there.jar", 404, 1)):
                 with self.subTest(url=url):
                     asked.clear()
                     self.assertEqual(requests.get(url).status_code, status)
                     self.assertEqual(len(asked), tries)
+                    if tries == 3:  # a NeoForge build for 1.20.1, which only NeoForge's site has
+                        self.assertEqual(asked[-1], "https://maven.neoforged.net/releases/net/neoforged/forge/1.20.1-47.1.99/a.jar")
 
     def test_install_fails_when_a_needed_library_does_not_exist_on_the_site(self):
         import requests
@@ -391,6 +507,60 @@ class EngineInstallStepTests(unittest.TestCase):
                         RuntimeProvisioner(installer_backend=backend, mc_dir=mc).install_client_runtime(RuntimeSpec("1.20.1", loader))
                     left = {v for v in ("1.20.1", new, old, *others) if runtime_provisioner.is_version_installed(mc, v)}
                     self.assertEqual(left, {old, *others} | ({"1.20.1"} if has_game_jar else set()))
+
+    @unittest.skipUnless(os.name == "nt", "open files can be deleted")
+    def test_a_journal_in_use_does_not_cost_a_finished_engine(self):
+        from pathlib import Path
+        name = "fabric-loader-0.16.10-1.20.1"
+        with tempfile.TemporaryDirectory() as root:
+            mc, temp = os.path.join(root, "mc"), os.path.join(root, "temp")
+            os.makedirs(temp)
+            with mock.patch.object(tempfile, "tempdir", temp):
+                with runtime_provisioner._engine_install(mc, "1.20.1", "fabric", lambda: False):
+                    _install_version(mc, name)
+                    [journal] = Path(temp).glob("vega_engine_*/install.json")
+                    held = open(journal)  # an antivirus looks at it
+                held.close()
+                self.assertTrue(journal.exists())
+                with mock.patch("psutil.Process", side_effect=AssertionError("nothing left to undo")):  # the next start
+                    runtime_provisioner.recover_interrupted_engine_installs()
+            self.assertTrue(is_version_installed(mc, name))
+
+    def test_an_install_cut_short_is_undone_at_the_next_start(self):
+        # A power cut or a forced close: no cleanup of ours runs, so a real process dies in the middle of it
+        with tempfile.TemporaryDirectory() as root:
+            mc, temp = os.path.join(root, "mc"), os.path.join(root, "temp")
+            os.makedirs(temp)
+            shared = os.path.join(mc, "libraries", "net", "minecraft", "client", "1.20.1-2023", "client-srg.jar")
+            put = lambda path, text="{}": (os.makedirs(os.path.dirname(path), exist_ok=True), open(path, "w").write(text))
+            version = lambda v: os.path.join(mc, "versions", v, f"{v}.json")
+            put(shared, "whole file")
+            put(version("1.20.1-forge-47.4.0"))
+            code = ("import os, sys\nfrom runtime_provisioner import _engine_install\nmc, shared, new = sys.argv[1:]\n"
+                    "with _engine_install(mc, '1.20.1', 'forge', lambda: False):\n"
+                    "    open(shared, 'w').write('ha')\n    os.makedirs(os.path.dirname(new)); open(new, 'w').write('{}')\n    os._exit(1)")
+            repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            subprocess.run([sys.executable, "-c", code, mc, shared, version("1.20.1-forge-47.4.10")], cwd=repo,
+                           env={**os.environ, "TEMP": temp, "TMP": temp, "TMPDIR": temp})
+            self.assertTrue(runtime_provisioner.is_version_installed(mc, "1.20.1-forge-47.4.10"))
+            [cut] = os.listdir(temp)
+            record = os.path.join(temp, cut, "install.json")
+            with open(record) as f:
+                data = json.load(f)
+            put(record, json.dumps({**data, "pid": os.getpid()}))  # after a restart another program has the number
+            os.utime(record, (1, 1))
+            for name, age in (("vega_engine_old", 90000), ("vega_engine_now", 0)):  # without a record: older launchers, or one just starting
+                os.makedirs(os.path.join(temp, name))
+                os.utime(os.path.join(temp, name), (time.time() - age,) * 2)
+            with mock.patch("tempfile.gettempdir", return_value=temp):
+                with runtime_provisioner._engine_install(mc, "1.20.1", "fabric", lambda: False):
+                    runtime_provisioner.recover_interrupted_engine_installs()
+                    self.assertEqual(len(os.listdir(temp)), 2)  # the install of a running launcher is left alone
+            self.assertEqual(os.listdir(temp), ["vega_engine_now"])
+            with open(shared) as f:
+                self.assertEqual(f.read(), "whole file")
+            self.assertEqual(os.listdir(os.path.join(mc, "versions", "1.20.1-forge-47.4.10")), [])
+            self.assertTrue(runtime_provisioner.is_version_installed(mc, "1.20.1-forge-47.4.0"))
 
 
 class JavaProvisionerTests(unittest.TestCase):
@@ -749,6 +919,7 @@ class ForgeServerUpgradeTests(unittest.TestCase):
                 ("Forge (Mod)", "1.20.1", "1.20.1-forge-47.4.10", "47.4.10"),
                 ("NeoForge (Mod)", "26.4", "neoforge-26.4.0.34-beta", "26.4.0.34-beta"),
                 ("Fabric (Mod)", "1.21.1", "fabric-loader-0.16.10-1.21.1", "0.16.10"),
+                ("quilt", "1.20.1", "quilt-loader-0.31.0-beta.9-1.20.1", "0.31.0-beta.9"),
                 ("Forge (Mod)", "1.20.4", "1.20.1-forge-47.4.10", None),  # the server is for another Minecraft version
                 ("NeoForge (Mod)", "1.21.4", "neoforge-21.1.228", None),
                 ("Forge (Mod)", "1.21.1", "neoforge-21.1.228", None),
@@ -854,6 +1025,17 @@ class ForgeServerUpgradeTests(unittest.TestCase):
                 RuntimeProvisioner().provision_server_runtime("Purpur (Plugin)", "1.21.1", os.path.join(d, "server.jar"))
             get.assert_called_once()  # the engine only
             self.assertEqual(os.listdir(os.path.join(d, "plugins")), ["own-playit-addon.jar"])
+
+    def test_fabric_build_with_log4shell_is_replaced_by_the_newest(self):
+        listing = mock.MagicMock()
+        listing.__enter__.return_value.read.return_value = b'[{"version": "0.99.0", "stable": false}, {"version": "0.98.0", "stable": true}]'
+        for pinned, used in (("0.11.6", "0.98.0"), ("0.12.11", "0.98.0"), ("0.12.12", "0.12.12"), ("0.16.10", "0.16.10")):
+            with tempfile.TemporaryDirectory() as d, \
+                    mock.patch("runtime_provisioner.urllib.request.urlopen", return_value=listing), \
+                    mock.patch.object(runtime_provisioner.requests, "get", return_value=mock.MagicMock(headers={}), create=True) as get, \
+                    mock.patch("runtime_provisioner.save_response", side_effect=lambda r, dest, *_: _touch(dest)):
+                RuntimeProvisioner().provision_server_runtime("Fabric (Mod)", "1.16.5", os.path.join(d, "server.jar"), loader_version=pinned)
+            self.assertIn(f"/loader/1.16.5/{used}/", get.call_args[0][0], pinned)
 
     def test_jar_that_run_bat_calls_keeps_its_name(self):
         shim = "forge-1.20.4-49.2.13-shim.jar"

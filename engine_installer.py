@@ -2,55 +2,43 @@ from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QPushButton,
                                QLabel, QComboBox, QProgressBar, QMessageBox)
 from mc_versions import extract_base_version, get_supported_loaders, is_loader_supported_for_version
 from runtime_provisioner import RuntimeSpec, RuntimeInstallThread
+import i18n
 from i18n import tx
 from sound_manager import ui_sound
 
 class EngineInstallDialog(QDialog):
-    def __init__(self, profile_data, profile_id, main_window, parent=None, lang=None):
+    def __init__(self, profile_data, profile_id, main_window, parent=None):
         super().__init__(parent)
-        self.profile_data = profile_data
         self.profile_id = profile_id
         self.main_window = main_window # To update config and UI
-        if lang is None:
-            if main_window and hasattr(main_window, "settings") and isinstance(main_window.settings, dict):
-                lang = main_window.settings.get("language", "tr")
-            elif parent and hasattr(parent, "lang"):
-                lang = parent.lang
-            else:
-                lang = "tr"
-        self.lang = lang
+        self.lang = i18n.current()
         
         # Orijinal sürüm adını al (örn: 1.20.1, fabric-loader-0.14.22-1.20.1 vb.)
         self.current_version = profile_data.get("version", "")
         # Saf minecraft sürümünü ayıkla (eğer zaten fabric/forge ise baz versiyonu bulur)
         self.base_mc_version = (
             profile_data.get("game_version")
-            or self.extract_base_version(self.current_version)
+            or extract_base_version(self.current_version)
             or "1.20.1"
         )
         
         self.setWindowTitle(tx(f"Engine Installer - {profile_data.get('name')}", f"Motor Kurucu - {profile_data.get('name')}"))
         self.setFixedSize(460, 310)
         
-        theme_key = "electric_amethyst"
-        if main_window and hasattr(main_window, "settings") and isinstance(main_window.settings, dict):
-            theme_key = main_window.settings.get("theme", "electric_amethyst")
         try:
             import theme_manager
-            t = theme_manager.get_theme(theme_key)
+            t = theme_manager.THEME
             r, g, b = t["rgb"]
             glow = t["glow"]
-            primary = t["primary"]
             prim_light = t["primary_light"]
             grad_start = t["gradient_start"]
             sec = t.get("secondary", "#06B6D4")
         except Exception:
-            glow = "#C084FC"
-            primary = "#8B5CF6"
-            prim_light = "#A855F7"
-            grad_start = "#7C3AED"
+            glow = "#8CC4F5"
+            prim_light = "#5C9DEB"
+            grad_start = "#2F66B8"
             sec = "#06B6D4"
-            r, g, b = (139, 92, 246)
+            r, g, b = (58, 120, 207)
 
         self.setStyleSheet(f"QDialog {{ background-color: #12121A; border: 1px solid rgba({r}, {g}, {b}, 0.45); border-radius: 12px; }}")
         
@@ -170,9 +158,6 @@ class EngineInstallDialog(QDialog):
             return
         super().reject()
 
-    def extract_base_version(self, ver_str):
-        return extract_base_version(ver_str)
-
     def start_install(self):
         engine = self.engine_combo.currentText()
         if not is_loader_supported_for_version(engine, self.base_mc_version):
@@ -185,8 +170,7 @@ class EngineInstallDialog(QDialog):
 
         mc_dir = self.main_window.mc_dir
         
-        if hasattr(self.main_window, 'sound_mgr') and self.main_window.sound_mgr:
-            self.main_window.sound_mgr.play_click()
+        ui_sound("click")
             
         self._installing, self._cancelled = True, False
         self.install_btn.setEnabled(False)
@@ -212,8 +196,7 @@ class EngineInstallDialog(QDialog):
         if self._cancelled:
             self._allow_install(tx("Installation cancelled.", "Kurulum iptal edildi."))
         elif success:
-            if hasattr(self.main_window, 'sound_mgr') and self.main_window.sound_mgr:
-                self.main_window.sound_mgr.play_levelup()
+            ui_sound("levelup")
             QMessageBox.information(
                 self,
                 tx("Success", "Başarılı"),
@@ -221,17 +204,10 @@ class EngineInstallDialog(QDialog):
             )
             # Update config and UI
             loader_val = self.engine_combo.currentText().lower()
-            if hasattr(self.main_window, "update_profile_runtime"):
-                self.main_window.update_profile_runtime(self.profile_id, result, loader_val)
-            else:
-                self.main_window.profiles[self.profile_id]["version"] = result
-                self.main_window.profiles[self.profile_id]["loader"] = loader_val
-                self.main_window.save_config()
-                self.main_window.on_profile_selected()
+            self.main_window.update_profile_runtime(self.profile_id, result, loader_val)
             self.accept()
         else:
-            if hasattr(self.main_window, 'sound_mgr') and self.main_window.sound_mgr:
-                self.main_window.sound_mgr.play_error()
+            ui_sound("error")
             QMessageBox.critical(
                 self,
                 tx("Error", "Hata"),

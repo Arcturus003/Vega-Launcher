@@ -5,7 +5,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QCombo
                                QApplication, QFrame, QProgressDialog, QSizePolicy)
 from PySide6.QtCore import QEvent, Qt, QFileSystemWatcher, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
-from backup_manager import BackupManager
+import playit_agent
 from profile_store import INSTALLING_MARKER, ProfileAndConfigStore, delete_folder
 from server_instance import (
     ServerInstance,
@@ -46,7 +46,7 @@ class ServerTabBar(QFrame):
         super().__init__(parent)
         self.setObjectName("ServerTabBar")
         self.setFixedHeight(44)
-        self._accent = "#A855F7"
+        self._accent = "#5C9DEB"
         self._current = -1
         self._buttons = []
         self._group = QButtonGroup(self)
@@ -104,7 +104,7 @@ class ServerTabBar(QFrame):
             btn.setStyleSheet(qss)
 
     def set_accent(self, accent_hex: str):
-        self._accent = accent_hex or "#A855F7"
+        self._accent = accent_hex or "#5C9DEB"
         self._apply_button_styles()
 
     def count(self) -> int:
@@ -131,7 +131,7 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
         super().__init__(parent)
         self.server_thread = None
         self._api_threads = []
-        self._active_accent = "#A855F7"
+        self._active_accent = "#5C9DEB"
         self._active_upnp_mapping = None
         self._upnp_busy = False
         self._open_door_ok_for = None  # server folder whose owner agreed to an open port without a whitelist
@@ -149,7 +149,6 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
         self.process_coordinator = ServerProcessCoordinator(parser=self.console_parser)
         self.servers_dir = os.path.join(get_base_dir(), "servers")
         os.makedirs(self.servers_dir, exist_ok=True)
-        BackupManager.recover_interrupted_restores(self.servers_dir)
         self.profiles_dir = os.path.join(get_base_dir(), "profiles")
         os.makedirs(self.profiles_dir, exist_ok=True)
 
@@ -297,6 +296,10 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
         self._fs_watcher = QFileSystemWatcher(self)
         self._fs_watcher.directoryChanged.connect(self._on_fs_changed)
         self._fs_watcher.fileChanged.connect(self._on_fs_changed)
+        self._fs_timer = QTimer(self)
+        self._fs_timer.setSingleShot(True)
+        self._fs_timer.setInterval(250)
+        self._fs_timer.timeout.connect(self._refresh_after_fs_change)
 
         self.server_dir = ""
 
@@ -324,7 +327,7 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
             app.aboutToQuit.connect(self.cleanup)
 
     def _apply_selector_wrap_style(self):
-        accent = getattr(self, "_active_accent", "#A855F7")
+        accent = getattr(self, "_active_accent", "#5C9DEB")
         self._selector_wrap.setStyleSheet(f"""
             QFrame#ServerSelectorWrap {{
                 background-color: #171A2B;
@@ -415,7 +418,7 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
             if hasattr(self, "btn_upnp_toggle"):
                 self.btn_upnp_toggle.setText(tx("Open port (UPnP)", "Port aç (UPnP)", lang))
                 self.btn_upnp_toggle.setStyleSheet(
-                    _btn_neutral_qss(accent=getattr(self, "_active_accent", "#A855F7"), height=32, padding="0 10px", font_size=12)
+                    _btn_neutral_qss(accent=getattr(self, "_active_accent", "#5C9DEB"), height=32, padding="0 10px", font_size=12)
                 )
 
     def _do_start_server(self):
@@ -441,12 +444,11 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
             or (proc and hasattr(proc, "poll") and proc.poll() is None)
         )
 
-    def set_theme(self, theme_key: str):
-        self._active_theme = theme_key
+    def apply_accent(self):
         try:
             import theme_manager
-            t = theme_manager.get_theme(theme_key)
-            accent = t.get("primary_light", "#A855F7")
+            t = theme_manager.THEME
+            accent = t.get("primary_light", "#5C9DEB")
             self._active_accent = accent
 
             if hasattr(self, "tab_bar"):
@@ -694,6 +696,7 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
         else:
             self.force_kill_server()
         if hasattr(self, '_fs_watcher'):
+            self._fs_timer.stop()
             paths = self._fs_watcher.directories() + self._fs_watcher.files()
             if paths:
                 self._fs_watcher.removePaths(paths)
@@ -765,6 +768,12 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
                     )
                     return
                 ui_sound("break")
+                self._open_door_ok_for = None
+                try:
+                    playit_agent.forget_consent(self._playit_folder(), self.server_dir)
+                except OSError as e:
+                    self.log(tx(f"[WARNING] The Playit permission of the deleted server could not be removed: {e}",
+                                f"[UYARI] Silinen sunucunun Playit izni kaldırılamadı: {e}"))
                 self.refresh_server_list()
 
     def _get_config_path(self):
@@ -878,11 +887,15 @@ class ServerWidget(ServerPagesMixin, ServerConsoleMixin, ServerLifecycleMixin, S
             self._fs_watcher.addPaths(valid_paths)
 
     def _on_fs_changed(self, path=""):
+        """Copying 300 mods reports over 100 changes: refresh for all of them together, at most every 250 ms."""
+        if not self._fs_timer.isActive():
+            self._fs_timer.start()
+
+    def _refresh_after_fs_change(self):
         self._sync_fs_watcher()
         self.refresh_backup_list()
         self.refresh_installed_mods_list()
         self.update_dashboard_cards()
-        QTimer.singleShot(250, self.update_dashboard_cards)
 
     def copy_server_address(self):
         if not hasattr(self, 'lbl_card_address'):

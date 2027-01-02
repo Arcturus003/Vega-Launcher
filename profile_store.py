@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 import re
@@ -61,6 +62,17 @@ def replace_file(src: str, dest: str, max_retries: int = 5) -> None:
             time.sleep(0.1 * (2 ** attempt))
 
 
+def long_path(path: str | Path) -> str:
+    """Windows refuses paths over 259 characters without this prefix; files of big modpacks go past that."""
+    full = os.path.abspath(str(path))
+    return full if os.name != "nt" or full.startswith("\\\\") else "\\\\?\\" + full
+
+
+def sha1_file(path: str) -> str:
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha1").hexdigest()
+
+
 def delete_folder(path: str) -> bool:
     """Delete a folder completely, or leave it untouched and return False when a program (the running game) uses it."""
     trash = f"{path}.vega-deleted-{uuid.uuid4().hex[:8]}"
@@ -68,15 +80,28 @@ def delete_folder(path: str) -> bool:
         os.rename(path, trash)  # Windows refuses this while any file inside is open, before anything is lost
     except OSError:
         return False
-    shutil.rmtree(trash, ignore_errors=True)
+
+    def mark():  # never listed as a profile; removed at the next start
+        try:
+            Path(trash, INSTALLING_MARKER).touch()
+        except OSError:
+            pass
+
+    mark()
+    try:  # the marker goes last: the launcher may be closed halfway through a big folder
+        for entry in os.scandir(long_path(trash)):
+            if entry.is_dir(follow_symlinks=False):
+                shutil.rmtree(entry.path, ignore_errors=True)
+            elif entry.name != INSTALLING_MARKER:
+                os.remove(entry.path)
+    except OSError:
+        pass  # the calls below try again
+    shutil.rmtree(long_path(trash), ignore_errors=True)
     if os.path.exists(trash) and os.name == "nt":  # read-only files
         subprocess.run(["cmd.exe", "/c", "rd", "/s", "/q", trash], check=False,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if os.path.isdir(trash):
-        try:
-            Path(trash, INSTALLING_MARKER).touch()  # never listed as a profile; removed at the next start
-        except OSError:
-            pass
+        mark()
     return True
 
 
@@ -92,7 +117,6 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "jvm_args": "",
     "custom_bg": "",
     "last_server": "",
-    "theme": "electric_amethyst",
     "particles_enabled": True,
     "particle_preset": "portal",
     "particle_opacity": 50,
@@ -324,10 +348,8 @@ class ProfileAndConfigStore:
                     print(f"Error reading {file_path}: {e}")
                     continue
 
-            # Remove old vega_ profiles that might have been deleted
-            keys_to_remove = [k for k in data.get("profiles", {}) if str(k).startswith("vega_")]
-            for k in keys_to_remove:
-                del data["profiles"][k]
+            # Also drops profiles deleted here
+            before = {k: data["profiles"].pop(k) for k in list(data["profiles"]) if str(k).startswith("vega_")}
 
             def iso(ts) -> str:
                 return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
@@ -361,6 +383,8 @@ class ProfileAndConfigStore:
 
                 data["profiles"][profile_key] = profile_entry
 
+            if before == {k: v for k, v in data["profiles"].items() if k.startswith("vega_")} and os.path.exists(file_path):
+                continue  # most saves are about sound, theme or size; the other launcher may have this file open
             try:
                 self._atomic_write_json(file_path, data)
             except Exception as e:
@@ -376,6 +400,7 @@ class ProfileAndConfigStore:
         pack_name = base_name
         # Java cannot open folders with letters outside the Windows code page: the name keeps them, the folder does not
         folder = base_name if base_name.isascii() else safe_folder_name(re.sub(r"[^\x20-\x7e]", "", base_name))
+        folder = safe_folder_name(folder[:60])  # some packs have names of 120 letters, and Windows limits the whole path
         profile_path = os.path.join(self.profiles_dir, folder)
         counter = 1
         while os.path.exists(profile_path) or any(
@@ -414,6 +439,10 @@ class ProfileAndConfigStore:
                 self.finish_install(str(marker.parent))
             else:
                 self.delete_profile_directory(marker.parent)
+        # What delete_folder() could not remove of a server or a world
+        for marker in (*Path(self.data_dir).glob(f"servers/*.vega-deleted-*/{INSTALLING_MARKER}"),
+                       *Path(self.profiles_dir).glob(f"*/saves/*.vega-deleted-*/{INSTALLING_MARKER}")):
+            delete_folder(str(marker.parent))
 
     def delete_profile_directory(self, profile_path: str | Path) -> tuple[bool, str]:
         """
@@ -581,39 +610,20 @@ class ProfileAndConfigStore:
             return False, "RAM allocation must be an integer"
         return True, ""
 
-    def create_profile(
-        self,
-        profiles: dict[str, dict],
-        profile_id: str,
-        profile_data: dict,
-        ms_login: Optional[dict] = None,
-        settings: Optional[dict] = None,
-        sync_standard: bool = True,
-    ) -> bool:
-        """Validate and register a new profile in `profiles`, persisting atomically."""
+    def create_profile(self, profiles: dict[str, dict], profile_id: str, profile_data: dict, ms_login: dict, settings: dict) -> bool:
+        """Validate and register a new profile in `profiles`, persisting atomically. Here and below ms_login and settings
+        are required, so a save can never write them back empty."""
         if not isinstance(profiles, dict) or not profile_id or not isinstance(profile_id, str) or not profile_id.strip():
             return False
         is_valid, _err = self.validate_profile_invariants(profile_data)
         if not is_valid:
             return False
         profiles[profile_id] = dict(profile_data)
-        self.save(
-            profiles,
-            ms_login or {},
-            settings or {},
-            sync_standard=sync_standard,
-        )
+        self.save(profiles, ms_login, settings)
         return True
 
-    def update_profile(
-        self,
-        profiles: dict[str, dict],
-        profile_id: str,
-        updates: dict,
-        ms_login: Optional[dict] = None,
-        settings: Optional[dict] = None,
-        sync_standard: bool = True,
-    ) -> bool:
+    def update_profile(self, profiles: dict[str, dict], profile_id: str, updates: dict, ms_login: dict, settings: dict,
+                       sync_standard: bool = True) -> bool:
         """Apply `updates` to `profiles[profile_id]` with invariant validation and atomic persistence."""
         if not isinstance(profiles, dict) or profile_id not in profiles or not isinstance(updates, dict):
             return False
@@ -623,105 +633,27 @@ class ProfileAndConfigStore:
         if not is_valid:
             return False
         profiles[profile_id] = candidate
-        self.save(
-            profiles,
-            ms_login or {},
-            settings or {},
-            sync_standard=sync_standard,
-        )
+        self.save(profiles, ms_login, settings, sync_standard=sync_standard)
         return True
 
-    def update_runtime(
-        self,
-        profiles: dict[str, dict],
-        profile_id: str,
-        version: str,
-        loader: str,
-        ms_login: Optional[dict] = None,
-        settings: Optional[dict] = None,
-        sync_standard: bool = True,
-    ) -> bool:
+    def update_runtime(self, profiles: dict[str, dict], profile_id: str, version: str, loader: str, ms_login: dict, settings: dict) -> bool:
         """Update a profile's runtime version and loader with atomic persistence."""
-        return self.update_profile(
-            profiles,
-            profile_id,
-            {"version": version, "loader": str(loader).lower()},
-            ms_login=ms_login,
-            settings=settings,
-            sync_standard=sync_standard,
-        )
+        return self.update_profile(profiles, profile_id, {"version": version, "loader": str(loader).lower()}, ms_login, settings)
 
-    def add_playtime(
-        self,
-        profiles: dict[str, dict],
-        profile_id: str,
-        seconds: int,
-        ms_login: Optional[dict] = None,
-        settings: Optional[dict] = None,
-        sync_standard: bool = False,
-    ) -> int:
+    def add_playtime(self, profiles: dict[str, dict], profile_id: str, seconds: int, ms_login: dict, settings: dict) -> int:
         """Increment playtime (seconds) for `profile_id` and persist atomically."""
         if not isinstance(profiles, dict) or profile_id not in profiles or seconds <= 0:
             return 0
-        cur = int(profiles[profile_id].get("playtime", 0) or 0)
-        new_total = cur + int(seconds)
-        ok = self.update_profile(
-            profiles,
-            profile_id,
-            {"playtime": new_total, "last_played": int(time.time())},
-            ms_login=ms_login,
-            settings=settings,
-            sync_standard=sync_standard,
-        )
+        new_total = int(profiles[profile_id].get("playtime", 0) or 0) + int(seconds)
+        # No launcher_profiles.json sync: playtime is not in it, and this runs after every game.
+        ok = self.update_profile(profiles, profile_id, {"playtime": new_total, "last_played": int(time.time())}, ms_login, settings,
+                                 sync_standard=False)
         return new_total if ok else 0
 
-    def delete_profile(
-        self,
-        profiles: dict[str, dict],
-        profile_id: str,
-        ms_login: Optional[dict] = None,
-        settings: Optional[dict] = None,
-        sync_standard: bool = True,
-    ) -> bool:
+    def delete_profile(self, profiles: dict[str, dict], profile_id: str, ms_login: dict, settings: dict) -> bool:
         """Delete `profile_id` from `profiles` and persist; its folder stays."""
         if not isinstance(profiles, dict) or profile_id not in profiles:
             return False
         del profiles[profile_id]
-        self.save(
-            profiles,
-            ms_login or {},
-            settings or {},
-            sync_standard=sync_standard,
-        )
+        self.save(profiles, ms_login, settings)
         return True
-
-
-class ProfileSessionManager:
-    """The window's in-memory `profiles` dict bound to the store: each change is validated and saved.
-    ms_login and settings are required so a save can never write them back empty."""
-
-    def __init__(self, store: ProfileAndConfigStore, profiles: Optional[dict[str, dict]] = None, parent: Any = None):
-        self.store = store
-        self.profiles: dict[str, dict] = profiles if profiles is not None else {}
-
-    def set_profiles(self, profiles: dict[str, dict]) -> None:
-        self.profiles = profiles
-
-    def save(self, ms_login: dict, settings: dict, sync_standard: bool = False) -> None:
-        self.store.save(self.profiles, ms_login, settings, sync_standard=sync_standard)
-
-    def create_profile(self, profile_id: str, profile_data: dict, ms_login: dict, settings: dict) -> bool:
-        return self.store.create_profile(self.profiles, profile_id, profile_data, ms_login, settings)
-
-    def update_profile(self, profile_id: str, updates: dict, ms_login: dict, settings: dict) -> bool:
-        return self.store.update_profile(self.profiles, profile_id, updates, ms_login, settings)
-
-    def update_runtime(self, profile_id: str, version: str, loader: str, ms_login: dict, settings: dict) -> bool:
-        return self.store.update_runtime(self.profiles, profile_id, version, loader, ms_login, settings)
-
-    def delete_profile(self, profile_id: str, ms_login: dict, settings: dict) -> bool:
-        return self.store.delete_profile(self.profiles, profile_id, ms_login, settings)
-
-    def add_playtime(self, profile_id: str, seconds: int, ms_login: dict, settings: dict) -> int:
-        # No launcher_profiles.json sync: playtime is not in it, and this runs after every game.
-        return self.store.add_playtime(self.profiles, profile_id, seconds, ms_login, settings, sync_standard=False)

@@ -11,12 +11,14 @@ import re
 import shutil
 import uuid
 import zipfile
+import zlib
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from itertools import groupby
 from pathlib import Path
 from typing import Optional
 
-from profile_store import replace_file
+from profile_store import long_path, replace_file
 
 
 DEFAULT_SERVER_PROPERTIES = (
@@ -47,7 +49,7 @@ _GAMEMODES = {"0": "survival", "1": "creative", "2": "adventure", "3": "spectato
 
 
 def offline_player_id(name: str) -> str:
-    """The id a server with online-mode off gives this name."""
+    """The id a server with online-mode off gives this name: Java's nameUUIDFromBytes, MD5 without a namespace."""
     return str(uuid.UUID(bytes=hashlib.md5(f"OfflinePlayer:{name}".encode()).digest(), version=3))
 
 
@@ -181,6 +183,10 @@ def read_property_lines(server_dir: str) -> list[str]:
     except UnicodeDecodeError:
         text = data.decode("cp1254", errors="replace")
     return io.StringIO(text, newline=None).readlines()
+
+
+def _copy_tree(src: str, dst: str, **options) -> None:
+    shutil.copytree(long_path(src), long_path(dst), dirs_exist_ok=True, **options)
 
 
 def pack_dirs(profile_dir: str) -> list[str]:
@@ -324,9 +330,16 @@ def _mixins_into(victim: str, missing: str, mods_dir: str, names) -> set[str]:
                     codes = (z.read(m) for m in mixins if m in inside)
                     if any(wanted in code and any(t in code for t in targets) for code in codes):
                         found.add(name)
-        except (OSError, zipfile.BadZipFile):
+        except (OSError, zipfile.BadZipFile, zlib.error):
             continue
     return found if len(found) == 1 else set()
+
+
+_CONTENT_ENTRY = re.compile(r"(?:data|assets)/(?!minecraft/)[^/]+/(?:recipes?|loot_tables?|blockstates)/.")
+
+
+def _archive_adds_content(z: zipfile.ZipFile) -> bool:
+    return any(_CONTENT_ENTRY.match(n) for n in z.namelist())
 
 
 def _adds_content(jar: str) -> bool:
@@ -334,26 +347,25 @@ def _adds_content(jar: str) -> bool:
     assets/). Files under minecraft/ only change what the game already has."""
     try:
         with zipfile.ZipFile(jar) as z:
-            return any(re.match(r"(?:data|assets)/(?!minecraft/)[^/]+/(?:recipes?|loot_tables?|blockstates)/.", n) for n in z.namelist())
+            return _archive_adds_content(z)
     except Exception:
         return True
 
 
-def _declares_client_only(jar: str) -> bool:
+def _declares_client_only(z: zipfile.ZipFile) -> bool:
     """The author wrote clientSideOnly in the file: Forge does not run the mod on a server even when it is there. A jar can
     hold several 1.12 mods, so all must say it. One with an API stays: other mods use its classes (Chisel: CTM)."""
     try:
-        with zipfile.ZipFile(jar) as z:
-            names = z.namelist()
-            for toml in ("META-INF/mods.toml", "META-INF/neoforge.mods.toml"):
-                if toml in names:
-                    return bool(re.search(rb'(?im)^\s*clientSideOnly\s*=\s*"?true', z.read(toml)))
-            if "mcmod.info" not in names or any("/api/" in n for n in names):
-                return False
-            # shortcut: an explicit "clientSideOnly = false" reads as true; parse the annotation if such a mod turns up
-            mods = [code for code in (z.read(n) for n in names if n.endswith(".class"))
-                    if b"Lnet/minecraftforge/fml/common/Mod;" in code]
-            return bool(mods) and all(b"clientSideOnly" in code for code in mods)
+        names = z.namelist()
+        for toml in ("META-INF/mods.toml", "META-INF/neoforge.mods.toml"):
+            if toml in names:
+                return bool(re.search(rb'(?im)^\s*clientSideOnly\s*=\s*"?true', z.read(toml)))
+        if "mcmod.info" not in names or any("/api/" in n for n in names):
+            return False
+        # shortcut: an explicit "clientSideOnly = false" reads as true; parse the annotation if such a mod turns up
+        mods = [code for code in (z.read(n) for n in names if n.endswith(".class"))
+                if b"Lnet/minecraftforge/fml/common/Mod;" in code]
+        return bool(mods) and all(b"clientSideOnly" in code for code in mods)
     except Exception:
         return False
 
@@ -396,34 +408,55 @@ def find_client_only_mods(mods_dir: str, names, transport=None, known=()) -> set
     our researched list calls client-only.
     Any of these makes a dedicated server fail to start or spam errors. Network failures only skip the
     Modrinth step, never block the copy; `known`, the names found last time, then stands in for its answer."""
-    from mod_manager import content_kind
-    bad, fabric_client, jars = set(), set(), {}
+    from mod_manager import archive_content_kind
+    from mod_metadata import JAR_FACTS, read_mod_requirements
+    from client_mod_names import is_listed_client_mod
+    bad, fabric_client, jars, hashes = set(), set(), {}, {}
+    content, declared_client = set(), set()
+
+    def read_requirements(name):
+        return read_mod_requirements(os.path.join(mods_dir, name))
+
+    def sha512(path):
+        with open(path, "rb") as f:
+            return hashlib.file_digest(f, "sha512").hexdigest()
+
+    def look_inside(path):
+        with zipfile.ZipFile(path) as z:
+            kind = archive_content_kind(z)
+            is_mod = kind == "mod" and path.lower().endswith(".jar")
+            content = is_mod and _archive_adds_content(z)
+            return kind, content, is_mod and not content and _declares_client_only(z)
+
+    hasher = ThreadPoolExecutor(2)  # hashes while this thread reads the jars
     for name in names:
         path = os.path.join(mods_dir, name)
         if ServerInstance.is_client_only_mod(name):
             bad.add(name)
         elif os.path.isfile(path) and name.lower().endswith((".jar", ".zip")):
-            kind = content_kind(path)
+            try:
+                kind, adds_content, says_client = JAR_FACTS.get("server", path, look_inside)
+                if kind == "mod" and name.lower().endswith(".jar"):
+                    jars[name] = path
+                    hashes[name] = hasher.submit(JAR_FACTS.get, "sha512", path, sha512)
+                    if adds_content:
+                        content.add(name)
+                    elif says_client:
+                        declared_client.add(name)
+            except (OSError, zipfile.BadZipFile, zlib.error):
+                kind = "unknown"
             if kind == "client_mod":
                 fabric_client.add(name)
             elif kind != "mod":
                 bad.add(name)
-            elif name.lower().endswith(".jar"):
-                jars[name] = path
+    hasher.shutdown(wait=False)
     if not jars:
         return bad | fabric_client
     try:
-        import hashlib
         if transport is None:
             from mod_manager import ModrinthAPI
             transport = ModrinthAPI
-        by_hash = {}
-        for name, path in jars.items():
-            h = hashlib.sha512()
-            with open(path, "rb") as f:
-                for chunk in iter(lambda: f.read(1 << 20), b""):
-                    h.update(chunk)
-            by_hash[h.hexdigest()] = name
+        by_hash = {h.result(): name for name, h in hashes.items()}
         versions = transport.get_versions_by_hashes(list(by_hash), algorithm="sha512") or {}
     except Exception:
         versions = {}
@@ -447,22 +480,21 @@ def find_client_only_mods(mods_dir: str, names, transport=None, known=()) -> set
                 client_label.add(owner[p["id"]])
     except Exception:
         bad |= set(known) & set(jars)
-    from client_mod_names import is_listed_client_mod
-    client_label |= {n for n, path in jars.items()
-                     if n not in server_side and is_listed_client_mod(n) or _declares_client_only(path)}
+    client_label |= declared_client | {n for n in jars if n not in server_side and is_listed_client_mod(n)}
     # Labels are typed by people. What is inside the file wins: items, or a network channel the players need.
-    content = {n for n, path in jars.items() if _adds_content(path)}
     client_label = {n for n in client_label - content if not _blocks_joining(jars[n])}
     # Fabric itself switches off its client mods on a server, but a mod that requires one (Chipped: CTM) needs the file there.
     client_label |= fabric_client
-    bad |= client_label - _needed_by(mods_dir, (server_side | content) - bad, client_label)
-    return bad | _dependents_of(mods_dir, names, bad)
+    bad |= client_label - _needed_by((server_side | content) - bad, client_label, read_requirements)
+    bad |= _dependents_of(mods_dir, names, bad, read=read_requirements)
+    JAR_FACTS.save()
+    return bad
 
 
-def _needed_by(mods_dir: str, keepers, candidates) -> set[str]:
+def _needed_by(keepers, candidates, read) -> set[str]:
     """Candidates that a mod which must run on the server requires (Curious Lanterns needs Radiant Gear)."""
-    from mod_metadata import read_mod_requirements
-    read = lambda n: read_mod_requirements(os.path.join(mods_dir, n))
+    if not candidates:
+        return set()
     info, needed, queue = {n: read(n) for n in candidates}, set(), list(keepers)
     while queue:
         name = queue.pop()
@@ -473,10 +505,15 @@ def _needed_by(mods_dir: str, keepers, candidates) -> set[str]:
     return needed
 
 
-def _dependents_of(mods_dir: str, names, removed: set) -> set[str]:
+def _dependents_of(mods_dir: str, names, removed: set, *, read=None) -> set[str]:
     """Kept mods that require a removed one (Cull Less Leaves needs Sodium): the server refuses to start with them."""
-    from mod_metadata import read_mod_requirements
-    info = {n: read_mod_requirements(os.path.join(mods_dir, n)) for n in names if n.lower().endswith(".jar")}
+    if not removed:
+        return set()
+    if read is None:
+        from mod_metadata import read_mod_requirements
+        def read(name):
+            return read_mod_requirements(os.path.join(mods_dir, name))
+    info = {n: read(n) for n in names if n.lower().endswith(".jar")}
     removed, extra = set(removed), set()
     while True:
         gone = set().union(*(info[n][0] for n in removed if n in info))
@@ -509,6 +546,7 @@ class SyncDiff:
     added: int = 0
     removed: int = 0
     failed: tuple[str, ...] = ()  # could not be copied: starting without them would delete their blocks from the world
+    kept: tuple[str, ...] = ()  # switched off in the profile, but the world uses them
 
 
 @dataclass(frozen=True)
@@ -669,18 +707,18 @@ class ServerInstance:
             skip = self._client_only_mods(mods_dir, os.listdir(mods_dir))
 
             def _ignore_client_mods(dir_path, filenames):
-                if os.path.normcase(os.path.abspath(dir_path)) != os.path.normcase(os.path.abspath(mods_dir)):
+                if os.path.normcase(dir_path) != os.path.normcase(long_path(mods_dir)):
                     return []
                 return [f for f in filenames if f in skip]
 
-            shutil.copytree(mods_dir, target_mods, dirs_exist_ok=True, ignore=_ignore_client_mods)
+            _copy_tree(mods_dir, target_mods, ignore=_ignore_client_mods)
         else:
             os.makedirs(target_mods, exist_ok=True)
 
         os.makedirs(os.path.join(self.server_dir, "config"), exist_ok=True)
         names = pack_dirs(c_dir)
         for name in names:
-            shutil.copytree(os.path.join(c_dir, name), os.path.join(self.server_dir, name), dirs_exist_ok=True)
+            _copy_tree(os.path.join(c_dir, name), os.path.join(self.server_dir, name))
         self._write_names("vega_synced_dirs.json", names)
 
         if self.count_content_and_backups()[0]:  # flying mod items get players kicked otherwise; most packs' own servers allow it
@@ -688,7 +726,7 @@ class ServerInstance:
         from mod_manager import SERVER_ONLY_DIR
         extra = os.path.join(c_dir, SERVER_ONLY_DIR)
         if os.path.isdir(extra):  # never eula.txt: only the user can accept it
-            shutil.copytree(extra, self.server_dir, dirs_exist_ok=True, ignore=shutil.ignore_patterns("eula.txt", "vega_*.json"))
+            _copy_tree(extra, self.server_dir, ignore=shutil.ignore_patterns("eula.txt", "vega_*.json"))
         from launch_pipeline import recommended_ram_mb
         self.write_ram_gb(max(self.DEFAULT_RAM_GB, recommended_ram_mb(self.server_dir) // 1024))
         self._write_synced_mods(f for f in self._profile_mods(c_dir) if os.path.isfile(os.path.join(target_mods, f)))
@@ -713,7 +751,9 @@ class ServerInstance:
         except (OSError, ValueError, TypeError):
             known = set()
         found = find_client_only_mods(mods_dir, names, known=known)
-        self._write_names(file_name, found)
+        from mod_manager import content_kind
+        # a damaged jar is left out too, but once it is repaired it must not count as client-only
+        self._write_names(file_name, {n for n in found if content_kind(os.path.join(mods_dir, n)) != "unknown"})
         return found
 
     @staticmethod
@@ -742,8 +782,7 @@ class ServerInstance:
                 shutil.copy2(src, dst)
 
         for name in new:
-            shutil.copytree(os.path.join(str(client_dir), name), os.path.join(self.server_dir, name),
-                            dirs_exist_ok=True, copy_function=_copy_if_absent)
+            _copy_tree(os.path.join(str(client_dir), name), os.path.join(self.server_dir, name), copy_function=_copy_if_absent)
         if new:
             self._write_names("vega_synced_dirs.json", done | set(new))
         return new
@@ -758,10 +797,27 @@ class ServerInstance:
         with gzip.open(os.path.join(world, "level.dat")) as f:
             return f.read()
 
+    def _must_stay(self, name: str, world: Optional[bytes]) -> bool:
+        """This server mod adds items, or the played world (see _played_world_data) names it."""
+        from mod_metadata import read_mod_requirements
+        path = os.path.join(self.server_dir, "mods", name)
+        ids = read_mod_requirements(path)[0]
+        return _adds_content(path) or (world is not None and (not ids or any(i.encode() in world for i in ids)))
+
+    def _still_used_in_world(self, names: set[str]) -> set[str]:
+        """Those of these server mods that a played world needs, with the libraries they require."""
+        try:
+            world = self._played_world_data() if names else None
+        except (OSError, EOFError, zlib.error):  # a damaged level.dat; Minecraft starts from its older copy
+            return names
+        if world is None:
+            return set()
+        s_mods = os.path.join(self.server_dir, "mods")
+        return {n for n in names if any(self._must_stay(m, world) for m in {n} | _dependents_of(s_mods, names, {n}))}
+
     def set_aside_client_mods(self, crash_text: str, console: str = "") -> tuple[list[str], list[str]]:
         """Move the client-only mods a failed start blames, and mods that need them, out of mods/. Returns (moved, kept):
         a mod that adds items or that a played world uses stays, because opening the world without it deletes its blocks."""
-        from mod_metadata import read_mod_requirements
         s_mods = os.path.join(self.server_dir, "mods")
         names = os.listdir(s_mods) if os.path.isdir(s_mods) else []
         blamed = (client_mods_in_crash(crash_text, s_mods, names) or client_mod_in_trace(crash_text, s_mods, names)
@@ -770,15 +826,10 @@ class ServerInstance:
             return [], []
         world = self._played_world_data()
 
-        def _must_stay(name: str) -> bool:
-            path = os.path.join(s_mods, name)
-            ids = read_mod_requirements(path)[0]
-            return _adds_content(path) or (world is not None and (not ids or any(i.encode() in world for i in ids)))
-
         moved, kept = set(), set()
         for name in blamed:
             group = {name} | _dependents_of(s_mods, names, {name})
-            if any(_must_stay(n) for n in group):
+            if any(self._must_stay(n, world) for n in group):
                 kept.add(name)
             else:
                 moved |= group
@@ -821,6 +872,11 @@ class ServerInstance:
         client_skip = self._client_only_mods(c_mods, own_mods)
         # same-named files were just checked on the client side; only the server's own extras need a look
         server_bad = (client_skip & server_mods) | find_client_only_mods(s_mods, server_mods - client_mods)
+        from mod_manager import content_kind
+        # Damaged or locked in the profile: the server's own good copy stays, or the world loses the mod's blocks
+        unreadable = {f for f in client_skip & server_mods
+                      if content_kind(sources[f]) == "unknown" != content_kind(os.path.join(s_mods, f))}
+        server_bad -= unreadable
 
         for f_name in server_mods:
             if f_name in server_bad:
@@ -850,9 +906,19 @@ class ServerInstance:
         # Copied before, gone from the server but still in the client: the user removed or replaced it here, so it stays out.
         # shortcut: remembered by file name, so a client update of that mod brings it back; compare mod ids if that annoys
         removed_here = set() if mods_folder_lost else (synced & client_mods) - server_mods
-        still_there = set()
+        still_there, kept = unreadable, set()
         if own_mods:
-            for f_name in (synced & server_mods) - client_mods - server_bad:
+            from mod_metadata import mod_keys
+            gone = {f: mod_keys(os.path.join(s_mods, f)) for f in (synced & server_mods) - client_mods - server_bad}
+            off = {f: mod_keys(sources[f]) for f in client_mods if f.lower().endswith(".jar.disabled")}  # perhaps updated since
+            kept = self._still_used_in_world({f for f in gone if any(gone[f] & keys for keys in off.values())})
+            if kept:
+                from mod_metadata import read_mod_id
+                active = {read_mod_id(sources[f]) for f in client_mods if f.lower().endswith(".jar")} - {None, ""}
+                kept = {f for f in kept if read_mod_id(os.path.join(s_mods, f)) not in active}  # not an old version of an updated mod
+            still_there |= kept
+            client_skip = client_skip | {f for f in off if any(off[f] & gone[k] for k in kept)}
+            for f_name in gone.keys() - kept:
                 try:
                     os.remove(os.path.join(s_mods, f_name))
                     removed += 1
@@ -902,17 +968,17 @@ class ServerInstance:
                     failed.append(f_name)
             elif os.path.isdir(c_path) and not os.path.exists(s_path):
                 try:
-                    shutil.copytree(c_path, s_path)
+                    _copy_tree(c_path, s_path)
                     added += 1
                 except Exception:
-                    shutil.rmtree(s_path, ignore_errors=True)  # a half copy would look finished next time
+                    shutil.rmtree(long_path(s_path), ignore_errors=True)  # a half copy would look finished next time
                     failed.append(f_name)
 
         now_synced = still_there | removed_here | {
             f for f in client_mods - client_skip if os.path.isfile(os.path.join(s_mods, f))
         }
         self._write_synced_mods(now_synced)
-        return SyncDiff(added=added, removed=removed, failed=tuple(sorted(failed)))
+        return SyncDiff(added=added, removed=removed, failed=tuple(sorted(failed)), kept=tuple(sorted(kept)))
 
     def is_world_locked(self) -> bool:
         from backup_manager import is_world_dir_locked
@@ -1109,17 +1175,38 @@ class ServerInstance:
 
     def has_log4j_hole(self) -> bool:
         """
-        Forge before 1.17 without its own patched Log4j: a chat line or player name can run code on this computer
-        (CVE-2021-44228). Purpur and Fabric patch their old versions themselves.
+        Minecraft before 1.18.1 on a Forge without its own patched Log4j or on an old Fabric Loader: a chat line or
+        player name can run code on this computer (CVE-2021-44228). Purpur patches its old versions itself.
         """
-        from mod_compat import compare_versions
+        from mod_compat import FABRIC_LOG4J_SAFE, LOG4J_SAFE, compare_versions
         from runtime_provisioner import RuntimeProvisioner
         spec = RuntimeProvisioner.detect_server_runtime(self.server_dir)
-        if spec.loader != "forge" or not spec.mc_version or compare_versions(spec.mc_version, "1.17") >= 0:
+        if spec.loader not in ("forge", "fabric") or not spec.mc_version or compare_versions(spec.mc_version, "1.18.1") >= 0:
             return False
+        if spec.loader == "fabric":
+            build = RuntimeProvisioner._fabric_loader_inside_server_jar(os.path.join(self.server_dir, "server.jar"))
+            return not build or compare_versions(build, FABRIC_LOG4J_SAFE) < 0
+        started = self._started_log4j()
         core = Path(self.server_dir, "libraries", "org", "apache", "logging", "log4j", "log4j-core")
-        versions = [d.name for d in core.iterdir() if d.is_dir()] if core.is_dir() else []
-        return not any(compare_versions(v, "2.15.0") >= 0 for v in versions)
+        versions = [started] if started else [d.name for d in core.iterdir() if d.is_dir()] if core.is_dir() else []
+        return not any(compare_versions(v, LOG4J_SAFE) >= 0 for v in versions)
+
+    def _started_log4j(self) -> Optional[str]:
+        """Version of Log4j the server really starts with, from the argument file run.bat names or else server.jar;
+        libraries/ can still hold a newer one of an engine used before. None when neither names it."""
+        from mod_compat import LOG4J_JAR
+        run_bat = Path(self.server_dir, "run.bat")
+        try:
+            if run_bat.exists():
+                args = re.search(r"@(libraries\S+win_args\.txt)", run_bat.read_text(encoding="utf-8", errors="replace"))
+                text = Path(self.server_dir, args.group(1)).read_text(encoding="utf-8", errors="replace") if args else ""
+            else:
+                with zipfile.ZipFile(os.path.join(self.server_dir, "server.jar")) as z:
+                    text = re.sub(r"\r?\n ", "", z.read("META-INF/MANIFEST.MF").decode("utf-8", "replace"))  # wrapped lines
+        except (OSError, zipfile.BadZipFile, KeyError):
+            return None
+        core = LOG4J_JAR.search(text)
+        return core.group(1) if core else None
 
     def is_player_op(self, player_name: str) -> bool:
         return bool(player_name) and player_name.lower() in self._op_names()

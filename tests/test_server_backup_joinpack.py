@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import struct
 import tempfile
 import unittest
@@ -8,6 +9,7 @@ from unittest import mock
 
 from backup_manager import BackupManager, CloudUploadResult
 from join_pack import JoinPackError, address_warning, build_join_pack, detect_pack_runtime, write_servers_dat
+from profile_store import long_path
 from server_instance import ServerInstance
 
 
@@ -80,6 +82,39 @@ class BackupTests(unittest.TestCase):
         self.assertIn("mypackdata/a.txt", arcnames)
         self.assertNotIn("logs/latest.log", arcnames)
 
+    def test_a_folder_that_cannot_be_read_stops_the_backup(self):
+        scandir, locked = os.scandir, os.path.join("world_nether", "DIM-1")
+
+        def refuse(path):
+            if str(path).endswith(locked):
+                raise PermissionError(13, "denied", path)
+            return scandir(path)
+
+        with mock.patch("os.scandir", side_effect=refuse):
+            with self.assertRaises(PermissionError):
+                BackupManager.create_server_archive(self.srv)
+            with self.assertRaises(PermissionError):
+                BackupManager.create_world_archive(os.path.join(self.tmp.name, "w"), os.path.join(self.srv, "world_nether"))
+            ok, message = BackupManager.run_server_backup(self.srv)[:2]
+        self.assertFalse(ok)
+        self.assertIn("denied", message)
+        self.assertEqual(os.listdir(os.path.join(self.srv, "backups")), [])
+
+    def test_backup_and_restore_use_paths_windows_calls_too_long(self):
+        deep = os.path.join("world", *["a_long_folder_name_of_a_data_pack"] * 8, "x.json")
+        _write(long_path(os.path.join(self.srv, deep)), b"old")
+        files = BackupManager.collect_server_backup_files(self.srv)
+        self.assertEqual([p for p, _ in files if p != long_path(p)], [])
+        self.assertIn(deep, [a for _, a in files])
+        archive = BackupManager.create_server_archive(self.srv)
+        _write(long_path(os.path.join(self.srv, deep)), b"new")
+        with mock.patch.object(zipfile.ZipFile, "extract", autospec=True, side_effect=zipfile.ZipFile.extract) as extract:
+            BackupManager.restore_archive_safely(archive, self.srv)
+        self.assertEqual({c.args[2] for c in extract.call_args_list}, {long_path(self.srv)})
+        with open(long_path(os.path.join(self.srv, deep)), "rb") as f:
+            self.assertEqual(f.read(), b"old")
+        shutil.rmtree(long_path(os.path.join(self.srv, "world")))
+
     def test_collect_includes_custom_level_name_worlds(self):
         with open(os.path.join(self.srv, "server.properties"), "w", encoding="utf-8") as f:
             f.write("level-name=Survival\n")
@@ -119,6 +154,38 @@ class BackupTests(unittest.TestCase):
                 result = bm.GoogleDriveBackupAdapter(folder, folder).upload_archive("x.zip")
             self.assertFalse(result.success)
             self.assertEqual(sign_in.called, asks, error)
+            self.assertEqual("girişi başarısız oldu: closed" in result.message, asks, result.message)
+
+    def test_drive_upload_survives_a_short_connection_loss(self):
+        import backup_manager as bm
+        bm._ensure_google_drive()
+        from googleapiclient.http import HttpRequest
+        folder = os.path.join(self.tmp.name, "drive")
+        _write(os.path.join(folder, "credentials.json"), b'{"installed": {}}')
+        _write(os.path.join(folder, "token.json"), b"dpapi:x")
+        archive = os.path.join(folder, "x.zip")
+        _write(archive, b"zip")
+        import httplib2
+        answers = [(httplib2.Response({"status": "200", "location": "https://up"}), b""), ConnectionResetError(),
+                   (httplib2.Response({"status": "308"}), b""),  # "how much arrived?"
+                   (httplib2.Response({"status": "200"}), b'{"id": "1"}')]
+        http = mock.Mock()
+        http.request.side_effect = answers
+
+        def create(body, media_body=None, fields=None):
+            return HttpRequest(http, lambda _resp, content: content, "https://x", method="POST", body="{}",
+                               headers={"content-type": "application/json"}, resumable=media_body)
+        service = mock.Mock()
+        service.files.return_value.list.return_value.execute.return_value = {"files": [{"id": "f"}]}
+        service.files.return_value.create.side_effect = create
+        with mock.patch.object(bm, "unprotect_token", return_value="{}"), mock.patch.object(bm, "needs_rebind_token", return_value=False), \
+                mock.patch.object(bm, "Credentials"), mock.patch.object(bm, "build", return_value=service), \
+                mock.patch.object(bm.time, "sleep"):
+            result = bm.GoogleDriveBackupAdapter(folder, folder).upload_archive(archive)
+            self.assertTrue(result.success, result)
+            self.assertEqual(http.request.call_count, 4)
+            http.request.side_effect = ConnectionResetError("gone")  # for good: the upload gives up
+            self.assertFalse(bm.GoogleDriveBackupAdapter(folder, folder).upload_archive(archive).success)
 
     def test_create_server_archive_reports_progress(self):
         progress = []
@@ -325,10 +392,36 @@ class BackupTests(unittest.TestCase):
             self.assertEqual(z.read("plugins/LuckPerms/db.lock"), b"")
 
     def test_failed_backup_leaves_no_half_zip(self):
-        files = [(os.path.join(self.srv, "ops.json"), "ops.json"), (os.path.join(self.srv, "gone"), "gone")]
-        with self.assertRaises(OSError):
-            BackupManager.write_zip(files, os.path.join(self.srv, "backups", "b.zip"))
-        self.assertEqual(os.listdir(os.path.join(self.srv, "backups")), [])
+        for gone in ("world/region/r.0.0.mca", "world/level.dat", "mods/create.jar"):
+            files = [(os.path.join(self.srv, "ops.json"), "ops.json"), (os.path.join(self.srv, "gone"), gone)]
+            with self.assertRaises(OSError):
+                BackupManager.write_zip(files, os.path.join(self.srv, "backups", "b.zip"))
+            self.assertEqual(os.listdir(os.path.join(self.srv, "backups")), [])
+
+    def test_a_temporary_file_deleted_while_zipping_is_left_out(self):
+        journal = os.path.join(self.srv, "plugins", "X", "database.db-journal")
+        _write(journal)
+        real = BackupManager.collect_server_backup_files
+
+        def collect(d):
+            files = real(d)
+            os.remove(journal)
+            return files
+
+        with mock.patch.object(BackupManager, "collect_server_backup_files", side_effect=collect):
+            path = BackupManager.create_server_archive(self.srv)
+        with zipfile.ZipFile(path) as z:
+            self.assertIsNone(z.testzip())
+            self.assertIn("world/level.dat", z.namelist())
+            self.assertNotIn("plugins/X/database.db-journal", z.namelist())
+
+    def test_backup_remembers_the_engine_it_was_made_with(self):
+        self.assertEqual(BackupManager.backup_engine(BackupManager.create_server_archive(self.srv, timestamp="unknown")), "")
+        with zipfile.ZipFile(os.path.join(self.srv, "server.jar"), "w") as z:
+            z.writestr("install.properties", "game-version=1.20.1\nfabric-loader-version=0.16.10\n")
+        path = BackupManager.create_server_archive(self.srv, timestamp="fabric")
+        self.assertEqual(BackupManager.backup_engine(path), "Fabric 1.20.1")
+        self.assertEqual(BackupManager.backup_engine(os.path.join(self.srv, "ops.json")), "")
 
     def test_create_world_archive(self):
         out = BackupManager.create_world_archive(os.path.join(self.tmp.name, "w"), os.path.join(self.srv, "world"))
@@ -510,6 +603,8 @@ class JoinPackTests(unittest.TestCase):
         for local in ("localhost", "127.0.0.1:25565", "0.0.0.0", "[::1]:25565"):
             self.assertIn("Playit", address_warning(local, "en"), local)
         self.assertIn("Wi-Fi", address_warning("192.168.1.20:25565", "en"))
+        self.assertIn("Tailscale", address_warning("100.72.3.4:25565", "en"))
+        self.assertIsNone(address_warning("100.128.0.1"))  # just past the shared range
 
     def test_build_join_pack_unknown_version_raises(self):
         os.makedirs(self.srv)

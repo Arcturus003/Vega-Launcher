@@ -253,6 +253,12 @@ def sanitize_and_audit_bundle(project_root=PROJECT_ROOT):
         p = os.path.join(bundle_dir, rel)
         if not os.path.exists(p):
             raise FileNotFoundError(f"Required runtime credentials missing from bundle: {p}")
+    # The libraries' licences must travel with them, and the GPL-only Qt part must not
+    for rel in ("THIRD_PARTY_NOTICES.txt", os.path.join("licenses", "LGPL-3.0.txt"), os.path.join("licenses", "python", "requests")):
+        if not os.path.exists(os.path.join(bundle_dir, rel)):
+            raise FileNotFoundError(f"Licence text missing from bundle: {rel}")
+    if any("virtualkeyboard" in name.lower() for _, _, names in os.walk(bundle_dir) for name in names):
+        raise RuntimeError("Qt Virtual Keyboard (GPL-only) is in build_out/main; see main.spec")
     print("[+] Bundle secret audit passed (clean of tokens/configs, credentials.json present).")
 
 
@@ -345,7 +351,7 @@ def run_smoke_test(exe_path, wait_seconds=4.5):
         while time.monotonic() < deadline:
             rc = proc.poll()
             if rc is not None:
-                out, err = proc.communicate(timeout=5)
+                _, err = proc.communicate(timeout=5)
                 raise RuntimeError(
                     f"Smoke test failed: main.exe exited early with code {rc}.\n"
                     f"stderr: {err.decode('utf-8', errors='replace')[:1000]}"

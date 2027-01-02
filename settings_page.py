@@ -3,13 +3,14 @@ import os
 
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame,
                                QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
-                               QProgressDialog, QPushButton, QScrollArea, QSizePolicy, QSlider,
+                               QPushButton, QScrollArea, QSizePolicy, QSlider,
                                QSpinBox, QStackedWidget, QVBoxLayout, QWidget)
 from PySide6.QtCore import QBuffer, QRectF, Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
 
 import playit_agent
 from auth_window import MicrosoftLoginDialog, SkinUploadThread
+from sound_manager import ui_sound
 from ui_components import safe_open_path
 import theme_manager
 import i18n
@@ -20,13 +21,27 @@ from version_info import __version__, __author__
 class _AutoHeightStack(QStackedWidget):
     """Sizes to the active page so shorter categories don't leave empty scroll space."""
 
+    def _fit(self, hint):
+        cur = self.currentWidget()
+        if cur is not None and cur.hasHeightForWidth():
+            hint.setHeight(cur.heightForWidth(self.width()))
+        return hint
+
     def sizeHint(self):
         cur = self.currentWidget()
-        return cur.sizeHint() if cur is not None else super().sizeHint()
+        return self._fit(cur.sizeHint()) if cur is not None else super().sizeHint()
 
     def minimumSizeHint(self):
         cur = self.currentWidget()
-        return cur.minimumSizeHint() if cur is not None else super().minimumSizeHint()
+        return self._fit(cur.minimumSizeHint()) if cur is not None else super().minimumSizeHint()
+
+    def hasHeightForWidth(self):
+        return False  # Qt would ask every page and stretch the short ones to the tallest
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if event.size().width() != event.oldSize().width():
+            self.updateGeometry()  # wrapped texts need another height now
 
 
 def _skin_face(skin: QImage) -> QImage:
@@ -105,7 +120,7 @@ def compute_ram_safe_range(total_gb: int | None, selected_mb: int) -> dict | Non
 class _RamSafeRangeBar(QWidget):
     """6px bar showing 0..total RAM track, green safe zone, and 2px themed marker for selected RAM."""
 
-    def __init__(self, marker_hex: str = "#A855F7", parent=None):
+    def __init__(self, marker_hex: str = "#5C9DEB", parent=None):
         super().__init__(parent)
         self.setFixedHeight(6)
         self._safe_start = 0.0
@@ -120,10 +135,6 @@ class _RamSafeRangeBar(QWidget):
         self._selected_ratio = selected_ratio
         if marker_hex:
             self._marker_color = QColor(marker_hex)
-        self.update()
-
-    def set_marker_color(self, marker_hex: str):
-        self._marker_color = QColor(marker_hex)
         self.update()
 
     def paintEvent(self, event):
@@ -154,149 +165,12 @@ class _RamSafeRangeBar(QWidget):
         painter.end()
 
 
-class _ThemeCardPicker(QWidget):
-    """5 checkable theme-swatch cards."""
-
-    def __init__(self, on_select, lang="tr", current_key="electric_amethyst", parent=None,
-                 on_theme_sync=None, on_lang_refresh=None):
-        super().__init__(parent)
-        self.setObjectName("ThemeCardPicker")
-        self.setStyleSheet("QWidget#ThemeCardPicker { background: transparent; border: none; }")
-        self._on_theme_sync = on_theme_sync
-        self._on_lang_refresh = on_lang_refresh
-        self._keys = []
-        self.cards = {}
-        self.labels = {}
-        self.button_group = QButtonGroup(self)
-        self.button_group.setExclusive(True)
-
-        grid = QGridLayout(self)
-        grid.setContentsMargins(0, 0, 0, 0)
-        grid.setSpacing(8)
-        for col in range(3):
-            grid.setColumnStretch(col, 1)
-
-        for idx, (key, name) in enumerate(theme_manager.get_theme_names(lang)):
-            t_data = theme_manager.get_theme(key)
-            primary = t_data["primary"]
-            secondary = t_data["secondary"]
-
-            btn = QPushButton(self)
-            btn.setObjectName("ThemeCard")
-            btn.setCheckable(True)
-            btn.setCursor(Qt.PointingHandCursor)
-            btn.setMinimumSize(108, 64)
-            btn.setFixedHeight(64)
-            btn.setProperty("theme_key", key)
-            btn.setToolTip(name)
-            btn.setAccessibleName(name)
-            btn.setStyleSheet(
-                f"QPushButton#ThemeCard {{"
-                f" background-color: #111322;"
-                f" border: 1px solid rgba(255, 255, 255, 0.08);"
-                f" border-radius: 10px;"
-                f" padding: 0px;"
-                f" font-family: 'Segoe UI', sans-serif;"
-                f" font-size: 12px;"
-                f" font-weight: 600;"
-                f" color: #F1F5F9;"
-                f"}}"
-                f"QPushButton#ThemeCard:hover, QPushButton#ThemeCard:pressed {{"
-                f" background-color: #16192c;"
-                f" border: 1px solid rgba(255, 255, 255, 0.08);"
-                f" padding: 0px;"
-                f"}}"
-                f"QPushButton#ThemeCard:checked {{"
-                f" background-color: #111322;"
-                f" border: 2px solid {primary};"
-                f" padding: 0px;"
-                f"}}"
-                f"QPushButton#ThemeCard:checked:hover, QPushButton#ThemeCard:checked:pressed {{"
-                f" background-color: #16192c;"
-                f" border: 2px solid {primary};"
-                f" padding: 0px;"
-                f"}}"
-            )
-
-            card_lay = QVBoxLayout(btn)
-            card_lay.setContentsMargins(8, 8, 8, 8)
-            card_lay.setSpacing(6)
-            card_lay.setAlignment(Qt.AlignCenter)
-
-            swatch_row = QHBoxLayout()
-            swatch_row.setContentsMargins(0, 0, 0, 0)
-            swatch_row.setSpacing(6)
-            swatch_row.setAlignment(Qt.AlignCenter)
-            for hex_color in (primary, secondary):
-                dot = QFrame(btn)
-                dot.setObjectName("ThemeSwatch")
-                dot.setFixedSize(16, 16)
-                dot.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-                dot.setStyleSheet(
-                    f"QFrame#ThemeSwatch {{"
-                    f" background-color: {hex_color};"
-                    f" border: 1px solid rgba(255, 255, 255, 0.20);"
-                    f" border-radius: 8px;"
-                    f"}}"
-                )
-                swatch_row.addWidget(dot)
-
-            lbl = QLabel(name, btn)
-            lbl.setObjectName("ThemeCardLabel")
-            lbl.setAlignment(Qt.AlignCenter)
-            lbl.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-            lbl.setStyleSheet(
-                "QLabel#ThemeCardLabel {"
-                " font-family: 'Segoe UI', sans-serif;"
-                " font-size: 12px;"
-                " font-weight: 600;"
-                " color: #F1F5F9;"
-                " background: transparent;"
-                " border: none;"
-                "}"
-            )
-
-            card_lay.addLayout(swatch_row)
-            card_lay.addWidget(lbl)
-
-            self.button_group.addButton(btn, idx)
-            btn.clicked.connect(lambda checked=False, k=key: on_select(k))
-
-            self._keys.append(key)
-            self.cards[key] = btn
-            self.labels[key] = lbl
-            grid.addWidget(btn, idx // 3, idx % 3)
-
-        self.set_current_key(current_key)
-
-    def set_current_key(self, theme_key):
-        btn = self.cards.get(theme_key) or self.cards.get("electric_amethyst")
-        if btn is not None and not btn.isChecked():
-            prev = self.button_group.blockSignals(True)
-            btn.setChecked(True)
-            self.button_group.blockSignals(prev)
-        if self._on_theme_sync is not None:
-            self._on_theme_sync(theme_key)
-
-    def currentData(self):
-        btn = self.button_group.checkedButton()
-        return btn.property("theme_key") if btn is not None else None
-
-    def refresh_names(self, lang):
-        for key, name in theme_manager.get_theme_names(lang):
-            self.labels[key].setText(name)
-            self.cards[key].setToolTip(name)
-            self.cards[key].setAccessibleName(name)
-        if self._on_lang_refresh is not None:
-            self._on_lang_refresh(lang)
-
-
 class SettingsPageMixin:
     _SETTINGS_CATEGORIES = [
         ("general", "General & Language", "Genel & Dil"),
         ("java_memory", "Java & Memory", "Java & Bellek"),
         ("accounts", "Accounts", "Hesaplar"),
-        ("appearance", "Appearance & Theme", "Görünüm & Tema"),
+        ("appearance", "Appearance", "Görünüm"),
         ("audio_perf", "Audio & Performance", "Ses & Performans"),
         ("storage_updates", "Storage & Updates", "Depolama & Güncelleme"),
     ]
@@ -353,9 +227,7 @@ class SettingsPageMixin:
         outer_layout.setSpacing(28)
 
         curr_lang = self.settings.get("language", "tr")
-        cur_t = self.settings.get("theme", "electric_amethyst")
-        t_data_initial = theme_manager.get_theme(cur_t)
-        initial_accent = t_data_initial.get("primary_light", "#A855F7")
+        initial_accent = theme_manager.THEME["primary_light"]
 
         # --- Left Category Menu (212px, iconless, text-only, 2px left theme bar on active) ---
         self.settings_cat_nav = QFrame()
@@ -397,11 +269,11 @@ class SettingsPageMixin:
                 background: transparent;
                 color: #F1F5F9;
                 font-weight: 700;
-                border-left: 2px solid #A855F7;
+                border-left: 2px solid #5C9DEB;
             }
         """
         self.settings_cat_nav.setStyleSheet(
-            theme_manager.generate_theme_qss(self._settings_nav_base_qss, cur_t)
+            self._settings_nav_base_qss
         )
 
         self.settings_cat_group = QButtonGroup(page)
@@ -461,7 +333,7 @@ class SettingsPageMixin:
                 font-size: 13px;
             }
             QComboBox:hover, QSpinBox:hover, QLineEdit:focus {
-                border: 1px solid #A855F7;
+                border: 1px solid #5C9DEB;
                 background-color: #131524;
             }
         """
@@ -479,27 +351,27 @@ class SettingsPageMixin:
             }
             QPushButton:hover {
                 background-color: #1E2238;
-                border: 1px solid #A855F7;
+                border: 1px solid #5C9DEB;
                 color: #FFFFFF;
             }
             QPushButton:pressed {
                 background-color: #121422;
             }
             QPushButton#BtnAccLogin, QPushButton#BtnCheckUpdates {
-                background-color: #8B5CF6;
+                background-color: #3A78CF;
                 color: #FFFFFF;
                 font-family: 'Segoe UI', sans-serif;
                 font-size: 13px;
                 font-weight: 700;
                 border-radius: 10px;
                 padding: 7px 16px;
-                border: 1px solid #A855F7;
+                border: 1px solid #5C9DEB;
             }
             QPushButton#BtnAccLogin:hover, QPushButton#BtnCheckUpdates:hover {
-                background-color: #A855F7;
+                background-color: #5C9DEB;
             }
             QPushButton#BtnAccLogin:pressed, QPushButton#BtnCheckUpdates:pressed {
-                background-color: #6D28D9;
+                background-color: #24519A;
             }
             QPushButton#BtnAccLogout {
                 background-color: #171A2B;
@@ -541,17 +413,17 @@ class SettingsPageMixin:
                 background: #0D0E18;
             }}
             QCheckBox::indicator:hover {{
-                border: 1px solid #A855F7;
-                background: rgba(139, 92, 246, 0.14);
+                border: 1px solid #5C9DEB;
+                background: rgba(58, 120, 207, 0.14);
             }}
             QCheckBox::indicator:checked {{
-                background: #8B5CF6;
-                border: 1px solid #A855F7;
+                background: #3A78CF;
+                border: 1px solid #5C9DEB;
                 image: url("{chk_icon}");
             }}
             QCheckBox::indicator:checked:hover {{
-                background: #A855F7;
-                border: 1px solid #C084FC;
+                background: #5C9DEB;
+                border: 1px solid #8CC4F5;
             }}
         """
 
@@ -560,12 +432,11 @@ class SettingsPageMixin:
         def _make_settings_card(title_text):
             card = QFrame()
             card.setObjectName("SettingsCard")
-            theme_key = getattr(self, "settings", {}).get("theme", "electric_amethyst")
-            card_themed_qss = theme_manager.generate_theme_qss(self._settings_card_base_qss, theme_key)
-            card.setStyleSheet(card_themed_qss)
+            card.setStyleSheet(self._settings_card_base_qss)
             lay = QVBoxLayout(card)
             lay.setContentsMargins(18, 16, 18, 16)
             lay.setSpacing(12)
+            # Titles are written in capitals: the pixel font has only those, and the capital of i differs by language (İ / I)
             hdr = QLabel(title_text)
             hdr.setObjectName("SettingsCardHeader")
             hdr.setStyleSheet(
@@ -609,7 +480,7 @@ class SettingsPageMixin:
         # =====================================================================
         page_gen, page_gen_lay = _make_cat_page()
         card_gen, lay_gen, self.lbl_card_gen_hdr = _make_settings_card(
-            tx("General, Language & Window", "Genel, Dil & Pencere", curr_lang)
+            tx("GENERAL, LANGUAGE & WINDOW", "GENEL, DİL & PENCERE", curr_lang)
         )
 
         self.lbl_lang_field = QLabel("Arayüz Dili / Language:")
@@ -657,7 +528,7 @@ class SettingsPageMixin:
 
         # Card 1: Java Runtimes + Custom Java Path
         card_java, lay_java, self.lbl_card_java_hdr = _make_settings_card(
-            tx("Java Runtimes", "Java çalışma zamanları", curr_lang)
+            tx("JAVA RUNTIMES", "JAVA ÇALIŞMA ZAMANLARI", curr_lang)
         )
         lay_java.setSpacing(10)
 
@@ -759,7 +630,7 @@ class SettingsPageMixin:
 
         # Card 2: Memory & JVM Arguments
         card_perf, lay_perf, self.lbl_card_perf_hdr = _make_settings_card(
-            tx("Memory", "Bellek", curr_lang)
+            tx("MEMORY", "BELLEK", curr_lang)
         )
         ram_initial = int(self.settings.get("default_ram", 4096) or 4096)
         self.lbl_ram_gb_val = QLabel(_format_ram_gb(ram_initial))
@@ -824,7 +695,7 @@ class SettingsPageMixin:
         # =====================================================================
         page_acc, page_acc_lay = _make_cat_page()
         card_acc, lay_acc, self.lbl_card_acc_hdr = _make_settings_card(
-            tx("Microsoft Account", "Microsoft Hesabı", curr_lang)
+            tx("MICROSOFT ACCOUNT", "MICROSOFT HESABI", curr_lang)
         )
 
         self.lbl_acc_status = QLabel("")
@@ -858,27 +729,14 @@ class SettingsPageMixin:
         self.settings_stack.addWidget(page_acc)
 
         # =====================================================================
-        # CATEGORY 3: Görünüm & Tema
+        # CATEGORY 3: Görünüm
         # =====================================================================
         page_app, page_app_lay = _make_cat_page()
 
-        # Card 1: Theme Picker + Background Image
-        card_theme, lay_theme, self.lbl_card_theme_hdr = _make_settings_card(
-            tx("Theme & Background", "Tema & Arka Plan", curr_lang)
+        # Card 1: Background Image
+        card_bg, lay_bg, self.lbl_card_bg_hdr = _make_settings_card(
+            tx("BACKGROUND", "ARKA PLAN", curr_lang)
         )
-
-        self.lbl_theme_field = QLabel("Arayüz Teması / Vurgu:")
-        self.combo_theme = _ThemeCardPicker(
-            on_select=self._on_theme_changed,
-            lang=curr_lang,
-            current_key=cur_t,
-            parent=card_theme,
-            on_theme_sync=self._apply_settings_nav_theme,
-            on_lang_refresh=self._refresh_settings_language,
-        )
-        self.theme_cards = self.combo_theme.cards
-        self.theme_button_group = self.combo_theme.button_group
-        _add_field(lay_theme, self.lbl_theme_field, self.combo_theme)
 
         self.lbl_bg_field = QLabel("Özel Arka Plan Görseli:")
         bg_row = QHBoxLayout()
@@ -892,11 +750,11 @@ class SettingsPageMixin:
         bg_row.addWidget(self.btn_choose_bg)
         bg_row.addWidget(self.btn_reset_bg)
         bg_row.addStretch()
-        _add_field(lay_theme, self.lbl_bg_field, bg_row)
+        _add_field(lay_bg, self.lbl_bg_field, bg_row)
 
         # Card 2: Ambient Particles
         card_part, lay_part, self.lbl_card_particles_hdr = _make_settings_card(
-            tx("Ambient Particles", "Ortam Parçacıkları", curr_lang)
+            tx("AMBIENT PARTICLES", "ORTAM PARÇACIKLARI", curr_lang)
         )
 
         self.check_particles = QCheckBox("Ortam Parçacıkları (Akıllı Performans Modu)")
@@ -937,7 +795,7 @@ class SettingsPageMixin:
         self.slider_particle_opacity = QSlider(Qt.Horizontal)
         self.slider_particle_opacity.setRange(5, 100)
         self.slider_particle_opacity.setValue(int(self.settings.get("particle_opacity", 50)))
-        self.slider_particle_opacity.setStyleSheet(self._get_slider_qss(cur_t))
+        self.slider_particle_opacity.setStyleSheet(self._get_slider_qss())
         self.lbl_part_opacity_val = QLabel(f"%{self.slider_particle_opacity.value()}")
         self.lbl_part_opacity_val.setStyleSheet(
             f"color: {initial_accent}; font-weight: 700; font-size: 12px; min-width: 38px; "
@@ -949,7 +807,7 @@ class SettingsPageMixin:
         part_opacity_row.addWidget(self.lbl_part_opacity_val)
         _add_field(lay_part, None, part_opacity_row)
 
-        page_app_lay.addWidget(card_theme)
+        page_app_lay.addWidget(card_bg)
         page_app_lay.addWidget(card_part)
         self.settings_stack.addWidget(page_app)
 
@@ -958,7 +816,7 @@ class SettingsPageMixin:
         # =====================================================================
         page_snd, page_snd_lay = _make_cat_page()
         card_snd, lay_snd, self.lbl_card_sound_hdr = _make_settings_card(
-            tx("Sound Effects", "Ses Efektleri", curr_lang)
+            tx("SOUND EFFECTS", "SES EFEKTLERİ", curr_lang)
         )
 
         self.check_sounds = QCheckBox("UI && Bildirim Ses Efektleri")
@@ -975,7 +833,7 @@ class SettingsPageMixin:
         self.slider_volume = QSlider(Qt.Horizontal)
         self.slider_volume.setRange(0, 100)
         self.slider_volume.setValue(int(self.settings.get("sound_volume", 70)))
-        self.slider_volume.setStyleSheet(self._get_slider_qss(cur_t))
+        self.slider_volume.setStyleSheet(self._get_slider_qss())
         self.lbl_vol_val = QLabel(f"%{self.slider_volume.value()}")
         self.lbl_vol_val.setStyleSheet(
             f"color: {initial_accent}; font-weight: 700; font-size: 12px; min-width: 38px; "
@@ -993,6 +851,11 @@ class SettingsPageMixin:
         vol_row.addWidget(self.lbl_vol_val)
         vol_row.addWidget(self.btn_test_sound)
         _add_field(lay_snd, None, vol_row)
+        self.lbl_sound_source = QLabel()
+        self.lbl_sound_source.setWordWrap(True)
+        self.lbl_sound_source.setStyleSheet("color: #94A3B8; font-family: 'Segoe UI', sans-serif; font-size: 12px; background: transparent; border: none;")
+        self._set_sound_source_text(curr_lang)
+        lay_snd.addWidget(self.lbl_sound_source)
 
         page_snd_lay.addWidget(card_snd)
         self.settings_stack.addWidget(page_snd)
@@ -1004,7 +867,7 @@ class SettingsPageMixin:
 
         # Card 1: Folders & Cache
         card_sys, lay_sys, self.lbl_card_sys_hdr = _make_settings_card(
-            tx("Storage & Folders", "Depolama & Klasörler", curr_lang)
+            tx("STORAGE & FOLDERS", "DEPOLAMA & KLASÖRLER", curr_lang)
         )
 
         folder_grid = QGridLayout()
@@ -1033,7 +896,7 @@ class SettingsPageMixin:
 
         # Card 2: Updates & About
         card_upd, lay_upd, self.lbl_card_update_hdr = _make_settings_card(
-            tx("Updates & About", "Güncelleme & Hakkında", curr_lang)
+            tx("UPDATES & ABOUT", "GÜNCELLEME & HAKKINDA", curr_lang)
         )
         ver_row = QHBoxLayout()
         ver_row.setSpacing(8)
@@ -1050,6 +913,12 @@ class SettingsPageMixin:
         ver_row.addStretch()
         ver_row.addWidget(self.btn_check_updates)
         lay_upd.addLayout(ver_row)
+        self.lbl_legal = QLabel()
+        self.lbl_legal.setWordWrap(True)
+        self.lbl_legal.setOpenExternalLinks(True)
+        self.lbl_legal.setStyleSheet("color: #94A3B8; font-family: 'Segoe UI', sans-serif; font-size: 12px; background: transparent; border: none;")
+        self._set_legal_text(curr_lang)
+        lay_upd.addWidget(self.lbl_legal)
 
         page_sys_lay.addWidget(card_sys)
         page_sys_lay.addWidget(card_upd)
@@ -1093,19 +962,20 @@ class SettingsPageMixin:
         if hasattr(self, "settings_scroll") and self.settings_scroll is not None:
             self.settings_scroll.verticalScrollBar().setValue(0)
 
-    def _apply_settings_nav_theme(self, theme_key: str):
-        if hasattr(self, "settings_cat_nav") and hasattr(self, "_settings_nav_base_qss"):
-            self.settings_cat_nav.setStyleSheet(
-                theme_manager.generate_theme_qss(self._settings_nav_base_qss, theme_key)
-            )
-        if hasattr(self, "lbl_ram_gb_val"):
-            accent = theme_manager.get_theme(theme_key).get("primary_light", "#A855F7")
-            self.lbl_ram_gb_val.setStyleSheet(
-                f"font-family: 'Cascadia Mono', 'Consolas', monospace; font-size: 18px; "
-                f"font-weight: 600; color: {accent}; background: transparent; border: none;"
-            )
-            if hasattr(self, "ram_safe_bar"):
-                self.ram_safe_bar.set_marker_color(accent)
+    def _set_sound_source_text(self, lang):
+        self.lbl_sound_source.setText(tx(
+            "Sounds and particle pictures come from your own Minecraft. There is no sound until a game version is installed.",
+            "Sesler ve parçacık resimleri kendi Minecraft'ından alınır. Bir oyun sürümü kurulana kadar ses çalmaz.", lang))
+
+    def _set_legal_text(self, lang):
+        repo = "https://github.com/Arcturus003/Vega-Launcher/blob/main/THIRD_PARTY_NOTICES.txt"
+        site = "https://arcturus003.github.io/Vega-Launcher/privacy.html"
+        self.lbl_legal.setText(tx(
+            "Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.<br>"
+            f'Uses Qt and FFmpeg under the LGPL. <a style="color:#8CC4F5" href="{repo}">Licences</a> · <a style="color:#8CC4F5" href="{site}">Privacy</a>',
+            "Resmî Minecraft ürünü değildir. Mojang veya Microsoft tarafından onaylanmamıştır, onlarla bağlantısı yoktur.<br>"
+            f'Qt ve FFmpeg kütüphanelerini LGPL lisansıyla kullanır. <a style="color:#8CC4F5" href="{repo}">Lisanslar</a> · <a style="color:#8CC4F5" href="{site}">Gizlilik</a>',
+            lang))
 
     def _refresh_settings_language(self, lang: str):
         if hasattr(self, "lbl_settings_title"):
@@ -1113,8 +983,10 @@ class SettingsPageMixin:
         if hasattr(self, "settings_cat_buttons"):
             for btn, (_key, en_txt, tr_txt) in zip(self.settings_cat_buttons, self._SETTINGS_CATEGORIES):
                 btn.setText(tx(en_txt, tr_txt, lang).replace("&", "&&"))
+        if hasattr(self, "lbl_card_gen_hdr"):
+            self.lbl_card_gen_hdr.setText(tx("GENERAL, LANGUAGE & WINDOW", "GENEL, DİL & PENCERE", lang))
         if hasattr(self, "lbl_card_java_hdr"):
-            self.lbl_card_java_hdr.setText(tx("Java Runtimes", "Java çalışma zamanları", lang))
+            self.lbl_card_java_hdr.setText(tx("JAVA RUNTIMES", "JAVA ÇALIŞMA ZAMANLARI", lang))
         if hasattr(self, "lbl_temurin_field"):
             self.lbl_temurin_field.setText(
                 tx(
@@ -1124,19 +996,21 @@ class SettingsPageMixin:
                 )
             )
         if hasattr(self, "lbl_card_perf_hdr"):
-            self.lbl_card_perf_hdr.setText(tx("Memory", "Bellek", lang))
+            self.lbl_card_perf_hdr.setText(tx("MEMORY", "BELLEK", lang))
         if hasattr(self, "lbl_card_acc_hdr"):
-            self.lbl_card_acc_hdr.setText(tx("Microsoft Account", "Microsoft Hesabı", lang))
-        if hasattr(self, "lbl_card_theme_hdr"):
-            self.lbl_card_theme_hdr.setText(tx("Theme & Background", "Tema & Arka Plan", lang))
+            self.lbl_card_acc_hdr.setText(tx("MICROSOFT ACCOUNT", "MICROSOFT HESABI", lang))
+        if hasattr(self, "lbl_card_bg_hdr"):
+            self.lbl_card_bg_hdr.setText(tx("BACKGROUND", "ARKA PLAN", lang))
         if hasattr(self, "lbl_card_particles_hdr"):
-            self.lbl_card_particles_hdr.setText(tx("Ambient Particles", "Ortam Parçacıkları", lang))
+            self.lbl_card_particles_hdr.setText(tx("AMBIENT PARTICLES", "ORTAM PARÇACIKLARI", lang))
         if hasattr(self, "lbl_card_sound_hdr"):
-            self.lbl_card_sound_hdr.setText(tx("Sound Effects", "Ses Efektleri", lang))
+            self.lbl_card_sound_hdr.setText(tx("SOUND EFFECTS", "SES EFEKTLERİ", lang))
         if hasattr(self, "lbl_card_sys_hdr"):
-            self.lbl_card_sys_hdr.setText(tx("Storage & Folders", "Depolama & Klasörler", lang))
+            self.lbl_card_sys_hdr.setText(tx("STORAGE & FOLDERS", "DEPOLAMA & KLASÖRLER", lang))
         if hasattr(self, "lbl_card_update_hdr"):
-            self.lbl_card_update_hdr.setText(tx("Updates & About", "Güncelleme & Hakkında", lang))
+            self.lbl_card_update_hdr.setText(tx("UPDATES & ABOUT", "GÜNCELLEME & HAKKINDA", lang))
+            self._set_legal_text(lang)
+            self._set_sound_source_text(lang)
         if hasattr(self, "lbl_settings_autosave"):
             self.lbl_settings_autosave.setText(
                 tx("Changes are saved automatically.", "Değişiklikler anında kaydedilir.", lang)
@@ -1240,41 +1114,15 @@ class SettingsPageMixin:
             lang=i18n.current(),
             parent=self,
         )
-        self._active_threads = [t for t in self._active_threads if t.isRunning()]
-        self._active_threads.append(self.java_manual_thread)
+        thread.progress_status.connect(lambda s: self.statusBar().showMessage(s, 2000))
 
-        progress_dlg = QProgressDialog(
-            tx(f"Downloading Eclipse Temurin Java {major}...", f"Adoptium Temurin Java {major} indiriliyor..."),
-            tx("Cancel", "İptal"),
-            0,
-            100,
-            self,
-        )
-        progress_dlg.setWindowTitle(tx("Adoptium Java Provisioner", "Dahili Java Kurulumu"))
-        progress_dlg.setWindowModality(Qt.WindowModal)
-        progress_dlg.setAutoClose(False)  # the download hits 100% before extraction
-        progress_dlg.setAutoReset(False)
-
-        self.java_manual_thread.progress_status.connect(progress_dlg.setLabelText)
-        self.java_manual_thread.progress_status.connect(
-            lambda s: self.statusBar().showMessage(s, 2000)
-        )
-        self.java_manual_thread.progress_val.connect(
-            lambda cur, tot: progress_dlg.setValue(int(cur * 100 / tot) if tot > 0 else 0)
-        )
-        progress_dlg.canceled.connect(self.java_manual_thread.cancel)
-
-        def _on_manual_done(success: bool, path_or_err: str):
-            # read before close(): QProgressDialog.closeEvent emits canceled -> thread.cancel()
-            cancelled = getattr(thread, "_is_cancelled", False)
-            progress_dlg.close()
+        def _on_manual_done(cancelled: bool, success: bool, path_or_err: str):
             self._refresh_temurin_ui()
             if cancelled:
                 self.statusBar().showMessage(tx("Download cancelled.", "İndirme iptal edildi."), 3000)
                 return
             if success:
-                if hasattr(self, "sound_mgr") and self.sound_mgr:
-                    self.sound_mgr.play_levelup()
+                ui_sound("levelup")
                 self.statusBar().showMessage(
                     tx(f"Java {major} installed to {path_or_err}", f"Java {major} başarıyla kuruldu: {path_or_err}"),
                     4000
@@ -1285,17 +1133,18 @@ class SettingsPageMixin:
                     tx(f"Adoptium Eclipse Temurin Java {major} has been successfully installed and verified!\nPath: {path_or_err}", f"Adoptium Eclipse Temurin Java {major} başarıyla indirildi ve kuruldu!\nDosya: {path_or_err}"),
                 )
             else:
-                if hasattr(self, "sound_mgr") and self.sound_mgr:
-                    self.sound_mgr.play_error()
+                ui_sound("error")
                 QMessageBox.critical(
                     self,
                     tx("Java Download Error", "Java İndirme Hatası"),
                     tx(f"Failed to install Java {major}:\n{path_or_err}", f"Java {major} indirilirken hata oluştu:\n{path_or_err}"),
                 )
 
-        self.java_manual_thread.download_finished.connect(_on_manual_done)
-        self.java_manual_thread.start()
-        progress_dlg.exec()
+        self._show_download(
+            thread, thread.progress_status, thread.download_finished, _on_manual_done,
+            title=tx("Adoptium Java Provisioner", "Dahili Java Kurulumu"),
+            label=tx(f"Downloading Eclipse Temurin Java {major}...", f"Adoptium Temurin Java {major} indiriliyor..."),
+        )
 
     def _refresh_account_status_label(self):
         acc_dict = getattr(self, "ms_login", {}) or {}
@@ -1315,36 +1164,12 @@ class SettingsPageMixin:
         else:
             self.lbl_acc_status.setText(tx("Not Logged In", "Giriş Yapılmadı"))
             self.lbl_acc_status.setStyleSheet("font-size: 13px; font-weight: 600; color: #94A3B8; background: transparent;")
-    def _current_theme_key(self):
-        if hasattr(self, "combo_theme") and self.combo_theme is not None:
-            return self.combo_theme.currentData() or "electric_amethyst"
-        return self.settings.get("theme", "electric_amethyst")
-
-    def _refresh_theme_card_names(self, lang=None):
-        if hasattr(self, "combo_theme") and hasattr(self.combo_theme, "refresh_names"):
-            self.combo_theme.refresh_names(lang or i18n.current())
-
-    def _on_theme_changed(self, theme_key=None):
-        if not theme_key:
-            if not hasattr(self, "combo_theme"):
-                return
-            theme_key = self._current_theme_key()
-        self.settings["theme"] = theme_key
-        self.save_config()
-        self.apply_theme(theme_key)
-        if hasattr(self, "sound_mgr") and self.sound_mgr:
-            self.sound_mgr.play_amethyst_shimmer()
-
     def _on_particles_toggled(self, checked):
         self.settings["particles_enabled"] = bool(checked)
         self.save_config()
         if hasattr(self, "particle_overlay") and self.particle_overlay:
             self.particle_overlay.set_enabled(bool(checked))
-        if hasattr(self, "sound_mgr") and self.sound_mgr:
-            if checked:
-                self.sound_mgr.play_lever_on()
-            else:
-                self.sound_mgr.play_lever_off()
+        ui_sound("lever_on" if checked else "lever_off")
 
     def _on_particle_preset_changed(self):
         if not hasattr(self, "combo_particle_preset"):
@@ -1354,8 +1179,7 @@ class SettingsPageMixin:
         self.save_config()
         if hasattr(self, "particle_overlay") and self.particle_overlay:
             self.particle_overlay.set_preset(preset)
-        if hasattr(self, "sound_mgr") and self.sound_mgr:
-            self.sound_mgr.play_enchant()
+        ui_sound("enchant")
 
     def _schedule_config_save(self):
         """Sliders and text fields fire per step/keystroke; save_config fsyncs and syncs other launchers,
@@ -1381,9 +1205,9 @@ class SettingsPageMixin:
         if hasattr(self, "sound_mgr") and self.sound_mgr:
             if checked:
                 self.sound_mgr.set_enabled(True)
-                self.sound_mgr.play_lever_on(force=True)
+                self.sound_mgr.play("lever_on", force=True)
             else:
-                self.sound_mgr.play_lever_off(force=True)
+                self.sound_mgr.play("lever_off", force=True)
                 self.sound_mgr.set_enabled(False)
         self.settings["sound_enabled"] = bool(checked)
         self.save_config()
@@ -1398,7 +1222,7 @@ class SettingsPageMixin:
 
     def _test_sound(self):
         if hasattr(self, "sound_mgr") and self.sound_mgr:
-            self.sound_mgr.play_levelup(force=True)
+            self.sound_mgr.play("levelup", force=True)
 
     def _on_winsize_changed(self):
         self._on_settings_changed()
@@ -1415,9 +1239,6 @@ class SettingsPageMixin:
         self.settings["default_ram"] = self.spin_default_ram.value()
         self.settings["java_path"] = self.line_java_path.text().strip().strip('"')  # Explorer's "Copy as path" adds quotes
         self.settings["jvm_args"] = self.line_jvm_args.text().strip()
-        theme_val = self._current_theme_key() if hasattr(self, "combo_theme") else None
-        if theme_val:
-            self.settings["theme"] = theme_val
         if hasattr(self, "check_particles"):
             self.settings["particles_enabled"] = self.check_particles.isChecked()
         if hasattr(self, "combo_particle_preset") and self.combo_particle_preset.currentData():
@@ -1431,7 +1252,6 @@ class SettingsPageMixin:
         self._schedule_config_save()
         if new_lang != old_lang:
             self.apply_language(new_lang)
-            self._refresh_theme_card_names(new_lang)
 
     def _apply_ram_to_all_profiles(self):
         ram_val = self.spin_default_ram.value()
@@ -1454,7 +1274,6 @@ class SettingsPageMixin:
         )
 
     def _browse_java_path(self):
-        from PySide6.QtWidgets import QFileDialog
         file_path, _ = QFileDialog.getOpenFileName(
             self,
             tx("Select Java (javaw.exe / java.exe)", "Java Seç (javaw.exe / java.exe)"),
@@ -1542,7 +1361,6 @@ class SettingsPageMixin:
                                                 "Skin değiştirildi. Minecraft açıksa yeniden başlatın."))
 
     def _choose_custom_bg(self):
-        from PySide6.QtWidgets import QFileDialog
         file_path, _ = QFileDialog.getOpenFileName(
             self,
             tx("Select Background Image", "Arka Plan Görseli Seç"),
@@ -1585,8 +1403,7 @@ class SettingsPageMixin:
                f".minecraft ve tüm profillerdeki {len(files)} log/çökme raporu dosyası silinsin mi? Dünyalara ve modlara dokunulmaz."),
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
-        if hasattr(self, "sound_mgr") and self.sound_mgr:
-            self.sound_mgr.play_fizz()
+        ui_sound("fizz")
         removed = skipped = 0
         for fp in files:
             try:

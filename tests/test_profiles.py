@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import tempfile
 import threading
 import unittest
@@ -13,7 +14,7 @@ from PySide6.QtCore import QEvent, QThread, Signal  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 import i18n  # noqa: E402
-from profile_store import INSTALLING_MARKER, ProfileAndConfigStore, ProfileSessionManager, safe_folder_name  # noqa: E402
+from profile_store import INSTALLING_MARKER, ProfileAndConfigStore, delete_folder, safe_folder_name  # noqa: E402
 from prism_instance_importer import PrismInstanceImporter, PrismInstanceInfo  # noqa: E402
 from prism_meta_provider import PrismMetaProvider  # noqa: E402
 import playtime_tracker  # noqa: E402
@@ -158,6 +159,8 @@ class ProfileStoreTests(_TempStore):
         name, path = self.store.generate_unique_profile_name("红石")  # Java cannot open such a folder
         self.assertEqual((name, os.path.basename(path)), ("红石", "Profile"))
         self.assertEqual(self.store.generate_unique_profile_name("x", {"p": {"name": "x"}})[0], "x (1)")
+        name, path = self.store.generate_unique_profile_name("Cobblemon " * 12)  # only the folder is cut short
+        self.assertEqual((len(name), len(os.path.basename(path))), (119, 59))
 
     @unittest.skipUnless(os.name == "nt", "Windows paths ignore case")
     def test_safe_path_ignores_case(self):
@@ -220,26 +223,47 @@ class ProfileSessionTests(_TempStore):
     def setUp(self):
         super().setUp()
         self.profiles = {}
-        self.session = ProfileSessionManager(self.store, self.profiles)
         self.login = {"name": "Steve", "access_token": "tok"}
         self.settings = {"language": "en"}
 
     def test_changes_keep_login_and_settings(self):
-        self.assertTrue(self.session.create_profile("p", {"name": "A", "ram": 2048}, self.login, self.settings))
-        self.assertTrue(self.session.update_profile("p", {"ram": 3072}, self.login, self.settings))
-        self.assertFalse(self.session.update_profile("p", {"ram": 1}, self.login, self.settings))
+        self.assertTrue(self.store.create_profile(self.profiles, "p", {"name": "A", "ram": 2048}, self.login, self.settings))
+        self.assertTrue(self.store.update_profile(self.profiles, "p", {"ram": 3072}, self.login, self.settings))
+        self.assertFalse(self.store.update_profile(self.profiles, "p", {"ram": 1}, self.login, self.settings))
         cfg = self._config()
         self.assertEqual(cfg["profiles"]["p"]["ram"], 3072)
         self.assertEqual(cfg["ms_login"], self.login)
         self.assertEqual(cfg["settings"], self.settings)
 
     def test_profile_changes_reach_launcher_profiles_json(self):
-        self.session.create_profile("p", {"name": "A", "ram": 2048, "version": "1.21.1"}, self.login, self.settings)
+        self.store.create_profile(self.profiles, "p", {"name": "A", "ram": 2048, "version": "1.21.1"}, self.login, self.settings)
         with open(os.path.join(self.store.mc_dir, "launcher_profiles.json"), encoding="utf-8") as f:
             self.assertEqual(json.load(f)["profiles"]["vega_p"]["lastVersionId"], "1.21.1")
-        self.session.delete_profile("p", self.login, self.settings)
+        self.store.delete_profile(self.profiles, "p", self.login, self.settings)
         with open(os.path.join(self.store.mc_dir, "launcher_profiles.json"), encoding="utf-8") as f:
             self.assertNotIn("vega_p", json.load(f)["profiles"])
+
+    def test_other_launchers_files_are_written_only_when_our_profiles_changed(self):
+        path = os.path.join(self.store.mc_dir, "launcher_profiles.json")
+        written = []
+        real = self.store._atomic_write_json
+
+        def write(target, data):
+            written.extend([1] if str(target) == path else [])
+            real(target, data)
+        with mock.patch.object(self.store, "_atomic_write_json", write):
+            self.store.save({}, self.login, self.settings)
+            self.assertEqual(len(written), 1)  # Forge's installer needs the file to exist
+            self.store.create_profile(self.profiles, "p", {"name": "A", "ram": 2048, "version": "1.21.1"}, self.login, self.settings)
+            self.assertEqual(len(written), 2)
+            for theme in ("a", "b"):
+                self.store.save(self.profiles, self.login, {"theme": theme})
+            self.assertEqual(len(written), 2)
+            self.store.update_profile(self.profiles, "p", {"ram": 3072}, self.login, self.settings)
+            self.store.delete_profile(self.profiles, "p", self.login, self.settings)
+            self.assertEqual(len(written), 4)
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["profiles"], {})
 
     def test_other_launchers_get_the_real_last_played_time(self):
         for played, want in ((1700000000, "2023-11-14T22:13:20.000Z"), (None, "1970-01-01T00:00:00.000Z"),
@@ -259,13 +283,13 @@ class ProfileSessionTests(_TempStore):
             self.assertEqual(exported(), "neoforge-21.1.9")
 
     def test_playtime_reports_only_what_was_saved(self):
-        self.session.create_profile("p", {"name": "A", "ram": 2048}, self.login, self.settings)
-        self.assertEqual(self.session.add_playtime("p", 90, self.login, self.settings), 90)
-        self.assertEqual(self.session.add_playtime("p", 30, self.login, self.settings), 120)
+        self.store.create_profile(self.profiles, "p", {"name": "A", "ram": 2048}, self.login, self.settings)
+        self.assertEqual(self.store.add_playtime(self.profiles, "p", 90, self.login, self.settings), 90)
+        self.assertEqual(self.store.add_playtime(self.profiles, "p", 30, self.login, self.settings), 120)
         self.assertEqual(self._config()["profiles"]["p"]["playtime"], 120)
         self.profiles["bad"] = {"name": "B", "ram": 0}  # legacy entry the invariants reject
-        self.assertEqual(self.session.add_playtime("bad", 60, self.login, self.settings), 0)
-        self.assertEqual(self.session.add_playtime("missing", 60, self.login, self.settings), 0)
+        self.assertEqual(self.store.add_playtime(self.profiles, "bad", 60, self.login, self.settings), 0)
+        self.assertEqual(self.store.add_playtime(self.profiles, "missing", 60, self.login, self.settings), 0)
 
 
 class PrismImportTests(unittest.TestCase):
@@ -297,6 +321,14 @@ class PrismImportTests(unittest.TestCase):
         ])
         self.assertEqual(PrismInstanceImporter.parse_mmc_pack(os.path.join(inst, "mmc-pack.json")),
                          ("1.20.1", "quilt", "0.26.0"))
+
+    def test_neoforge_for_1_20_1_counts_as_forge(self):
+        inst = self._instance(components=[
+            {"uid": "net.minecraft", "version": "1.20.1"},
+            {"uid": "net.neoforged", "version": "47.1.106"},
+        ])
+        self.assertEqual(PrismInstanceImporter.parse_mmc_pack(os.path.join(inst, "mmc-pack.json")),
+                         ("1.20.1", "forge", "47.1.106"))
 
     def test_disabled_loader_is_ignored(self):
         inst = self._instance(components=[
@@ -380,12 +412,63 @@ name="Kış, \"Dünyam\"; 2"
         self.assertEqual(sorted(os.listdir(store.profiles_dir)), ["done", "plain"])
         self.assertEqual(os.listdir(done), [])
 
+    def test_leftovers_of_deleted_servers_and_worlds_are_removed_at_start(self):
+        store = ProfileAndConfigStore(data_dir=self.root, mc_dir=os.path.join(self.root, "mc"))
+        server = os.path.join(self.root, "servers", "Mine")
+        world = os.path.join(store.profiles_dir, "Pack", "saves", "Home")
+        for folder in (server, world):
+            _write(os.path.join(folder, "level.dat"), "x")
+            with mock.patch("profile_store.shutil.rmtree"), mock.patch("profile_store.subprocess.run"):  # another program holds a file
+                self.assertTrue(delete_folder(folder))
+            os.makedirs(folder)  # a new one with the same name must stay
+            self.assertEqual(len(os.listdir(os.path.dirname(folder))), 2)
+        unmarked = os.path.join(self.root, "servers", "x.vega-deleted-12345678")
+        os.makedirs(unmarked)
+        store.remove_unfinished_installs({"p": {"name": "Pack", "path": os.path.join(store.profiles_dir, "Pack")}})
+        self.assertEqual(sorted(os.listdir(os.path.dirname(server))), ["Mine", os.path.basename(unmarked)])
+        self.assertEqual(os.listdir(os.path.dirname(world)), ["Home"])
+
+    def test_a_deletion_cut_short_is_finished_at_the_next_start(self):
+        store = ProfileAndConfigStore(data_dir=self.root, mc_dir=os.path.join(self.root, "mc"))
+        pack = os.path.join(store.profiles_dir, "Pack")
+        for name in ("config/a.txt", "mods/b.jar", "saves/Home/level.dat", "options.txt"):
+            _write(os.path.join(pack, *name.split("/")), "x")
+        real, calls = shutil.rmtree, []
+
+        def killed(path, *args, **kwargs):  # the launcher is closed after the first folder is gone
+            if calls:
+                raise KeyboardInterrupt
+            calls.append(path)
+            real(path, *args, **kwargs)
+        with mock.patch("profile_store.shutil.rmtree", killed), self.assertRaises(KeyboardInterrupt):
+            delete_folder(pack)
+        self.assertEqual(len(os.listdir(store.profiles_dir)), 1)
+        profiles, _, _ = store.load()
+        self.assertEqual(profiles, {})
+        store.remove_unfinished_installs(profiles)
+        self.assertEqual(os.listdir(store.profiles_dir), [])
+
     def test_cancelled_import_leaves_nothing(self):
         inst = self._instance()
         info = PrismInstanceImporter.discover_instances([os.path.dirname(inst)])[0]
         target = os.path.join(self.root, "profiles")
         with self.assertRaises(RuntimeError):
             PrismInstanceImporter.import_instance(info, target, is_cancelled=lambda: True)
+        self.assertEqual(os.listdir(target), [])
+
+    def test_cancel_stops_inside_a_folder_and_removes_read_only_files(self):
+        import shutil
+        inst = self._instance()
+        info = PrismInstanceImporter.discover_instances([os.path.dirname(inst)])[0]
+        for i in range(5):
+            path = os.path.join(info.game_dir, "mods", f"{i}.jar")
+            _write(path, "x")
+            os.chmod(path, 0o444)
+        target = os.path.join(self.root, "profiles")
+        with mock.patch("prism_instance_importer.shutil.copy2", side_effect=shutil.copy2) as copy:
+            with self.assertRaises(RuntimeError):
+                PrismInstanceImporter.import_instance(info, target, is_cancelled=lambda: copy.call_count >= 2)
+        self.assertEqual(copy.call_count, 2)
         self.assertEqual(os.listdir(target), [])
 
 
@@ -445,6 +528,43 @@ class PlaytimeTests(unittest.TestCase):
         self.assertIsNone(playtime_tracker.find_loader_error("Done (3.2s)!"))
 
 
+class WindowNameTests(unittest.TestCase):
+    def test_only_minecrafts_own_title_is_replaced(self):
+        for title, want in (("Minecraft* 1.21.1", "My Pack"), ("Minecraft NeoForge* 1.21.1 - Tek Oyunculu", "My Pack - Tek Oyunculu"),
+                            ("Minecraft Forge* 1.20.1", "My Pack"), ("Minecraft 1.7.10", "My Pack"), ("Minecraft* 26.3", "My Pack"),
+                            ("Minecraft 25w14a", "My Pack"), ("Minecraft", "My Pack"), ("Minecraft: NeoForge Loading...", "My Pack"),
+                            ("Minecraft: Forge", "My Pack"), ("Minecraft: Reimagined", None), ("Minecraft Dungeons", None), ("My Pack", None), ("My Pack - Singleplayer", None), ("", None),
+                            ("SevTech Ages", None), ("FTB StoneBlock 3 - Minecraft 1.18.2", None), ("Minecraft 1.20.1 Reborn", None),
+                            ("GLFW message window", None)):
+            self.assertEqual(playtime_tracker.named_title(title, "My Pack"), want, title)
+        # a profile called like the game itself: nothing may be added again and again
+        for name in ("Minecraft 1.21.1", "Minecraft 1.21.1 - Test"):
+            self.assertIsNone(playtime_tracker.named_title(name, name))
+
+    @unittest.skipUnless(os.name == "nt", "Windows titles")
+    def test_the_window_of_the_game_gets_the_name_while_it_runs(self):
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.WinDLL("user32")
+        user32.CreateWindowExW.restype = wintypes.HWND
+        hwnd = wintypes.HWND(user32.CreateWindowExW(0, "STATIC", "Minecraft* 1.21.1", 0, 0, 0, 9, 9, None, None, None, None))
+        self.addCleanup(user32.DestroyWindow, hwnd)
+
+        def title_after(pid, name):
+            user32.SetWindowTextW(hwnd, "Minecraft* 1.21.1")  # as the game does when a world opens
+            game = _Proc([None, 0])
+            game.pid = pid
+            t = playtime_tracker.PlaytimeTrackerThread(game, 1, window_name=name)
+            with mock.patch("playtime_tracker.time.sleep"):
+                t.run()
+            text = ctypes.create_unicode_buffer(99)
+            user32.GetWindowTextW(hwnd, text, 99)
+            return text.value
+        self.assertEqual(title_after(os.getpid(), "Güzel Paket"), "Güzel Paket")
+        self.assertEqual(title_after(os.getpid(), ""), "Minecraft* 1.21.1")
+        self.assertEqual(title_after(os.getpid() + 1, "Güzel Paket"), "Minecraft* 1.21.1")  # another program's window
+
+
 class LogWatchTests(unittest.TestCase):
     def test_reads_only_new_text_and_joins_a_split_marker(self):
         with tempfile.TemporaryDirectory() as d:
@@ -457,6 +577,19 @@ class LogWatchTests(unittest.TestCase):
             self.assertEqual(t._check_log(0), "Incompatible mods found!")
             _write(log, "Mod resolution failed")  # a new, shorter log
             self.assertEqual(t._check_log(0), "Mod resolution failed")
+
+    def test_a_marker_typed_in_the_chat_is_no_loader_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            log = os.path.join(d, "latest.log")
+            _write(log, "[12:00:01] [Render thread/INFO]: [System] [CHAT] <Bob> " + "x" * 200 + " Incompatible mo")
+            t = playtime_tracker.PlaytimeTrackerThread(None, 1, log_path=log)
+            self.assertIsNone(t._check_log(0))
+            with open(log, "a", encoding="utf-8") as f:
+                f.write("ds found!\n")
+            self.assertIsNone(t._check_log(0))
+            with open(log, "a", encoding="utf-8") as f:
+                f.write("[main/ERROR]: Incompatible mods found!\n")
+            self.assertEqual(t._check_log(0), "Incompatible mods found!")
 
 
 class _Blocking(QThread):

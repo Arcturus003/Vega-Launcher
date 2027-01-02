@@ -1,4 +1,7 @@
+import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -38,19 +41,23 @@ class LaunchPipelineTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_jvm_arguments(self):
-        self.assertEqual(self.p.build_jvm_arguments(2048), ["-Xmx2048m", "-Xms2048m"])
-        self.assertEqual(self.p.build_jvm_arguments(100), ["-Xmx512m", "-Xms512m"])
+        # In Turkish, mods would turn "DIAMOND" into "dıamond"
+        english = ["-Duser.language=en", "-Duser.country=US"]
+        self.assertEqual(self.p.build_jvm_arguments(2048), ["-Xmx2048m", "-Xms2048m", *english])
+        self.assertEqual(self.p.build_jvm_arguments(2048, "-Duser.language=de"), ["-Xmx2048m", "-Xms2048m", "-Duser.language=de"])
+        self.assertEqual(self.p.build_jvm_arguments(100), ["-Xmx512m", "-Xms512m", *english])
         self.assertEqual(self.p.build_jvm_arguments(4096, " -XX:+UseG1GC  -Dfoo=1 "),
-                         ["-Xmx4096m", "-Xms4096m", "-XX:+UseG1GC", "-Dfoo=1"])
+                         ["-Xmx4096m", "-Xms4096m", *english, "-XX:+UseG1GC", "-Dfoo=1"])
         # quoted paths with spaces stay one argument
         self.assertEqual(self.p.build_jvm_arguments(2048, '-javaagent:"C:\\Program Files\\a.jar" -Dx=1'),
-                         ["-Xmx2048m", "-Xms2048m", "-javaagent:C:\\Program Files\\a.jar", "-Dx=1"])
+                         ["-Xmx2048m", "-Xms2048m", *english, "-javaagent:C:\\Program Files\\a.jar", "-Dx=1"])
 
     def test_user_heap_flags_replace_ours(self):
         # ours (-Xms4096m) plus a smaller user -Xmx makes the JVM refuse to start
-        self.assertEqual(self.p.build_jvm_arguments(4096, "-Xmx2G -XX:+UseZGC"), ["-Xmx2G", "-XX:+UseZGC"])
+        self.assertEqual(self.p.build_jvm_arguments(4096, "-Xmx2G -XX:+UseZGC"),
+                         ["-Duser.language=en", "-Duser.country=US", "-Xmx2G", "-XX:+UseZGC"])
         # a user -Xms alone must not drop the profile's max heap
-        self.assertEqual(self.p.build_jvm_arguments(8192, "-Xms1G"), ["-Xmx8192m", "-Xms1G"])
+        self.assertEqual(self.p.build_jvm_arguments(8192, "-Xms1G"), ["-Xmx8192m", "-Duser.language=en", "-Duser.country=US", "-Xms1G"])
 
     def test_recommended_ram_floor(self):
         self.assertEqual(recommended_ram_mb(self.game, total_mb=32768), 0)  # no mods dir
@@ -73,7 +80,7 @@ class LaunchPipelineTests(unittest.TestCase):
         self.assertIn("-Xmx3000m", opts["jvmArguments"])
         opts = self.p.build_launch_options({}, self.game, java_path=os.path.join(self.tmp.name, "missing.exe"))
         self.assertNotIn("executablePath", opts)
-        self.assertEqual(opts["username"], "Player")
+        self.assertEqual((opts["username"], opts["uuid"]), ("Player", "a01e3843e5213998958af459800e4d11"))  # as Minecraft's own offline id
 
     def test_engine_installed_needs_version_json(self):
         os.makedirs(os.path.join(self.mc, "versions", "1.21.1"))
@@ -98,6 +105,98 @@ class LaunchPipelineTests(unittest.TestCase):
         self.assertEqual(popen.call_args.kwargs["cwd"], self.game)
         self.assertEqual(self.backend.calls[0][2], {"x": 1})
         self.assertTrue(os.path.isdir(self.game))
+
+    @unittest.skipUnless(os.name == "nt", "Windows power setting")
+    def test_windows_may_not_slow_the_game_down(self):
+        import ctypes
+        self.backend.get_minecraft_command = lambda *a: [sys.executable, "-c", "import sys; sys.stdin.read()"]
+        real = subprocess.Popen
+        with mock.patch("launch_pipeline.subprocess.Popen", lambda cmd, **kw: real(cmd, stdin=subprocess.PIPE, **kw)):
+            process = self.p.launch("p", {"version": "1.21.1", "path": self.game}, {}).process
+        try:
+            state = (ctypes.c_ulong * 3)(1, 0, 0)
+            ok = ctypes.windll.kernel32.GetProcessInformation(
+                ctypes.c_void_p(int(process._handle)), 4, ctypes.byref(state), ctypes.sizeof(state))
+            self.assertTrue(ok)
+            self.assertEqual(list(state), [1, 1, 0])  # speed limiting: decided by us, off
+        finally:
+            process.communicate()
+
+    def test_launch_survives_a_refused_power_setting(self):
+        with mock.patch("launch_pipeline.subprocess.Popen", return_value=mock.Mock(pid=7, _handle=7)), \
+                mock.patch("ctypes.windll.kernel32.SetProcessInformation", side_effect=OSError, create=True):
+            self.assertEqual(self.p.launch("p", {"version": "1.21.1", "path": self.game}, {}).pid, "7")
+
+    def test_old_games_get_mojangs_logging_file_against_log4shell(self):
+        from launch_pipeline import DefaultLaunchBackendAdapter
+        for core, closed in (("2.0-beta9", True), ("2.8.1", True), ("2.14.1", True), ("2.15.0", False), ("2.19.0", False), (None, False)):
+            version = {"id": "v", "type": "release", "mainClass": "M", "arguments": {"jvm": ["-cp", "${classpath}"], "game": []}, "assets": "1",
+                       "libraries": [{"name": f"org.apache.logging.log4j:log4j-core:{core}"}] if core else [],
+                       "logging": {"client": {"argument": "-Dlog4j.configurationFile=${path}", "file": {"id": "client-1.12.xml"}}}}
+            _touch(os.path.join(self.mc, "versions", "v", "v.json"), json.dumps(version).encode())
+            cmd = DefaultLaunchBackendAdapter().get_minecraft_command("v", self.mc, {"username": "a", "uuid": "b", "token": "c"})
+            want = ["-Dlog4j.configurationFile=" + os.path.join(self.mc, "assets", "log_configs", "client-1.12.xml")] if closed else []
+            self.assertEqual([a for a in cmd if a.startswith("-Dlog4j")], want, core)
+
+    def _boosted(self, version="1.20.1-forge-47.4.10", mods=100, java="runtime/java-runtime-gamma/bin/java.exe", major=17):
+        """JVM arguments the game gets for a profile with that many mods."""
+        for i in range(mods):
+            _touch(os.path.join(self.game, "mods", f"{i}.jar"))
+        java = os.path.join(self.mc, *java.split("/"))
+        with mock.patch("launch_pipeline.subprocess.Popen", return_value=mock.Mock(pid=1)), \
+                mock.patch("java_provisioner.get_java_major_version", return_value=major):
+            self.p.launch("p", {"version": version, "path": self.game}, {"executablePath": java, "jvmArguments": ["-Xmx1g"]})
+        return self.backend.calls[-1][2]["jvmArguments"]
+
+    def test_big_forge_packs_start_with_the_boost(self):
+        agent = "-javaagent:" + os.path.join(self.mc, "vega-boost.jar")
+        self.assertEqual(self._boosted(), [agent, "-Xmx1g"])
+        self.assertEqual(self._boosted("neoforge-21.1.77", major=21), [agent, "-Xmx1g"])
+        import zipfile
+        with zipfile.ZipFile(os.path.join(self.mc, "vega-boost.jar")) as z:
+            self.assertIn(b"Premain-Class: vega.Boost", z.read("META-INF/MANIFEST.MF"))
+            self.assertIn("vega/VegaFast.bin", z.namelist())
+            # a class of Java's own package would clash when Forge makes a module of this jar
+            self.assertFalse([n for n in z.namelist() if n.endswith(".class") and not n.startswith("vega/")])
+
+    def test_old_modernfix_does_not_hang_the_game(self):
+        import zipfile
+        mods = os.path.join(self.game, "mods")
+        os.makedirs(mods)
+
+        def modernfix(code):
+            with zipfile.ZipFile(os.path.join(mods, "modernfix-forge-5.3.1+mc1.18.2.jar"), "w") as jar:
+                jar.writestr("org/embeddedt/modernfix/forge/config/NightConfigFixer$MonitoringConfigTracker.class", code)
+
+        unlock = "-javaagent:vega-boost.jar=unlock"
+        modernfix(b"..protectFromSaving..")
+        # Every Java is asked first: one that cannot load the agent would not start the game at all
+        for java in ("runtime/java-runtime-gamma/bin/java.exe", "elsewhere/bin/java.exe"):
+            for code, want in ((0, [unlock, "-Xmx1g"]), (1, ["-Xmx1g"])):
+                with mock.patch("launch_pipeline.subprocess.run", return_value=mock.Mock(returncode=code)) as asked:
+                    self.assertEqual(self._boosted("1.18.2-forge-40.2.10", mods=0, java=java), want)
+                self.assertEqual((asked.call_args.args[0][1:], asked.call_args.kwargs["cwd"]), ([unlock, "-version"], self.game))
+        self.assertTrue(os.path.isfile(os.path.join(self.game, "vega-boost.jar")))
+        modernfix(b"newer, without the lock")
+        self.assertEqual(self._boosted("1.18.2-forge-40.2.10", mods=99), ["-javaagent:" + os.path.join(self.mc, "vega-boost.jar"), "-Xmx1g"])
+
+    def test_boost_stays_away_where_it_could_stop_the_game(self):
+        for case in ({"mods": 99}, {"version": "fabric-loader-0.16.9-1.21.1"}, {"major": 8}, {"major": 16}, {"major": 25},
+                     {"major": None}, {"java": "elsewhere/bin/java.exe"}):
+            with self.subTest(case):
+                self.tearDown(), self.setUp()
+                self.assertEqual(self._boosted(**case), ["-Xmx1g"])
+
+    def test_damaged_boost_copy_is_replaced_and_a_missing_one_is_harmless(self):
+        copy = os.path.join(self.mc, "vega-boost.jar")
+        _touch(copy, b"half")
+        self.assertEqual(len(self._boosted()), 2)
+        self.assertGreater(os.path.getsize(copy), 1000)
+        with mock.patch("asset_paths.asset_path", return_value=os.path.join(self.mc, "none.jar")):
+            self.assertEqual(self._boosted(), ["-Xmx1g"])
+        os.remove(copy)
+        with mock.patch("launch_pipeline.shutil.copyfile", side_effect=PermissionError):
+            self.assertEqual(self._boosted(), ["-Xmx1g"])
 
     def test_launch_rejects_incomplete_profile(self):
         with self.assertRaises(ValueError):
@@ -165,7 +264,6 @@ class _Host(LaunchFlowMixin, QMainWindow):
         self.profiles = {}
         self.ms_login = {"type": "offline", "name": "Steve"}
         self.action_bar = _ActionBar()
-        self.sound_mgr = mock.Mock()
         self._active_threads = []
         self.launch_pipeline = GameLaunchPipeline(mc_dir=mc_dir, backend=_Backend())
         self.save_config = mock.Mock()
@@ -184,6 +282,9 @@ class LaunchFlowTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.mc = os.path.join(self.tmp.name, ".minecraft")
         self.w = _Host(self.mc)
+        sound = mock.patch("launch_flow.ui_sound")
+        self.sound = sound.start()
+        self.addCleanup(sound.stop)
         self.java = mock.patch("java_provisioner.DEFAULT_JAVA_PROVISIONER.resolve_java_runtime",
                                return_value=(21, "C:/java/bin/javaw.exe"))
         self.java.start()
@@ -217,6 +318,141 @@ class LaunchFlowTests(unittest.TestCase):
             t.run()
         self.assertEqual(got, [{"status": "error", "error_msg": "vault broken"}])
 
+    def test_the_games_window_gets_the_modpacks_own_name(self):
+        def window_name(version, **names):
+            session = mock.Mock(version=version)
+            with mock.patch.object(self.w.launch_pipeline, "launch", return_value=session), \
+                    mock.patch("launch_flow.PlaytimeTrackerThread") as tracker, mock.patch("launch_flow.QTimer"):
+                LaunchFlowMixin._do_launch(self.w, {}, version, self.mc, "p", {"path": self.tmp.name, **names})
+            return tracker.call_args.kwargs["window_name"]
+        self.assertEqual(window_name("neoforge-21.1.1", pack_name="DeceasedCraft", name="Ahmet'in oyunu"), "DeceasedCraft")
+        self.assertEqual(window_name("fabric-loader-0.16.9-1.21.1", name="Imported  Pack"), "Imported Pack")
+        self.assertEqual(window_name("1.20.1-forge-47.4.10", name=None), "")
+        for plain in ("1.21.1", "1.20.1-OptiFine_HD_U_I6"):  # no modpack
+            self.assertEqual(window_name(plain, name="Benim"), "")
+
+    def test_old_minecraft_that_restarts_in_a_newer_java_gets_one(self):
+        import json
+        import zipfile
+        prof = os.path.join(self.tmp.name, "prof")
+        os.makedirs(os.path.join(prof, "mods"))
+        os.makedirs(os.path.join(self.mc, "versions", "1.7.10"))
+        _touch(os.path.join(self.mc, "versions", "1.7.10", "1.7.10.json"), b"{}")
+        with zipfile.ZipFile(os.path.join(prof, "mods", "lwjgl3ify-3.1.0.jar"), "w") as jar:
+            jar.writestr("me/eigenraven/lwjgl3ify/relauncher/RelauncherConfig.class", "x")
+        config = os.path.join(prof, "config", "lwjgl3ify-relauncher.json")
+        java8, java21, own = (os.path.join(self.tmp.name, n, "javaw.exe") for n in ("8", "21", "own"))
+        for path in (java8, java21, own):
+            _touch(path)
+        pdata = {"version": "1.7.10", "path": prof, "ram": 5000}
+
+        def play(modern):
+            with mock.patch("java_provisioner.DEFAULT_JAVA_PROVISIONER.resolve_java_runtime",
+                            side_effect=lambda mc_version, *a, **k: (21, modern) if mc_version == "1.21.1" else (8, java8)):
+                self.w._continue_launch("p", pdata)
+            if os.path.exists(config):
+                with open(config, encoding="utf-8") as f:
+                    return json.load(f)
+
+        self.w._download_temurin_and_continue = mock.Mock()
+        with mock.patch("launch_flow.QMessageBox.question", return_value=QMessageBox.Yes):
+            self.assertIsNone(play(None))
+        self.assertEqual(self.w._download_temurin_and_continue.call_args.args[2], 21)
+        self.w._do_launch.assert_not_called()
+
+        data = play(java21)
+        self.assertEqual((data["javaInstallationsCache"], data["javaInstallation"]), ([java21], 0))
+        self.assertEqual((data["maxMemoryMB"], data["forwardLogs"], data["hideSettingsOnLaunch"]), (5000, True, True))
+        # the mod does not hand these on to the second Java
+        safe_log = "-Dlog4j.configurationFile=" + os.path.join(self.mc, "assets", "log_configs", "client-1.7.xml")
+        english = ["-Duser.language=en", "-Duser.country=US"]
+        self.assertEqual(data["customOptions"], [safe_log, "-Xmx5000m", "-Xms5000m", *english])
+        options = self.w._do_launch.call_args.args[0]
+        self.assertEqual((options["executablePath"], options["jvmArguments"]), (java8, ["-Xmx3072m", "-Duser.language=en", "-Duser.country=US", "-Xms256m"]))
+
+        # Another Java and JVM arguments in the launcher's settings reach the game; what the player typed in the mod stays
+        java25 = os.path.join(self.tmp.name, "25", "javaw.exe")
+        _touch(java25)
+        data.update(hideSettingsOnLaunch=False, customOptions=["-Dx=1", *data["customOptions"], "-Dy=2"])
+        with open(config, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        self.assertEqual(play(java21)["hideSettingsOnLaunch"], False)
+        self.w.settings["jvm_args"] = "-Xmx7G -XX:+UseZGC"
+        data = play(java25)
+        self.assertEqual((data["javaInstallationsCache"], data["javaInstallation"]), ([java25, java21], 0))
+        self.assertEqual(data["customOptions"], ["-Dx=1", "-Dy=2", safe_log, *english, "-Xmx7G", "-XX:+UseZGC"])
+        self.assertEqual(data["garbageCollector"], "Custom")  # two collectors: Java would not start
+        self.w.settings["jvm_args"] = ""
+        self.assertEqual(play(java21)["customOptions"], ["-Dx=1", "-Dy=2", safe_log, "-Xmx5000m", "-Xms5000m", *english])
+
+        data = play(java21)
+        data.update(javaInstallationsCache=[java21, own], javaInstallation=1, hideSettingsOnLaunch=False)
+        with open(config, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        self.assertEqual(play(java21), data)  # the player's own choice stays
+        self.assertEqual(play(own), data)
+        self.assertEqual(play(java21), data)  # also after the settings named the same Java for a while
+        os.remove(own)
+        self.assertEqual(play(java21)["javaInstallationsCache"][0], java21)
+        with open(config, "w", encoding="utf-8") as f:
+            f.write('{"javaInstallation": null}')
+        self.assertEqual(play(java21)["javaInstallationsCache"], [java21])  # a damaged file does not stop the game
+
+    def test_download_before_play_ends_in_play_error_or_cancel(self):
+        import time
+        from PySide6.QtCore import QThread, QTimer, Signal
+        from PySide6.QtWidgets import QProgressDialog
+
+        class Download(QThread):  # the signals of JavaDownloadThread
+            progress_val, progress_status, download_finished = Signal(int, int), Signal(str), Signal(bool, str)
+            answer, waits = (True, "java"), False
+
+            def __init__(self, parent=None, **_):
+                super().__init__(parent)
+                self._is_cancelled = False
+
+            def cancel(self):
+                self._is_cancelled = True
+
+            def run(self):
+                self.progress_status.emit("half")
+                self.progress_val.emit(5, 10)
+                while self.waits and not self._is_cancelled:
+                    time.sleep(0.01)
+                self.download_finished.emit(*self.answer)
+
+        self.w._continue_launch = mock.Mock()
+        bar = self.w.action_bar
+
+        def play(cancel=False, **how):
+            self._launching()
+            seen = []
+
+            def look():
+                dlg = self.w.findChildren(QProgressDialog)[-1]
+                seen.append((dlg.labelText(), dlg.value(), bar.progress.value(), bar.play_btn.text()))
+                dlg.findChild(QPushButton).click()
+
+            with mock.patch("java_provisioner.JavaDownloadThread", type("D", (Download,), how)), \
+                    mock.patch("launch_flow.QMessageBox.critical") as told:
+                if cancel:
+                    QTimer.singleShot(200, look)
+                self.w._download_temurin_and_continue("p", {}, 21)
+                for thread in self.w._active_threads:
+                    thread.wait()
+                self.app.processEvents()  # a cancelled window closes before its thread has answered
+            self.assertTrue(bar.progress.isHidden())
+            return seen, told.call_count
+
+        self.assertEqual(play(), ([], 0))
+        self.w._continue_launch.assert_called_once_with("p", {})
+        self.assertEqual(play(answer=(False, "disk full")), ([], 1))
+        self._assert_play_restored()
+        self.assertEqual(play(cancel=True, waits=True), ([("half", 50, 50, "İndiriliyor...")], 0))
+        self._assert_play_restored()
+        self.assertEqual(self.w.statusBar().currentMessage(), "Java indirmesi iptal edildi.")
+        self.w._continue_launch.assert_called_once()
+
     def test_offline_probe_runs_in_token_thread(self):
         from profile_dialogs import TokenValidationThread
         t = TokenValidationThread({"type": "msa"})
@@ -233,7 +469,7 @@ class LaunchFlowTests(unittest.TestCase):
         self.w._on_token_validated({"status": "error", "error_msg": "vault broken"}, "p", {})
         self._assert_play_restored()
         self.assertIn("vault broken", self.w.statusBar().currentMessage())
-        self.w.sound_mgr.play_error.assert_called_once()
+        self.sound.assert_called_once_with("error")
 
     def test_account_changed_during_validation_stays_changed(self):
         checked = {"name": "Old", "id": "1", "type": "ms", "refresh_token": "r"}
@@ -355,7 +591,7 @@ class LaunchFlowTests(unittest.TestCase):
         pdata = {"version": "fabric-loader-0.16.10-1.21.1", "loader": "vanilla", "path": self.tmp.name}
         with mock.patch("launch_flow.QMessageBox.question", return_value=QMessageBox.Yes):
             self.w._continue_launch("p", pdata)
-        self.w.install_engine_for_profile.assert_called_once_with("p", "1.21.1", "fabric")
+        self.w.install_engine_for_profile.assert_called_once_with("p", "1.21.1", "fabric", "0.16.10")  # the very build
         self.w._do_launch.assert_not_called()
         self._assert_play_restored()
 

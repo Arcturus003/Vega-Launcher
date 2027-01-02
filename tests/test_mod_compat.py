@@ -84,6 +84,57 @@ class ApplyTests(unittest.TestCase):
         self._new("addon", [("create", "required", "[2.0,)")])
         self.assertEqual(self._update("addon", "create"), (["addon-1.jar", "create-1.jar"], [], {}))
 
+    def test_update_that_moved_its_code_waits_for_the_add_on_that_calls_it(self):
+        def classes(path, **code):
+            with zipfile.ZipFile(path, "a") as z:
+                for name, body in code.items():
+                    z.writestr(name.replace("__", "/") + ".class", body)
+
+        def start():
+            for folder in (self.mods, self.web):
+                for name in os.listdir(folder):
+                    os.remove(os.path.join(folder, name))
+            self._old("stuff")
+            classes(os.path.join(self.mods, "stuff-1.jar"), net__old__stuff__Main="", net__old__stuff__item__Pack="", lib__shaded__x__A="")
+            self._new("stuff")
+            classes(os.path.join(self.web, "stuff-2.jar"), net__renamed__stuff__Main="")
+            self._old("compat")  # says nothing about needing "stuff"
+            classes(os.path.join(self.mods, "compat-1.jar"), me__compat__Mixin="..net/old/stuff/item/Pack..")
+            with open(os.path.join(self.mods, "broken.jar"), "wb") as f:
+                f.write(b"no zip")
+
+        start()
+        self.assertEqual(self._update("stuff"), ([], [], {"stuff-1.jar": "compat-1.jar"}))
+        start()
+        self._new("compat")
+        classes(os.path.join(self.web, "compat-2.jar"), me__compat__Mixin="..net/renamed/stuff/Main..")
+        self.assertEqual(self._update("stuff", "compat"), (["stuff-1.jar", "compat-1.jar"], [], {}))
+        # the new add-on cannot be installed, so its old one still needs the old code
+        start()
+        self._new("compat", [("neoforge", "required", "[99,)")])
+        self.assertEqual(self._update("stuff", "compat"), ([], [], {"compat-1.jar": "neoforge", "stuff-1.jar": "compat-1.jar"}))
+        # nobody uses the moved code: the other mod brings its own copy
+        start()
+        classes(os.path.join(self.mods, "compat-1.jar"), net__old__stuff__Own="")
+        self.assertEqual(self._update("stuff"), (["stuff-1.jar"], [], {}))
+
+    def test_a_damaged_mod_does_not_stop_the_other_updates(self):
+        self._old("stuff")
+        self._new("stuff")
+        for path, name in ((os.path.join(self.mods, "stuff-1.jar"), "net/old/stuff/Main.class"),
+                           (os.path.join(self.web, "stuff-2.jar"), "net/renamed/stuff/Main.class")):
+            with zipfile.ZipFile(path, "a") as z:
+                z.writestr(name, "")
+        self._old("hurt")
+        hurt = os.path.join(self.mods, "hurt-1.jar")
+        with zipfile.ZipFile(hurt, "a") as z:
+            z.writestr("me/hurt/Main.class", "GOOD BYTES")
+        with open(hurt, "rb") as f:
+            data = f.read()
+        with open(hurt, "wb") as f:
+            f.write(data.replace(b"GOOD BYTES", b"EVIL BYTES"))  # the checksum no longer fits
+        self.assertEqual(self._update("stuff"), (["stuff-1.jar"], [], {}))
+
     def test_held_library_holds_the_updates_that_need_it(self):
         self._old("create")
         self._new("create")
@@ -133,6 +184,13 @@ class ApplyTests(unittest.TestCase):
                                                       "breaks": {"optifine": "*"}}))
         self.assertEqual(mc.read_mod_info(path, "fabric").deps,
                          [("sodium", "required", ["0.6.x"]), ("optifine", "incompatible", ["*"])])
+
+    def test_old_forge_does_not_read_mods_toml(self):
+        with tempfile.TemporaryDirectory() as mods:
+            with zipfile.ZipFile(os.path.join(mods, "shields-1.12.2.jar"), "w") as z:
+                z.writestr("META-INF/mods.toml", '[[mods]]\nmodId="shields"\n[[dependencies.shields]]\nmodId="forge"\nmandatory=true\nversionRange="[26,)"')
+            self.assertIsNone(mc.loader_upgrade_needed(mods, "forge", "14.23.5.2855"))
+            self.assertIsNotNone(mc.loader_upgrade_needed(mods, "forge", "25.0.10"))
 
     def test_loader_upgrade_needed(self):
         _toml(os.path.join(self.mods, "createdeco.jar"), "createdeco", "2.2.0", [("neoforge", "required", "[21.1.268,)")])

@@ -179,7 +179,6 @@ class JavaProvisioner:
 
     def find_mojang_runtime(
         self,
-        mc_version: str,
         target_major: int,
         mc_dir: Optional[str] = None,
     ) -> Optional[str]:
@@ -299,7 +298,7 @@ class JavaProvisioner:
             return req_major, portable
 
         # 3. Check official Mojang runtime inside <mc_dir>/runtime/
-        mojang_rt = self.find_mojang_runtime(mc_version, req_major, mc_dir)
+        mojang_rt = self.find_mojang_runtime(req_major, mc_dir)
         if mojang_rt:
             return req_major, mojang_rt
 
@@ -472,7 +471,6 @@ class JavaProvisioner:
                 "major": target_major,
                 "installed": True,
                 "is_portable": True,
-                "source": "Temurin (Dahili)",
                 "path": portable,
                 "version_str": ver_str,
             }
@@ -487,7 +485,6 @@ class JavaProvisioner:
                 "major": target_major,
                 "installed": True,
                 "is_portable": False,
-                "source": "Sistem Java",
                 "path": sys_cand,
                 "version_str": ver_str,
             }
@@ -496,7 +493,6 @@ class JavaProvisioner:
             "major": target_major,
             "installed": False,
             "is_portable": False,
-            "source": "Yok",
             "path": None,
             "version_str": None,
         }

@@ -1,5 +1,3 @@
-import hashlib
-import os
 import re
 import threading
 import time
@@ -17,7 +15,9 @@ from PySide6.QtGui import QColor, QDesktopServices, QImage, QLinearGradient, QPa
 import auth_vault
 import theme_manager
 from asset_paths import asset_path
+import i18n
 from i18n import tx
+from server_instance import offline_player_id
 from ui_components import SkinPreviewThread, park_thread
 
 
@@ -27,8 +27,7 @@ def create_offline_account(username: str, game_dirs=()) -> dict:
     name = (username or "").strip()
     if not name:
         name = "Player"
-    # Java's nameUUIDFromBytes: MD5 without a namespace
-    player = uuid.UUID(bytes=hashlib.md5(f"OfflinePlayer:{name}".encode()).digest(), version=3)
+    player = uuid.UUID(offline_player_id(name))
     old = uuid.uuid3(uuid.NAMESPACE_DNS, f"OfflinePlayer:{name}")
     if any(next(Path(d, "saves").glob(f"*/{sub}/{old}.dat"), None)
            for d in game_dirs for sub in ("playerdata", "players/data")):  # the second one is 26.1's layout
@@ -139,19 +138,8 @@ class AccountLoginDialog(QDialog):
         self._user_code = ""
         self._page_url = ""
 
-        lang, theme_key = "tr", "electric_amethyst"
-        p = parent
-        while p:
-            if hasattr(p, "settings") and isinstance(p.settings, dict):
-                lang = p.settings.get("language", "tr")
-                theme_key = p.settings.get("theme", theme_key)
-                break
-            if hasattr(p, "lang") and isinstance(p.lang, str):
-                lang = p.lang
-                break
-            p = getattr(p, "parent", lambda: None)()
-        self.lang = lang
-        self._theme = theme_manager.get_theme(theme_key)
+        self.lang = i18n.current()
+        self._theme = theme_manager.THEME
 
         # the server screen's parts, imported late: that screen is heavy and not needed to open this module
         from server_pages import _btn_neutral_qss, _input_qss

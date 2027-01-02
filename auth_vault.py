@@ -162,6 +162,7 @@ class AuthenticationVault:
         targets = [(host, port), (host, 53)]
         if host != "8.8.8.8":
             targets.append(("8.8.8.8", 53))
+        targets.append(("login.microsoftonline.com", 443))  # school and office networks block the two above
         for target_host, target_port in targets:
             try:
                 with socket.create_connection((target_host, target_port), timeout=timeout):
@@ -355,6 +356,4 @@ class AuthenticationVault:
 
         return {"status": "need_login", "refreshed_login": None, "error_msg": ""}
 
-
-DEFAULT_AUTH_VAULT = AuthenticationVault()
 

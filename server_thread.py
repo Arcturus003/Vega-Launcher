@@ -32,8 +32,9 @@ class MinecraftServerThread(QThread):
         # Private parser for this thread's signals; the shared coordinator is fed only by the GUI's log() slot.
         self._parser = ServerConsoleParser()
 
-    def _write_forge_heap_args(self):
+    def _write_forge_heap_args(self, java_exe=None):
         """Forge/NeoForge run.bat reads heap flags from user_jvm_args.txt, not from our command line."""
+        from launch_pipeline import ENGLISH_JAVA, unlock_arguments
         path = os.path.join(self.server_dir, "user_jvm_args.txt")
         try:
             lines = []
@@ -42,10 +43,13 @@ class MinecraftServerThread(QThread):
                     # drop only -Xms/-Xmx tokens; other flags on the same line stay
                     lines = [ln if ln.lstrip().startswith("#") else re.sub(r'(?:^|\s)-Xm[sx]\S*', '', ln).strip()
                              for ln in f.read().splitlines()]
-                    lines = [ln for ln in lines if ln]
+                    lines = [ln for ln in lines if ln and "vega-boost.jar" not in ln]
             if not any("-Dfile.encoding=" in ln and not ln.lstrip().startswith("#") for ln in lines):
                 lines.append("-Dfile.encoding=UTF-8")  # Java 17 on a Turkish Windows would log in windows-1254
+            if not any("-Duser.language=" in ln and not ln.lstrip().startswith("#") for ln in lines):
+                lines += ENGLISH_JAVA
             lines += [f"-Xms{self.ram_gb}G", f"-Xmx{self.ram_gb}G"]
+            lines += unlock_arguments(java_exe or self.java_path, self.server_dir)
             tmp = path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 f.write("\n".join(lines) + "\n")
@@ -208,6 +212,13 @@ class MinecraftServerThread(QThread):
                             self.lang,
                         )
                     )
+                if diff.kept:
+                    names = ", ".join(diff.kept)
+                    self.log_ready.emit(tx(
+                        f"[WARNING] These mods are switched off in the profile but stay on the server, because its world uses them: {names}. "
+                        "To join, you may have to switch them on again.",
+                        f"[UYARI] Şu modlar profilde kapalı ama dünya onları kullandığı için sunucuda kaldı: {names}. "
+                        "Sunucuya girmek için onları yeniden açman gerekebilir.", self.lang))
                 try:
                     new_dirs = ServerInstance(self.server_dir).add_missing_pack_dirs(self.sync_client_path)
                 except OSError as e:  # unlike missing mods, this cannot damage the world; the next start tries again
@@ -244,16 +255,16 @@ class MinecraftServerThread(QThread):
                         f.write(content)
             except Exception:
                 pass
-            self._write_forge_heap_args()
+            self._write_forge_heap_args(java_exe)
             cmd = ["cmd.exe", "/c", r".\run.bat", "nogui"]  # relative to cwd: cmd splits a full path at "&"
         else:
+            from launch_pipeline import ENGLISH_JAVA
             cmd = [
                 java_exe,
+                *ENGLISH_JAVA,
                 f"-Xms{self.ram_gb}G",
                 f"-Xmx{self.ram_gb}G",
                 "-Dfile.encoding=UTF-8",  # Java 17 on a Turkish Windows would log in windows-1254
-                "-Dusing.aikars.flags=https://mcflags.emc.gs",
-                "-Daikars.new.flags=true",
                 "-jar",
                 self.jar_name,
                 "nogui"
@@ -392,7 +403,6 @@ class MinecraftServerThread(QThread):
     def _kill_tree(self):
         if self.process:
             try:
-                import os
                 if os.name == 'nt':
                     subprocess.run(
                         ["taskkill", "/F", "/T", "/PID", str(self.process.pid)],

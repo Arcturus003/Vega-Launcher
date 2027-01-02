@@ -1,40 +1,16 @@
 """
 Vega Launcher — UI Sound Effects Manager (sound_manager.py)
-Loads bundled 44.1kHz WAV sound effects read-only from assets/sounds/ via QSoundEffect.
+Plays the WAV files game_assets.py made from the player's own Minecraft, via QSoundEffect.
+Without an installed game there are none, and every play call does nothing.
 """
 
 import os
 import time
 from typing import Dict, List
-from PySide6.QtCore import QObject, QUrl
+from PySide6.QtCore import QObject, QTimer, QUrl
 from PySide6.QtMultimedia import QSoundEffect
 
-from asset_paths import asset_path
-
-
-SOUND_NAMES = (
-    "click",
-    "launch",
-    "levelup",
-    "error",
-    "door_open",
-    "door_close",
-    "book_flip",
-    "enderchest_open",
-    "enderchest_close",
-    "break",
-    "fizz",
-    "beacon_activate",
-    "beacon_deactivate",
-    "challenge_complete",
-    "amethyst_shimmer",
-    "enchant",
-    "pop",
-    "teleport",
-    "lever_on",
-    "lever_off",
-    "bookshelf_insert",
-)
+from game_assets import SOUNDS
 
 
 class SoundManager(QObject):
@@ -50,7 +26,7 @@ class SoundManager(QObject):
 
     def __init__(self, parent=None, sounds_dir: str = None):
         super().__init__(parent)
-        self.sounds_dir = sounds_dir if sounds_dir else asset_path("sounds")
+        self.sounds_dir = sounds_dir
         self._enabled = True
         self._volume = 70  # 0 to 100
         self._effects: Dict[str, QSoundEffect] = {}
@@ -59,15 +35,18 @@ class SoundManager(QObject):
         self._last_click_time = 0.0
         self._last_sound_times: Dict[str, float] = {}
         self._sound_cooldown = 0.14
-        self._init_sounds()
+        self.load(sounds_dir)
 
-    def _init_sounds(self):
-        """Load bundled WAV files read-only; never writes to Program Files or blocks the UI thread."""
+    def load(self, sounds_dir: str):
+        """Load the WAV files of the folder that are not loaded yet; never writes to it."""
+        self.sounds_dir = sounds_dir
         if not self.sounds_dir or not os.path.isdir(self.sounds_dir):
             return
 
         vol_float = self._volume / 100.0
-        for name in SOUND_NAMES:
+        for name in SOUNDS:
+            if name in self._effects:
+                continue
             file_path = os.path.join(self.sounds_dir, f"{name}.wav")
             if not os.path.isfile(file_path):
                 continue
@@ -81,8 +60,7 @@ class SoundManager(QObject):
 
         # Dedicated voice pool for UI click feedback (4 round-robin voices prevents clipping)
         click_path = os.path.join(self.sounds_dir, "click.wav")
-        self._click_voices = []
-        if os.path.isfile(click_path):
+        if not self._click_voices and os.path.isfile(click_path):
             click_url = QUrl.fromLocalFile(click_path)
             for _ in range(4):
                 try:
@@ -125,6 +103,8 @@ class SoundManager(QObject):
         if now - last_t < getattr(self, "_sound_cooldown", 0.14):
             return
         self._last_sound_times[sound_name] = now
+        if sound_name == "break":
+            QTimer.singleShot(1000, lambda: self.play("fizz", force=force))
 
         effect = self._effects.get(sound_name)
         if effect:
@@ -164,77 +144,10 @@ class SoundManager(QObject):
             except Exception:
                 pass
 
-    def play_launch(self, force: bool = False):
-        self.play("launch", force=force)
-
-    def play_levelup(self, force: bool = False):
-        self.play("levelup", force=force)
-
-    def play_error(self, force: bool = False):
-        self.play("error", force=force)
-
-    def play_door_open(self, force: bool = False):
-        self.play("door_open", force=force)
-
-    def play_door_close(self, force: bool = False):
-        self.play("door_close", force=force)
-
-    def play_book_flip(self, force: bool = False):
-        self.play("book_flip", force=force)
-
-    def play_enderchest_open(self, force: bool = False):
-        self.play("enderchest_open", force=force)
-
-    def play_enderchest_close(self, force: bool = False):
-        self.play("enderchest_close", force=force)
-
-    def play_break(self, force: bool = False):
-        if not self._enabled and not force:
-            return
-        self.play("break", force=force)
-        try:
-            from PySide6.QtCore import QTimer
-            QTimer.singleShot(1000, lambda: self.play("fizz", force=force))
-        except Exception:
-            pass
-
-    def play_fizz(self, force: bool = False):
-        self.play("fizz", force=force)
-
-    def play_beacon_activate(self, force: bool = False):
-        self.play("beacon_activate", force=force)
-
-    def play_beacon_deactivate(self, force: bool = False):
-        self.play("beacon_deactivate", force=force)
-
-    def play_challenge_complete(self, force: bool = False):
-        self.play("challenge_complete", force=force)
-
-    def play_amethyst_shimmer(self, force: bool = False):
-        self.play("amethyst_shimmer", force=force)
-
-    def play_enchant(self, force: bool = False):
-        self.play("enchant", force=force)
-
-    def play_pop(self, force: bool = False):
-        self.play("pop", force=force)
-
-    def play_teleport(self, force: bool = False):
-        self.play("teleport", force=force)
-
-    def play_lever_on(self, force: bool = False):
-        self.play("lever_on", force=force)
-
-    def play_lever_off(self, force: bool = False):
-        self.play("lever_off", force=force)
-
-    def play_bookshelf_insert(self, force: bool = False):
-        self.play("bookshelf_insert", force=force)
-
 
 def ui_sound(name: str) -> None:
-    """Play one of the play_<name> sounds; a sound problem never stops the action it belongs to."""
+    """Play one of game_assets.SOUNDS; a sound problem never stops the action it belongs to."""
     try:
-        getattr(SoundManager.get_instance(), f"play_{name}")()
+        SoundManager.get_instance().play(name)
     except Exception as e:
         print(f"[SoundManager] '{name}' could not be played: {e}")

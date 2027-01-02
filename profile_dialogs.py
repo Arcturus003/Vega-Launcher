@@ -44,21 +44,18 @@ class EditProfileDialog(QDialog):
             current_banner = ""
         super().__init__(parent)
         self.delete_requested = False
+        self.saved_name = current_name
         en = is_en()
         self.setWindowTitle(tx("Edit Profile", "Profili Düzenle"))
         self.resize(520, 640)
         self.setMinimumWidth(480)
 
-        self.current_icon = (current_icon or "🎮").strip()
+        self.current_icon = (current_icon or "⛏️").strip()
         self.current_banner = (current_banner or "").strip()
         self.preset_buttons = []
         self.preset_banner_buttons = []
 
-        theme_key = "electric_amethyst"
-        if parent and hasattr(parent, "settings") and isinstance(parent.settings, dict):
-            theme_key = parent.settings.get("theme", "electric_amethyst")
-        self.theme_key = theme_key
-        t_data = theme_manager.get_theme(theme_key)
+        t_data = theme_manager.THEME
         r, g, b = t_data["rgb"]
         glow_color = t_data["glow"]
         prim_light = t_data["primary_light"]
@@ -71,7 +68,7 @@ class EditProfileDialog(QDialog):
 
                 background-color: #12121A;
 
-                border: 1px solid rgba(139, 92, 246, 0.45);
+                border: 1px solid rgba(58, 120, 207, 0.45);
 
                 border-radius: 14px;
 
@@ -91,7 +88,7 @@ class EditProfileDialog(QDialog):
 
                 background: #1A1A26;
 
-                border: 1px solid rgba(139, 92, 246, 0.35);
+                border: 1px solid rgba(58, 120, 207, 0.35);
 
                 border-radius: 8px;
 
@@ -105,14 +102,14 @@ class EditProfileDialog(QDialog):
 
             QLineEdit:focus, QSpinBox:focus {
 
-                border-color: #A855F7;
+                border-color: #5C9DEB;
 
                 background: #202030;
 
             }
 
         """
-        self.setStyleSheet(theme_manager.generate_theme_qss(base_dlg_qss, theme_key))
+        self.setStyleSheet(base_dlg_qss)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(22, 18, 22, 18)
@@ -163,7 +160,7 @@ class EditProfileDialog(QDialog):
         """)
         p_lay = QVBoxLayout(self.preview_box)
         p_lay.setContentsMargins(0, 0, 0, 0)
-        self.preview_lbl = QLabel(self.current_icon or "🎮")
+        self.preview_lbl = QLabel(self.current_icon or "⛏️")
         self.preview_lbl.setAlignment(Qt.AlignCenter)
         self.preview_lbl.setStyleSheet("font-size: 26px; background: transparent; font-family: 'Segoe UI Emoji', 'Apple Color Emoji', 'Noto Color Emoji', sans-serif;")
         p_lay.addWidget(self.preview_lbl)
@@ -176,7 +173,7 @@ class EditProfileDialog(QDialog):
         self.custom_icon_input = QLineEdit()
         self.custom_icon_input.setPlaceholderText(tx("E.g.: 🎮, ⚔️, ⛏️", "Örn: 🎮, ⚔️, ⛏️"))
         self.custom_icon_input.setStyleSheet("font-family: 'Segoe UI Emoji', 'Apple Color Emoji', 'Noto Color Emoji', 'Segoe UI', sans-serif; font-size: 18px; padding: 2px 8px;")
-        self.custom_icon_input.setText(self.current_icon or "🎮")
+        self.custom_icon_input.setText(self.current_icon or "⛏️")
         self.custom_icon_input.textChanged.connect(self._on_custom_icon_changed)
         custom_vbox.addWidget(hint_lbl)
         custom_vbox.addWidget(self.custom_icon_input)
@@ -194,9 +191,9 @@ class EditProfileDialog(QDialog):
             btn = QPushButton(sym)
             btn.setFixedSize(36, 36)
             btn.setCursor(Qt.PointingHandCursor)
-            is_active = (sym == (self.current_icon or "🎮"))
+            is_active = (sym == (self.current_icon or "⛏️"))
             self._style_preset_btn(btn, is_active)
-            btn.clicked.connect(lambda ch=False, s=sym, b=btn: self._select_preset_icon(s, b))
+            btn.clicked.connect(lambda ch=False, s=sym: self._select_preset_icon(s))
             self.preset_buttons.append((sym, btn))
             grid.addWidget(btn, i // cols, i % cols)
         layout.addLayout(grid)
@@ -270,7 +267,7 @@ class EditProfileDialog(QDialog):
 
                 background: rgba({r}, {g}, {b}, 0.18);
 
-                color: #EDE9FE;
+                color: #E8F3FE;
 
                 border: 1px solid rgba({r}, {g}, {b}, 0.4);
 
@@ -371,7 +368,7 @@ class EditProfileDialog(QDialog):
             }
 
         """)
-        del_btn.clicked.connect(lambda checked=False: self._on_delete_clicked(en))
+        del_btn.clicked.connect(lambda checked=False: self._on_delete_clicked())
         btn_layout.addWidget(del_btn)
 
         btn_layout.addStretch()
@@ -454,8 +451,7 @@ class EditProfileDialog(QDialog):
 
     def _update_banner_preview(self):
         banner = self.current_banner
-        theme_key = getattr(self, "theme_key", "electric_amethyst")
-        t_data = theme_manager.get_theme(theme_key)
+        t_data = theme_manager.THEME
         r, g, b = t_data["rgb"]
         prim_light = t_data["primary_light"]
         if not banner:
@@ -531,8 +527,7 @@ class EditProfileDialog(QDialog):
             self._update_banner_preview()
 
     def _style_preset_btn(self, btn, is_active):
-        theme_key = getattr(self, "theme_key", "electric_amethyst")
-        t_data = theme_manager.get_theme(theme_key)
+        t_data = theme_manager.THEME
         r, g, b = t_data["rgb"]
         glow = t_data["glow"]
         prim = t_data["primary"]
@@ -584,7 +579,7 @@ class EditProfileDialog(QDialog):
 
             """)
 
-    def _select_preset_icon(self, sym, active_btn):
+    def _select_preset_icon(self, sym):
         if getattr(self, "current_icon", None) == sym:
             return
         ui_sound("click")
@@ -598,16 +593,16 @@ class EditProfileDialog(QDialog):
 
     def _on_custom_icon_changed(self, text):
         clean = text.strip()
-        self.current_icon = clean or "🎮"
+        self.current_icon = clean or "⛏️"
         self.preview_lbl.setText(self.current_icon)
         for s, b in self.preset_buttons:
             self._style_preset_btn(b, s == self.current_icon)
 
-    def _on_delete_clicked(self, en):
+    def _on_delete_clicked(self):
         reply = QMessageBox.question(
             self,
             tx("Confirm Delete", "Silme Onayı"),
-            tx(f"Are you sure you want to permanently delete profile '{self.name_input.text().strip()}'?\n(All mods and settings will be removed)", f"'{self.name_input.text().strip()}' profilini tamamen silmek istediğinize emin misiniz?\n(Tüm modlar ve ayarlar silinecektir)"),
+            tx(f"Are you sure you want to permanently delete profile '{self.saved_name}'?\n(Its worlds, world backups, mods and settings will be removed)", f"'{self.saved_name}' profilini tamamen silmek istediğinize emin misiniz?\n(Dünyaları, dünya yedekleri, modları ve ayarları silinecek)"),
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.No
         )
@@ -621,10 +616,6 @@ class EditProfileDialog(QDialog):
 class AddProfileDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
-        lang = "tr"
-        if parent and hasattr(parent, "settings") and isinstance(parent.settings, dict):
-            lang = parent.settings.get("language", "tr")
-        self.lang = lang
 
         self.setWindowTitle(tx("Add New Profile", "Yeni Profil Ekle"))
         self.resize(480, 420)
@@ -722,7 +713,7 @@ class AddProfileDialog(QDialog):
 
                 background-color: #383850;
 
-                border: 1px solid #6E44FF;
+                border: 1px solid #3F7FDB;
 
             }
 
@@ -749,7 +740,7 @@ class AddProfileDialog(QDialog):
         import_action_layout = QHBoxLayout()
         self.btn_refresh_instances = QPushButton(tx("Refresh", "Yenile"))
         self.btn_do_import = QPushButton(tx("Import Selected", "Seçileni İçe Aktar"))
-        self.btn_do_import.setStyleSheet("background-color: #6E44FF; color: white; font-weight: bold; padding: 6px 14px;")
+        self.btn_do_import.setStyleSheet("background-color: #3F7FDB; color: white; font-weight: bold; padding: 6px 14px;")
         self.btn_do_import.setEnabled(False)
         import_action_layout.addWidget(self.btn_refresh_instances)
         import_action_layout.addStretch()
@@ -960,7 +951,7 @@ class AddProfileDialog(QDialog):
         self.engine_combo.blockSignals(True)
         self.engine_combo.clear()
 
-        loaders = DEFAULT_META_PROVIDER.get_compatible_loaders(mc_ver, lang=getattr(self, "lang", "tr"))
+        loaders = DEFAULT_META_PROVIDER.get_compatible_loaders(mc_ver, lang=i18n.current())
         for label, val in loaders:
             self.engine_combo.addItem(label, val)
 
@@ -1005,9 +996,9 @@ class ProfileWidget(QWidget):
 
             QFrame {
 
-                background: rgba(139, 92, 246, 0.16);
+                background: rgba(58, 120, 207, 0.16);
 
-                border: 1px solid rgba(139, 92, 246, 0.35);
+                border: 1px solid rgba(58, 120, 207, 0.35);
 
                 border-radius: 8px;
 
@@ -1016,12 +1007,12 @@ class ProfileWidget(QWidget):
         """)
         icon_box_lay = QVBoxLayout(self.icon_box)
         icon_box_lay.setContentsMargins(0, 0, 0, 0)
-        disp_icon = icon or "🎮"
+        disp_icon = icon or "⛏️"
         self.icon_lbl = QLabel(disp_icon)
         self.icon_lbl.setAlignment(Qt.AlignCenter)
         is_emoji = any(ord(c) > 0x2000 for c in disp_icon)
         f_size = "16px" if is_emoji else "13px"
-        self.icon_lbl.setStyleSheet(f"font-size: {f_size}; font-weight: bold; color: #EDE9FE; background: transparent; font-family: 'Segoe UI Emoji', 'Apple Color Emoji', 'Noto Color Emoji', 'Segoe UI', sans-serif;")
+        self.icon_lbl.setStyleSheet(f"font-size: {f_size}; font-weight: bold; color: #E8F3FE; background: transparent; font-family: 'Segoe UI Emoji', 'Apple Color Emoji', 'Noto Color Emoji', 'Segoe UI', sans-serif;")
         icon_box_lay.addWidget(self.icon_lbl)
         layout.addWidget(self.icon_box)
 
@@ -1039,7 +1030,7 @@ class ProfileWidget(QWidget):
         meta_layout.setAlignment(Qt.AlignVCenter)
         disp_version = str(version).replace("fabric-loader-", "fabric-")
         self.v_badge = QLabel(f"v {disp_version}")
-        self.v_badge.setStyleSheet("color: #A78BFA; font-family: Consolas, monospace; font-size: 11px; font-weight: 600; background: transparent;")
+        self.v_badge.setStyleSheet("color: #7DB4F0; font-family: Consolas, monospace; font-size: 11px; font-weight: 600; background: transparent;")
 
         sep = QLabel("·")
         sep.setStyleSheet("color: #475569; font-weight: bold; font-size: 12px; background: transparent;")
@@ -1058,28 +1049,19 @@ class ProfileWidget(QWidget):
         # info_layout takes the slack so long names aren't clipped early
 
         self.check_lbl = QLabel("✓")
-        self.check_lbl.setStyleSheet("font-size: 18px; font-weight: 900; color: #C084FC; background: transparent; padding-right: 6px;")
+        self.check_lbl.setStyleSheet("font-size: 18px; font-weight: 900; color: #8CC4F5; background: transparent; padding-right: 6px;")
         self.check_lbl.setVisible(False)
         layout.addWidget(self.check_lbl)
 
-        init_th = "electric_amethyst"
-        if parent:
-            try:
-                win = parent.window() if hasattr(parent, "window") else parent
-                if win and hasattr(win, "settings") and isinstance(win.settings, dict):
-                    init_th = win.settings.get("theme", "electric_amethyst")
-            except Exception:
-                pass
-        self.set_theme(init_th)
+        self.apply_accent()
 
     def set_selected(self, selected: bool):
         if hasattr(self, "check_lbl"):
             self.check_lbl.setVisible(bool(selected))
 
-    def set_theme(self, theme_key):
-        self._active_theme = theme_key
+    def apply_accent(self):
         try:
-            t = theme_manager.get_theme(theme_key)
+            t = theme_manager.THEME
             r, g, b = t["rgb"]
             glow = t["glow"]
             self.setStyleSheet("ProfileWidget { background: transparent; border: none; }")
@@ -1108,7 +1090,6 @@ class ProfileWidget(QWidget):
         self.lang = lang
 
     def sizeHint(self):
-        from PySide6.QtCore import QSize
         return QSize(200, 72)
 
 
@@ -1123,25 +1104,15 @@ class VegaInstallModal(QDialog):
         self.setFixedSize(520, 230)
         self._is_cancelled = False
 
-        self.lang = "tr"
-        if parent and hasattr(parent, "settings") and isinstance(parent.settings, dict):
-            self.lang = parent.settings.get("language", "tr")
-        elif parent and hasattr(parent, "lang"):
-            self.lang = parent.lang
-
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
 
-        theme_key = "electric_amethyst"
-        if parent and hasattr(parent, "settings") and isinstance(parent.settings, dict):
-            theme_key = parent.settings.get("theme", "electric_amethyst")
-        t = theme_manager.get_theme(theme_key)
+        t = theme_manager.THEME
         r, g, b = t["rgb"]
         primary = t["primary"]
         glow = t["glow"]
         prim_light = t["primary_light"]
 
-        secondary = t.get("secondary", "#06B6D4")
 
         self.container = QFrame(self)
         self.container.setStyleSheet(f"""
@@ -1309,7 +1280,7 @@ class VegaInstallModal(QDialog):
 _MAIN_FONTS_LOADED = False
 
 def load_custom_fonts(base_dir=None):
-    """Loads bundled Minecraft pixel fonts (Minecraft Five, Minecraft) into QFontDatabase."""
+    """Loads the launcher's own pixel font (Vega Pixel, see vega_pixel/build.py) into QFontDatabase."""
     global _MAIN_FONTS_LOADED
     if _MAIN_FONTS_LOADED:
         return

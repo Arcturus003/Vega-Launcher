@@ -1,3 +1,5 @@
+import hashlib
+import json
 import os
 import tempfile
 import threading
@@ -58,6 +60,29 @@ class CrashFileTests(unittest.TestCase):
         report = CrashAnalyzer.analyze_profile(self.root, exit_code=1, lang="en")
         self.assertIn("Java 25", report.diagnosis)
 
+    def test_the_mod_that_failed_first_is_blamed_not_the_one_in_the_report(self):
+        import zipfile
+        os.makedirs(os.path.join(self.root, "mods"))
+        with zipfile.ZipFile(os.path.join(self.root, "mods", "sable_sa_compat-1.0.4.jar"), "w") as z:
+            z.writestr("META-INF/neoforge.mods.toml", '[[mods]]\nmodId="sable_sa_compat"\nversion="1.0.4"')
+        log = os.path.join(self.root, "logs", "latest.log")
+        rest = "[12:00:01] [Render thread/INFO] [x/]: Cowardly refusing to send event to a broken mod state\n" * 2000
+        _write(os.path.join(self.root, "crash-reports", "crash-1.txt"),
+               "---- Minecraft Crash Report ----\njava.lang.ExceptionInInitializerError: null\n\tat immersive_armors.ItemsClient\n")
+        for text, reason in (
+                ("Failed to register automatic subscribers. ModID: sable_sa_compat\n"
+                 "java.lang.NoClassDefFoundError: net/mcreator/stuff/Model\n\tat java.lang.Class.forName0", "net/mcreator/stuff/Model"),
+                ("Failed to create mod instance. ModID: sable_sa_compat, class com.x.Main\n"
+                 "java.lang.IllegalStateException: no config\n\tat com.x.Main", "IllegalStateException: no config")):
+            _write(log, f"[12:00:00] [main/INFO] [x/]: start\n[12:00:00] [modloading-worker-0/ERROR] [FMLModContainer/LOADING]: {text}\n{rest}")
+            report = CrashAnalyzer.analyze_profile(self.root, exit_code=1, lang="en", since=time.time() - 60)
+            self.assertEqual((report.culprit_file, report.can_auto_fix), ("sable_sa_compat-1.0.4.jar", True))
+            self.assertIn(reason, report.diagnosis)
+            self.assertNotIn("Cowardly", report.raw_log)
+        os.utime(log, (time.time() - 86400,) * 2)  # another day's log explains nothing
+        report = CrashAnalyzer.analyze_profile(self.root, exit_code=1, lang="en", since=time.time() - 60)
+        self.assertIsNone(report.culprit_file)
+
     def test_old_report_does_not_blame_a_mod_for_todays_crash(self):
         _write(os.path.join(self.root, "crash-reports", "old.txt"), "MixinApplyError sodium.mixins.json", age=86400)
         _write(os.path.join(self.root, "logs", "latest.log"), "java.lang.OutOfMemoryError: Java heap space")
@@ -111,6 +136,24 @@ class CrashFileTests(unittest.TestCase):
         self.assertEqual(title("java.lang.NullPointerException: x" + flags), "Game Crash Detected")
         self.assertEqual(title("java.lang.OutOfMemoryError: Metaspace" + flags), "Out of Memory (RAM)")
 
+    def test_chat_never_decides_the_diagnosis(self):
+        chat = ("[12:00:01] [Render thread/INFO]: [System] [CHAT] <Bob> MixinApplyError sodium.mixins.json\n"
+                "[12:00:02] [Client thread/INFO]: [CHAT] <Bob> java.lang.OutOfMemoryError\n"
+                "[12:00:03] [Render thread/INFO]: [CHAT] <Bob> Failed to create mod instance. ModID: sodium\n")
+        with tempfile.TemporaryDirectory() as root:
+            _write(os.path.join(root, "logs", "latest.log"), chat)
+            report = CrashAnalyzer.analyze_profile(root, lang="en")
+            self.assertEqual((report.recognized, report.can_auto_fix, report.raw_log.replace("\r\n", "\n")), (False, False, chat))
+            _write(os.path.join(root, "logs", "latest.log"), chat + "java.lang.UnsupportedClassVersionError: class file version 65.0\n")
+            self.assertEqual(CrashAnalyzer.analyze_profile(root, lang="en").title, "Incompatible Java Version")
+
+    def test_full_computer_memory_does_not_ask_for_more_ram(self):
+        text = ("#\n# There is insufficient memory for the Java Runtime Environment to continue.\n"
+                "# Native memory allocation (mmap) failed to map 130023424 bytes\njava.lang.OutOfMemoryError")
+        report = CrashAnalyzer.analyze_text(text, lang="en")
+        self.assertEqual(report.title, "Computer Ran Out of Memory")
+        self.assertIn("lower the RAM", report.suggested_action)
+
     def test_crash_window_colors_levels_and_opens_reports_at_the_top(self):
         from crash_analyzer import VegaCrashDetectiveModal
         app = QApplication.instance() or QApplication([])
@@ -131,9 +174,29 @@ class CrashFileTests(unittest.TestCase):
             self.assertEqual(bar.value(), 0 if at_top else bar.maximum(), name)
             dlg.close()
 
+    def test_switching_off_the_blamed_mod_touches_only_that_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("bad.jar", "bad.jar.disabled", "good.jar"):  # an older copy was switched off before
+                _write(os.path.join(d, name), name)
+            report = mock.Mock(culprit_path=os.path.join(d, "bad.jar"))
+            self.assertEqual(CrashAnalyzer.disable_culprit_mod(report), (True, "bad.jar.disabled"))
+            self.assertEqual(sorted(os.listdir(d)), ["bad.jar.disabled", "good.jar"])
+            with open(os.path.join(d, "bad.jar.disabled"), encoding="utf-8") as f:
+                self.assertEqual(f.read(), "bad.jar")
+            report.culprit_path = os.path.join(d, "gone.jar")
+            self.assertFalse(CrashAnalyzer.disable_culprit_mod(report)[0])
+
     def test_sanitize_log_old_session_line(self):
         clean = CrashAnalyzer.sanitize_log("[Client thread/INFO]: (Session ID is token:eyJ.abc-1:0123abcd)")
         self.assertEqual(clean, "[Client thread/INFO]: (Session ID is <redacted>)")
+
+    def test_sanitize_log_environment_of_a_java_crash_file(self):
+        clean = CrashAnalyzer.sanitize_log("PATH=C:\\Windows\nUSERNAME=Ali Veli\nOS=Windows_NT\n")
+        self.assertEqual(clean, "PATH=C:\\Windows\nUSERNAME=<user>\nOS=Windows_NT\n")
+
+    def test_sanitize_log_argument_list(self):
+        clean = CrashAnalyzer.sanitize_log("args [--username, Ali, --uuid, 0123456789abcdef0123456789abcdef, --accessToken, eyJ.abc-1, --userType, msa]")
+        self.assertEqual(clean, "args [--username, Ali, --uuid, <redacted_uuid>, --accessToken, <redacted_token>, --userType, msa]")
 
     def test_sanitize_log(self):
         raw = (r"C:\Users\Eymen Acar\AppData C:/Users/eymen/.minecraft /home/bob/x "
@@ -161,6 +224,23 @@ class AuthTests(unittest.TestCase):
             http.get.return_value = _Resp(status)
         with mock.patch.object(AuthenticationVault, "unprotect_account_for_runtime", side_effect=lambda d: d):
             return AuthenticationVault.validate_or_refresh_session(login, transport=http, refresh_fn=refresh)
+
+    def test_saved_sign_in_can_be_read_back(self):
+        saved = AuthenticationVault.encrypt_secret("gizli-ğ")
+        self.assertNotIn("gizli", saved)
+        self.assertEqual(AuthenticationVault.unprotect_account_for_runtime({"refresh_token": saved}), {"refresh_token": "gizli-ğ"})
+        self.assertEqual(AuthenticationVault.encrypt_secret(saved), saved)  # saving twice does not wrap it twice
+        if os.name == "nt":
+            self.assertEqual(AuthenticationVault.decrypt_secret("dpapi:AAAA"), "")
+
+    def test_network_that_blocks_public_dns_is_not_offline(self):
+        def connect(address, timeout=None):
+            if address[0] in allowed:
+                return mock.MagicMock()
+            raise OSError("blocked")
+        with mock.patch("auth_vault.socket.create_connection", side_effect=connect):
+            for allowed, online in ((("login.microsoftonline.com",), True), ((), False)):
+                self.assertEqual(AuthenticationVault.is_network_available(), online)
 
     def test_valid_token(self):
         self.assertEqual(self._validate(self.login, 200)["status"], "ok")
@@ -328,6 +408,39 @@ class UpdaterTests(unittest.TestCase):
         with mock.patch("ctypes.windll.shell32.ShellExecuteW", return_value=5) as shell:
             self.assertFalse(app_updater.launch_installer("setup.exe"))
         self.assertEqual(shell.call_count, 1)
+
+    def _download(self, body, digest, length=None):
+        reply = mock.MagicMock()
+        reply.__enter__.return_value = reply
+        reply.headers = {"Content-Length": str(len(body) if length is None else length)}
+        reply.read.side_effect = [body, b""]
+        with tempfile.TemporaryDirectory() as d, mock.patch("app_updater.tempfile.mkdtemp", return_value=os.path.join(d, "u")), \
+             mock.patch("app_updater.urllib.request.urlopen", return_value=reply):
+            os.makedirs(os.path.join(d, "u"))
+            thread, got = app_updater.UpdateDownloadThread("https://x/s.exe", "s.exe", expected_digest=digest), []
+            thread.download_finished.connect(lambda ok, text: got.append((ok, text)))
+            thread.run()
+            return got[0][0], os.listdir(os.path.join(d, "u")) if os.path.isdir(os.path.join(d, "u")) else []
+
+    def test_only_an_installer_with_the_right_fingerprint_is_kept(self):
+        good = "sha256:" + hashlib.sha256(b"setup").hexdigest()
+        self.assertEqual(self._download(b"setup", good), (True, ["s.exe"]))
+        for body, digest, length in ((b"other", good, None), (b"setup", "", None), (b"setup", good, 99)):
+            self.assertEqual(self._download(body, digest, length), (False, []))
+
+    def test_a_release_without_a_fingerprint_is_not_offered(self):
+        good = "sha256:" + "a" * 64
+        for digest, offered in ((good, 1), (None, 0), ("sha1:abc", 0)):
+            release = {"tag_name": "v99.0.0", "assets": [
+                {"name": "VegaLauncher_Setup_v99.0.0.exe", "browser_download_url": "https://x/s.exe", "size": 5, "digest": digest}]}
+            reply = mock.MagicMock()
+            reply.__enter__.return_value.read.return_value = json.dumps(release).encode()
+            thread, seen, failed = app_updater.UpdateCheckThread("2.0.7"), [], []
+            thread.update_available.connect(lambda *a: seen.append(a))
+            thread.check_failed.connect(failed.append)
+            with mock.patch("app_updater.urllib.request.urlopen", return_value=reply), mock.patch("app_updater.remove_old_downloads"):
+                thread.run()
+            self.assertEqual((len(seen), len(failed)), (offered, 1 - offered), digest)
 
     def test_cancelled_download_never_installs(self):
         up = app_updater.AppUpdater(None, "2.0.7")

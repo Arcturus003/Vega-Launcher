@@ -8,12 +8,14 @@ from PySide6.QtWidgets import QDialog, QMessageBox
 import playit_agent
 from mc_versions import parse_mc_semver
 from runtime_provisioner import RuntimeProvisioner
-from server_downloader import ServerSoftwareDialog
+from server_downloader import ServerSoftwareDialog, _keep_thread
 from server_thread import MinecraftServerThread
 from sound_manager import ui_sound
 from server_process_coordinator import ServerProcessCoordinator
 from server_net import UpnpMapping, UpnpWorkerThread, close_port_upnp, UPNP_TIMEOUT_SEC
 from i18n import tx
+
+UPNP_RECORD = "upnp_open_port.json"
 
 class ServerLifecycleMixin:
     def _detect_tps_support(self) -> bool:
@@ -62,12 +64,12 @@ class ServerLifecycleMixin:
     def _refuse_log4j_hole(self) -> bool:
         """True, with the reason in the console, for a server that must not be reachable from the internet."""
         if self._get_server_instance().has_log4j_hole():
-            self.log(tx("[WARNING] No internet address: this Forge version has a known security hole (Log4Shell) that lets anyone who "
-                        "can reach the server run programs on your computer. Install the newest Forge for this Minecraft version with "
-                        "'Change Software'. Old Minecraft versions may have no fixed Forge.",
-                        "[UYARI] İnternet adresi yok: bu Forge sürümünde bilinen bir güvenlik açığı (Log4Shell) var, sunucuya ulaşabilen "
-                        "herkes bilgisayarında program çalıştırabilir. 'Yazılım Değiştir' ile bu Minecraft sürümünün en yeni Forge'unu "
-                        "kur. Çok eski Minecraft sürümlerinde düzeltilmiş Forge olmayabilir."))
+            self.log(tx("[WARNING] No internet address: this server software has a known security hole (Log4Shell) that lets anyone who "
+                        "can reach the server run programs on your computer. Install it again for this Minecraft version with "
+                        "'Change Software' to get the newest build. Old Minecraft versions may have no fixed Forge.",
+                        "[UYARI] İnternet adresi yok: bu sunucu yazılımında bilinen bir güvenlik açığı (Log4Shell) var, sunucuya ulaşabilen "
+                        "herkes bilgisayarında program çalıştırabilir. 'Yazılım Değiştir' ile aynı Minecraft sürümünü yeniden kurarak "
+                        "en yeni yazılımı al. Çok eski Minecraft sürümlerinde düzeltilmiş Forge olmayabilir."))
             return True
         return False
 
@@ -115,10 +117,16 @@ class ServerLifecycleMixin:
                     "yine bağlanabilir. Yeniden sorulması için Ayarlar > Depolama & Güncelleme bölümündeki Playit düğmesini kullan."))
         return False
 
+    def _server_port(self) -> int:
+        try:
+            return int(self._get_server_instance().read_properties().server_port)
+        except ValueError:  # edited by hand; Minecraft falls back to its default port too
+            return 25565
+
     def _start_playit_agent(self) -> None:
         self._playit_thread = playit_agent.PlayitAgentThread(
-            self._playit_folder(), int(self._get_server_instance().read_properties().server_port), getattr(self, "lang", "tr"))
-        self._api_threads.append(self._playit_thread)
+            self._playit_folder(), self._server_port(), getattr(self, "lang", "tr"))
+        _keep_thread(self._playit_thread, self)
         self._playit_thread.log_ready.connect(self.log)
         self._playit_thread.address_ready.connect(self._on_playit_address)
         self._playit_thread.start()
@@ -245,6 +253,8 @@ class ServerLifecycleMixin:
             self.log(tx("[INFO] The server was not started.", "[BİLGİ] Sunucu başlatılmadı."))
             return
         use_playit_agent = not has_playit and self._allow_playit_agent()
+        self._detected_tunnel_addr = None  # of the last run; Playit reports it again if it is used now
+        self.update_dashboard_cards()
 
         self.log(tx("[INFO] Starting server...", "[BİLGİ] Sunucu başlatılıyor..."))
         if hasattr(self, 'lbl_server_status'):
@@ -262,12 +272,6 @@ class ServerLifecycleMixin:
         self.btn_import_profile.setEnabled(False)
         self.btn_delete_server.setEnabled(False)
         
-        # Thread Garbage Collection rule
-        if hasattr(self, '_api_threads'):
-            self._api_threads = [t for t in self._api_threads if t.isRunning()]
-        else:
-            self._api_threads = []
-            
         configured_java = (self._get_profile_store().get_setting("java_path", "") or "").strip() or None
         if not hasattr(self, 'process_coordinator'):
             self.process_coordinator = ServerProcessCoordinator(parser=self.console_parser)
@@ -283,7 +287,7 @@ class ServerLifecycleMixin:
             coordinator=self.process_coordinator,
             sync_client_path=sync_client_path,
         )
-        self._api_threads.append(self.server_thread)
+        _keep_thread(self.server_thread, self)
         self.process_coordinator.attach_thread(self.server_thread)
         
         self.server_thread.log_ready.connect(self.log)
@@ -356,7 +360,6 @@ class ServerLifecycleMixin:
             self._stop_requested_at = time.monotonic()
             self.process_coordinator.stop()
             self._start_stop_watchdog(timeout_ms=10000)
-            from PySide6.QtCore import QTimer
             QTimer.singleShot(3000, lambda t=self.server_thread: self._arm_force_stop(t))
         else:
             self._pending_restart = False
@@ -371,18 +374,11 @@ class ServerLifecycleMixin:
                 self.btn_stop.setEnabled(True)
 
     def _start_stop_watchdog(self, timeout_ms=10000):
-        if hasattr(self, '_stop_watchdog_timer') and self._stop_watchdog_timer.isActive():
-            rem = self._stop_watchdog_timer.remainingTime()
-            if rem > timeout_ms or rem < 0:
-                self._stop_watchdog_timer.stop()
-                self._stop_watchdog_timer.start(timeout_ms)
-            return
-
-        from PySide6.QtCore import QTimer
-        self._stop_watchdog_timer = QTimer(self)
-        self._stop_watchdog_timer.setSingleShot(True)
-        self._stop_watchdog_timer.timeout.connect(self._on_stop_watchdog_timeout)
-        self._stop_watchdog_timer.start(timeout_ms)
+        if not hasattr(self, '_stop_watchdog_timer'):
+            self._stop_watchdog_timer = QTimer(self)
+            self._stop_watchdog_timer.setSingleShot(True)
+            self._stop_watchdog_timer.timeout.connect(self._on_stop_watchdog_timeout)
+        self._stop_watchdog_timer.start(timeout_ms)  # a running timer starts over
 
     def _on_stop_watchdog_timeout(self):
         if self.server_thread and self.server_thread.is_running:
@@ -425,7 +421,10 @@ class ServerLifecycleMixin:
         if hasattr(self, '_stop_watchdog_timer') and self._stop_watchdog_timer.isActive():
             self._stop_watchdog_timer.stop()
         was_user_stopped = bool(getattr(self, "_user_stopped", False))
-        if not was_user_stopped:
+        # A crashing server prints "Stopping server" too, so its own words decide, not players' chat
+        from server_instance import fatal_part
+        said = "\n".join(line for line in self.console_parser.history if not self.console_parser.is_player_text(line))
+        if not was_user_stopped or fatal_part(said):
             if getattr(self.server_thread, "start_refused", False) is not True:  # the reason is already in the console
                 self.log(
                     tx("\n[WARNING] Server crashed unexpectedly! Please check the logs.\n", "\n[UYARI] Sunucu beklenmedik şekilde çöktü! Lütfen logları kontrol edin.\n")
@@ -538,10 +537,6 @@ class ServerLifecycleMixin:
             if not self._accept_open_door(tx("Open the port anyway?", "Port yine de açılsın mı?")):
                 return
 
-        if not hasattr(self, "_api_threads"):
-            self._api_threads = []
-        self._api_threads = [t for t in self._api_threads if t.isRunning()]
-
         self._upnp_busy = True
         if hasattr(self, "btn_upnp_toggle"):
             self.btn_upnp_toggle.setEnabled(False)
@@ -550,11 +545,7 @@ class ServerLifecycleMixin:
             self.lbl_upnp_status.setVisible(False)
 
         if mapping is None:
-            port_str = self._get_server_instance().read_properties().server_port if self.server_dir else "25565"
-            try:
-                port = int(str(port_str).strip())
-            except ValueError:
-                port = 25565
+            port = self._server_port() if self.server_dir else 25565
             local_ip = self._get_local_ip_cached() if hasattr(self, "_get_local_ip_cached") else ""
             if hasattr(self, "lbl_external_address"):
                 self.lbl_external_address.setText(tx("Opening port (UPnP)...", "Port açılıyor (UPnP)...", lang))
@@ -575,7 +566,7 @@ class ServerLifecycleMixin:
                 lang=lang,
             )
 
-        self._api_threads.append(worker)
+        _keep_thread(worker, self)
         worker.upnp_finished.connect(self._on_upnp_finished)
         worker.start()
 
@@ -627,7 +618,7 @@ class ServerLifecycleMixin:
             self._sync_upnp_ui()
 
     def _upnp_record(self) -> str:
-        return os.path.join(os.path.dirname(self.servers_dir), "upnp_open_port.json")
+        return os.path.join(os.path.dirname(self.servers_dir), UPNP_RECORD)
 
     def _remember_upnp_port(self, mapping) -> None:
         """The router keeps the port open after a crash; the next start closes what is written here."""
@@ -652,7 +643,7 @@ class ServerLifecycleMixin:
         self._upnp_busy = True
         self.btn_upnp_toggle.setEnabled(False)
         worker = UpnpWorkerThread(action="close", mapping=mapping, lang=self.lang)
-        self._api_threads.append(worker)
+        _keep_thread(worker, self)
         worker.upnp_finished.connect(self._on_leftover_upnp_closed)
         worker.start()
 

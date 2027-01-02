@@ -9,7 +9,7 @@ import subprocess
 import threading
 import webbrowser
 
-import requests
+from net import requests
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import QMessageBox
 
@@ -151,7 +151,7 @@ def read_consent(folder: str, server_dir: str):
         return None
 
 
-def write_consent(folder: str, server_dir: str, allowed: bool) -> None:
+def write_consent(folder: str, server_dir: str, allowed: bool | None) -> None:
     try:
         with open(_consent_file(folder), encoding="utf-8") as f:
             answers = dict(json.load(f))
@@ -161,6 +161,12 @@ def write_consent(folder: str, server_dir: str, allowed: bool) -> None:
     os.makedirs(folder, exist_ok=True)
     with open(_consent_file(folder), "w", encoding="utf-8") as f:
         json.dump(answers, f)
+
+
+def forget_consent(folder: str, server_dir: str) -> None:
+    """The server was deleted: a new one in a folder of the same name is asked about again."""
+    if read_consent(folder, server_dir) is not None:
+        write_consent(folder, server_dir, None)
 
 
 def open_door_warning() -> str:

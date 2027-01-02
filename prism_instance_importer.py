@@ -12,7 +12,7 @@ from PySide6.QtCore import QThread, Signal
 
 from backup_manager import is_world_dir_locked
 from i18n import tx
-from profile_store import ProfileAndConfigStore, safe_folder_name
+from profile_store import ProfileAndConfigStore, delete_folder, long_path, safe_folder_name
 
 # Prism component uid -> loader. Exact ids: "quilt" in uid also matched org.quiltmc.hashed.
 _LOADER_UIDS = {
@@ -123,6 +123,8 @@ class PrismInstanceImporter:
                         loader_version = ver
         except Exception:
             pass
+        if loader == "neoforge" and mc_version == "1.20.1":
+            loader = "forge"  # NeoForge's builds for 1.20.1 still call themselves Forge (see install_modpack)
 
         return mc_version, loader, loader_version
 
@@ -223,29 +225,27 @@ class PrismInstanceImporter:
         items_to_copy = ([i for i in os.listdir(source_game_dir) if i.lower() not in cls.SKIPPED]
                          if os.path.isdir(source_game_dir) else [])
 
+        def copy_file(src, dst):
+            if is_cancelled and is_cancelled():
+                raise RuntimeError(tx("Import cancelled.", "İçe aktarma iptal edildi."))
+            return shutil.copy2(src, dst)
+
         total_items = max(1, len(items_to_copy))
         try:
             for idx, item in enumerate(items_to_copy):
-                if is_cancelled and is_cancelled():
-                    raise RuntimeError(tx("Import cancelled.", "İçe aktarma iptal edildi."))
-
-                src = os.path.join(source_game_dir, item)
-                dst = os.path.join(dest_dir, item)
+                src = long_path(os.path.join(source_game_dir, item))
+                dst = long_path(os.path.join(dest_dir, item))
 
                 if on_progress:
                     on_progress(idx, total_items, tx(f"Copying {item}...", f"{item} kopyalanıyor..."))
 
                 if os.path.isdir(src):
-                    shutil.copytree(src, dst, dirs_exist_ok=True)
+                    shutil.copytree(src, dst, dirs_exist_ok=True, copy_function=copy_file)
                 elif os.path.isfile(src):
-                    shutil.copy2(src, dst)
-        except Exception as err:
-            try:
-                if os.path.isdir(dest_dir):
-                    shutil.rmtree(dest_dir, ignore_errors=True)
-            except Exception:
-                pass
-            raise err
+                    copy_file(src, dst)
+        except Exception:
+            delete_folder(dest_dir)  # also read-only files: a leftover without its marker would be listed as a profile
+            raise
 
         if on_progress:
             on_progress(total_items, total_items, tx("Completed!", "Tamamlandı!"))
@@ -257,7 +257,7 @@ class PrismInstanceImporter:
             "loader_version": info.loader_version,
             "ram": info.ram,
             "path": dest_dir,
-            "icon": "🎮",
+            "icon": "⛏️",
             "banner": "",
         }
 

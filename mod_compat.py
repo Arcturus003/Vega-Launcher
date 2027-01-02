@@ -7,11 +7,16 @@ import os
 import re
 import tomllib
 import zipfile
+from collections import Counter
 from dataclasses import dataclass, field
 from functools import lru_cache
 from itertools import zip_longest
 
-from mod_metadata import _manifest_version
+from mod_metadata import _manifest_version, metadata_files
+
+# A game or server that starts with an older Log4j can be attacked by a chat line (CVE-2021-44228)
+LOG4J_JAR, LOG4J_SAFE = re.compile(r"log4j-core-(\d[\w.-]*)\.jar"), "2.15.0"
+FABRIC_LOG4J_SAFE = "0.12.12"  # first Fabric Loader that closes it completely for every Minecraft version
 
 _PRERELEASE = {"alpha": 0, "a": 0, "beta": 1, "b": 1, "milestone": 2, "m": 2, "rc": 3, "cr": 3, "pre": 3, "snapshot": 4}
 _END = (1,)
@@ -185,6 +190,38 @@ def find_held_updates(installed: dict, updated: dict, platform: dict) -> dict:
     return held
 
 
+def find_moved_code(jars: dict[str, str], updated: dict[str, str]) -> dict[str, str]:
+    """{updated file: mod that still uses its old code}, both as {file name: path}. Add-ons often call another mod without
+    declaring it; when an update moved that mod's classes to another package, such an add-on stops the game.
+    shortcut: only a moved main package is noticed, not a single removed class; compare all classes when that bites."""
+    def classes(path: str) -> list[str]:
+        try:
+            with zipfile.ZipFile(path) as z:
+                return [n for n in z.namelist() if n.endswith(".class") and "/" in n and not n.startswith("META-INF/")]
+        except (OSError, zipfile.BadZipFile):
+            return []
+
+    moved: dict[str, str] = {}
+    for name, new in updated.items():
+        packages = Counter("/".join(n.split("/")[:-1][:3]) + "/" for n in classes(jars[name]))
+        main = packages.most_common(1)[0][0] if packages else ""
+        if main and not any(n.startswith(main) for n in classes(new)):
+            moved[name] = main
+    held: dict[str, str] = {}
+    for user, path in {**jars, **updated}.items() if moved else ():
+        names = classes(path)
+        # a mod that has this package itself uses its own copy of a library
+        wanted = {name: main.encode() for name, main in moved.items() if name != user and not any(n.startswith(main) for n in names)}
+        if wanted and names:
+            try:
+                with zipfile.ZipFile(path) as z:
+                    for code in map(z.read, names):
+                        held.update({name: user for name, main in wanted.items() if name not in held and main in code})
+            except Exception as e:  # a damaged or encrypted jar (zlib.error, RuntimeError...) must not stop the other updates
+                print(f"Mod okunamadı: {user}: {e}")
+    return held
+
+
 _LOADER_MOD_IDS = {"neoforge": "neoforge", "forge": "forge", "fabric": "fabricloader", "quilt": "quilt_loader"}
 
 
@@ -218,6 +255,8 @@ def loader_upgrade_needed(mods_dir: str, loader: str, current_version: str, side
     target_id = _LOADER_MOD_IDS.get(loader_key)
     if not target_id or not current_version or not mods_dir or not os.path.isdir(mods_dir):
         return None
+    if loader_key == "forge" and compare_versions(current_version, "25") < 0:
+        return None  # Forge before Minecraft 1.13 does not read mods.toml; some jars carry one for newer versions
     exclude_side = "CLIENT" if side.upper() == "SERVER" else "SERVER"
     order = (
         ("fabric.mod.json",) if loader_key == "fabric" else
@@ -233,45 +272,38 @@ def loader_upgrade_needed(mods_dir: str, loader: str, current_version: str, side
         if not fname.lower().endswith(".jar"):
             continue
         try:
-            with zipfile.ZipFile(os.path.join(mods_dir, fname)) as z:
-                found, raw = None, None
-                for meta_name in order:
-                    try:
-                        raw = z.read(meta_name)
-                        found = meta_name
-                        break
-                    except KeyError:
-                        continue
-                if not found or raw is None:
-                    continue
-                text = raw.decode("utf-8-sig", "replace")
-                if found.endswith(".toml"):
-                    data = tomllib.loads(text)
-                    mod_name = str(((data.get("mods") or [{}])[0]).get("modId") or fname)
-                    deps = data.get("dependencies")
-                    for dep_list in deps.values() if isinstance(deps, dict) else []:
-                        for d in dep_list if isinstance(dep_list, list) else []:
-                            kind = str(d.get("type") or ("required" if d.get("mandatory", True) else "optional")).lower()
-                            if (kind == "required" and str(d.get("modId") or "").lower() == target_id
-                                    and str(d.get("side", "BOTH")).upper() != exclude_side):
-                                spec = str(d.get("versionRange") or "")
-                                if _needs_newer_version(current_version, spec):
-                                    return (mod_name, spec)
-                elif found == "fabric.mod.json":
-                    data = json.loads(text, strict=False)
-                    spec = (data.get("depends") or {}).get(target_id)
-                    if spec:
-                        spec_list = spec if isinstance(spec, list) else [spec]
-                        if _needs_newer_version(current_version, spec_list):
-                            return (str(data.get("id") or fname), ", ".join(map(str, spec_list)))
-                else:  # quilt.mod.json
-                    ql = json.loads(text, strict=False).get("quilt_loader") or {}
-                    for d in ql.get("depends") or []:
-                        if isinstance(d, dict) and d.get("id") == target_id and not d.get("optional"):
-                            spec = d.get("versions")
-                            spec_list = spec if isinstance(spec, list) else ([spec] if spec else [])
-                            if spec_list and _needs_newer_version(current_version, spec_list):
-                                return (str(ql.get("id") or fname), ", ".join(map(str, spec_list)))
+            files = metadata_files(os.path.join(mods_dir, fname))
+            found = next((m for m in order if m in files), None)
+            if not found:
+                continue
+            text = files[found].decode("utf-8-sig", "replace")
+            if found.endswith(".toml"):
+                data = tomllib.loads(text)
+                mod_name = str(((data.get("mods") or [{}])[0]).get("modId") or fname)
+                deps = data.get("dependencies")
+                for dep_list in deps.values() if isinstance(deps, dict) else []:
+                    for d in dep_list if isinstance(dep_list, list) else []:
+                        kind = str(d.get("type") or ("required" if d.get("mandatory", True) else "optional")).lower()
+                        if (kind == "required" and str(d.get("modId") or "").lower() == target_id
+                                and str(d.get("side", "BOTH")).upper() != exclude_side):
+                            spec = str(d.get("versionRange") or "")
+                            if _needs_newer_version(current_version, spec):
+                                return (mod_name, spec)
+            elif found == "fabric.mod.json":
+                data = json.loads(text, strict=False)
+                spec = (data.get("depends") or {}).get(target_id)
+                if spec:
+                    spec_list = spec if isinstance(spec, list) else [spec]
+                    if _needs_newer_version(current_version, spec_list):
+                        return (str(data.get("id") or fname), ", ".join(map(str, spec_list)))
+            else:  # quilt.mod.json
+                ql = json.loads(text, strict=False).get("quilt_loader") or {}
+                for d in ql.get("depends") or []:
+                    if isinstance(d, dict) and d.get("id") == target_id and not d.get("optional"):
+                        spec = d.get("versions")
+                        spec_list = spec if isinstance(spec, list) else ([spec] if spec else [])
+                        if spec_list and _needs_newer_version(current_version, spec_list):
+                            return (str(ql.get("id") or fname), ", ".join(map(str, spec_list)))
         except Exception:
             continue
     return None

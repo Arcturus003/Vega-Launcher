@@ -12,10 +12,10 @@ import threading
 import time
 import urllib.parse
 import urllib.request
-from concurrent.futures import Future, wait as wait_futures
-from contextlib import contextmanager, nullcontext
+from concurrent.futures import Future, ThreadPoolExecutor, wait as wait_futures
+from contextlib import contextmanager
 from dataclasses import dataclass
-from functools import cmp_to_key
+from functools import cmp_to_key, partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Callable, Optional
@@ -25,9 +25,9 @@ from PySide6.QtCore import QThread, Signal
 import mc_versions
 from java_provisioner import DEFAULT_JAVA_PROVISIONER
 from i18n import tx
-from mod_compat import compare_versions
+from mod_compat import FABRIC_LOG4J_SAFE, compare_versions
 from net import requests, save_response
-from profile_store import replace_file
+from profile_store import replace_file, sha1_file
 
 
 def get_required_jvm_info(mc_version: Optional[str], mc_dir: Optional[str] = None) -> tuple[str, int]:
@@ -169,6 +169,8 @@ def ensure_safe_natives_extraction() -> None:
 
         minecraft_launcher_lib.natives.extract_natives_file = _safe_extract_natives_file
         minecraft_launcher_lib.install.extract_natives_file = _safe_extract_natives_file
+        minecraft_launcher_lib.install.install_jvm_runtime = _install_jvm_once
+        minecraft_launcher_lib.install.install_assets = partial(_install_assets_beside, minecraft_launcher_lib.install.install_assets)
         _NATIVES_PATCHED = True
     except Exception:
         pass
@@ -201,6 +203,46 @@ class _Cancelled(Exception):
 def _stop_if_cancelled() -> None:
     if getattr(_engine_request, "cancelled", lambda: False)():
         raise _Cancelled(tx("Download cancelled by user.", "İndirme kullanıcı tarafından iptal edildi."))
+
+
+def _install_jvm_once(component, mc_dir, *args, **kwargs):
+    """Reuse a runtime verified earlier in this engine install."""
+    from minecraft_launcher_lib import runtime
+
+    _stop_if_cancelled()
+    installed = getattr(_engine_request, "installed_jvms", None)
+    key = component, os.path.normcase(os.path.abspath(mc_dir))
+    if installed is not None and key in installed and runtime.get_executable_path(component, mc_dir):
+        return
+    runtime.install_jvm_runtime(component, mc_dir, *args, **kwargs)
+    if installed is not None:
+        installed.add(key)
+
+
+def _install_assets_beside(install_assets, data, path, callback, *args, **kwargs):
+    """The 3500 sounds and textures come while the install goes on with its programs, which do not need them.
+    _engine_install waits for them at the end."""
+    beside = getattr(_engine_request, "assets", None)
+    if beside is None or "assetIndex" not in data:
+        return install_assets(data, path, callback, *args, **kwargs)
+    key = data["assetIndex"]["sha1"], path
+    if key in beside["started"]:
+        return
+    cancelled, progress = callback.get("cancelled", lambda: False), {"max": 0, "done": 0}
+    quiet = {"cancelled": lambda: beside["stop"].is_set() or cancelled(), "vega_verified": callback.get("vega_verified", {}),
+             "setMax": lambda n: progress.update(max=n), "setProgress": lambda n: progress.update(done=n)}
+    beside["started"][key] = beside["pool"].submit(install_assets, data, path, quiet, *args, **kwargs), progress, callback
+
+
+def _wait_for_assets(started: dict) -> None:
+    for future, progress, callback in started.values():
+        if not future.done():
+            callback.get("setStatus", lambda _: None)("Download Assets")
+            callback.get("setMax", lambda _: None)(progress["max"])
+        while not wait_futures([future], timeout=0.2).done:
+            _stop_if_cancelled()
+            callback.get("setProgress", lambda _: None)(progress["done"])
+        future.result()
 
 
 def _pause(seconds: int) -> None:
@@ -276,10 +318,30 @@ def run_cancellable(command, cwd=None, startupinfo=None, timeout: Optional[float
 
 
 def _run_engine_step(command, cwd=None, startupinfo=None, **_):
-    """One Java program of a client engine install. Some of them download files themselves."""
+    """One Java program of a client engine install. Some of them download files themselves.
+    Most of Forge's steps (~25 s) give the same files for every Forge of one Minecraft version. A receipt beside the
+    first file says what a step read and wrote; while both are unchanged, the step is not run again."""
+    outputs = [value for option, value in zip(command, command[1:]) if option in ("--output", "--slim", "--extra", "--out-jar")]
+    if outputs:
+        _stop_if_cancelled()
+        receipt = outputs[0] + ".vega_step.json"
+        read = [a if a in outputs or not os.path.isfile(a) else sha1_file(a) for a in command[1:]]
+        try:
+            with open(receipt, encoding="utf-8") as f:
+                if json.load(f) == [read, [sha1_file(o) for o in outputs]]:
+                    return subprocess.CompletedProcess(command, 0, "")
+        except (OSError, ValueError):
+            pass
     for wait in (2, 5, None):
         done = run_cancellable(command, cwd, startupinfo)
         if done.returncode == 0:
+            if outputs:
+                try:
+                    written = [read, [sha1_file(o) for o in outputs]]
+                    with open(receipt, "w", encoding="utf-8") as f:
+                        json.dump(written, f)
+                except OSError:
+                    pass  # it runs again next time
             return done
         if not _installer_download_failed(done.stdout):
             tail = " | ".join(line.strip() for line in done.stdout.splitlines()[-3:])[-300:]
@@ -308,10 +370,8 @@ def _file_stamp(path: str):
         return None
 
 
-@contextmanager
-def _keep_shared_files(mc_dir: str, mc_version: str):
-    """Every Forge/NeoForge install writes the patched game files again that all installed versions for the same Minecraft
-    start with. When it is cancelled or fails halfway, the old files come back."""
+def _shared_files(mc_dir: str, mc_version: str) -> list[str]:
+    """Every Forge/NeoForge install writes the patched game files again that all installed versions for the same Minecraft start with."""
     libraries = os.path.join(mc_dir, "libraries")
     files = []
     for group in ("net/minecraft/client", "de/oceanlabs/mcp/mcp_config", "net/neoforged/neoform",
@@ -320,43 +380,87 @@ def _keep_shared_files(mc_dir: str, mc_version: str):
         for version in os.listdir(folder) if os.path.isdir(folder) else []:
             if version.split("-")[0] == mc_version or mc_versions.extract_base_version(f"neoforge-{version}", default=None) == mc_version:
                 files += [os.path.join(d, name) for d, _, names in os.walk(os.path.join(folder, version)) for name in names]
-    with tempfile.TemporaryDirectory(prefix="vega_engine_") as backup:
-        saved = [(path, shutil.copy2(path, os.path.join(backup, str(i))), _file_stamp(path)) for i, path in enumerate(files)]
+    return files
+
+
+def _installed_versions(mc_dir: str) -> set[str]:
+    versions_dir = os.path.join(mc_dir, "versions")
+    return {v for v in (os.listdir(versions_dir) if os.path.isdir(versions_dir) else ()) if is_version_installed(mc_dir, v)}
+
+
+def _undo_engine_install(record: dict) -> None:
+    """Put the shared files back and forget the engine. The version file is written before the install is complete; left
+    there, a failed engine would count as installed. Only this loader's files for this Minecraft: another install may be running."""
+    for path, copy, before in record["files"]:
+        if _file_stamp(path) != tuple(before):
+            try:
+                shutil.copy2(copy, path + ".part")
+                os.replace(path + ".part", path)
+            except OSError:
+                continue  # one locked file must not keep the others broken
+    mc_dir, mc_version = record["mc_dir"], record["mc_version"]
+    for version in _installed_versions(mc_dir) - set(record["before"]):
+        folder = os.path.join(mc_dir, "versions", version)
+        half_game = version == mc_version and not os.path.isfile(os.path.join(folder, f"{version}.jar"))
+        if half_game or (record["loader"] in version.lower() and mc_versions.extract_base_version(version, default=None) == mc_version):
+            try:
+                os.remove(os.path.join(folder, f"{version}.json"))
+            except OSError:
+                pass
+
+
+def recover_interrupted_engine_installs() -> None:
+    """Undo installs cut short by a power cut or a forced close, as if they had been cancelled."""
+    import psutil
+    for folder in Path(tempfile.gettempdir()).glob("vega_engine_*"):
         try:
-            yield
-        except BaseException:
-            for path, copy, before in saved:
-                if _file_stamp(path) != before:
-                    try:
-                        shutil.copy2(copy, path + ".part")
-                        os.replace(path + ".part", path)
-                    except OSError:
-                        continue  # one locked file must not keep the others broken
-            raise
+            record = json.loads((folder / "install.json").read_text("utf-8"))
+            try:
+                if psutil.Process(record["pid"]).create_time() <= (folder / "install.json").stat().st_mtime:
+                    continue  # still running; a younger process only got the same number
+            except psutil.NoSuchProcess:
+                pass
+            except psutil.Error:
+                continue
+            _undo_engine_install(record)
+        except (OSError, ValueError, KeyError, TypeError):
+            if time.time() - folder.stat().st_mtime < 86400:
+                continue  # nothing was installed yet; another launcher may be filling it right now
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 @contextmanager
 def _engine_install(mc_dir: str, mc_version: str, loader: str, cancelled: Callable[[], bool]):
-    """Lets the programs of this install see Cancel, and forgets an engine that failed. The version file is written before the install is complete; left there, a failed engine would count as installed.
-    Only this loader's files for this Minecraft: another install may be running."""
-    versions_dir = os.path.join(mc_dir, "versions")
-    listed = lambda: set(os.listdir(versions_dir)) if os.path.isdir(versions_dir) else set()
-    before = {v for v in listed() if is_version_installed(mc_dir, v)}
-    _engine_request.cancelled = cancelled
-    try:
-        with _keep_shared_files(mc_dir, mc_version) if "forge" in loader else nullcontext():
+    """Lets the programs of this install see Cancel, and undoes an engine that failed (or, at the next start, was cut short)."""
+    # ignore_cleanup_errors: an antivirus holding the journal must not fail a finished install
+    with tempfile.TemporaryDirectory(prefix="vega_engine_", ignore_cleanup_errors=True) as journal:
+        files = [(path, shutil.copy2(path, os.path.join(journal, str(i))), _file_stamp(path))
+                 for i, path in enumerate(_shared_files(mc_dir, mc_version) if "forge" in loader else ())]
+        record = {"pid": os.getpid(), "mc_dir": os.path.abspath(mc_dir), "mc_version": mc_version, "loader": loader,
+                  "before": sorted(_installed_versions(mc_dir)), "files": files}
+        with open(os.path.join(journal, "install.json"), "w", encoding="utf-8") as f:
+            json.dump(record, f)
+        _engine_request.cancelled = cancelled
+        _engine_request.installed_jvms = set()
+        _engine_request.assets = beside = {"pool": ThreadPoolExecutor(1), "stop": threading.Event(), "started": {}}
+        try:
             yield
-    except BaseException:
-        for version in listed() - before:
-            half_game = version == mc_version and not os.path.isfile(os.path.join(versions_dir, version, f"{version}.jar"))
-            if half_game or (loader in version.lower() and mc_versions.extract_base_version(version, default=None) == mc_version):
+            _wait_for_assets(beside["started"])
+        except BaseException:
+            _undo_engine_install(record)
+            raise
+        finally:
+            del _engine_request.cancelled
+            del _engine_request.installed_jvms
+            del _engine_request.assets
+            beside["stop"].set()
+            beside["pool"].shutdown()
+            for _ in range(10):  # emptied: a journal that stays behind would undo a good engine at the next start
                 try:
-                    os.remove(os.path.join(versions_dir, version, f"{version}.json"))
+                    open(os.path.join(journal, "install.json"), "w").close()
+                    break
                 except OSError:
-                    pass
-        raise
-    finally:
-        del _engine_request.cancelled
+                    time.sleep(0.2)
 
 
 def _patch_neoforge_versions() -> None:
@@ -396,6 +500,11 @@ def _ensure_default_http_timeout() -> None:
             # Its cache can keep a wrong "not found" for hours; a query goes past that cache
             response.close()
             response = send(f"{url}?t={int(time.time())}")
+            if response.status_code == 404 and "/forge/1.20.1-47.1." in url:
+                # NeoForge's builds for 1.20.1 still call themselves Forge, but only NeoForge's own site has them
+                response.close()
+                response = send(url.replace("https://maven.minecraftforge.net/net/minecraftforge/",
+                                            "https://maven.neoforged.net/releases/net/neoforged/"))
         # The library skips a file silently on any answer but 200. Right for "not found", wrong for a busy server.
         if active and (response.status_code >= 500 or response.status_code in (408, 429)):
             response.close()
@@ -411,7 +520,7 @@ def _retry_library_downloads() -> None:
     modpack install. It also leaves the half-written file, which it takes for a good one when it has no checksum."""
     import requests
     from urllib3.exceptions import HTTPError  # the library reads response.raw, so these come through unwrapped
-    from minecraft_launcher_lib import _helper, install, runtime
+    from minecraft_launcher_lib import _helper, forge, install, runtime
     from minecraft_launcher_lib.exceptions import InvalidChecksum
     if getattr(_helper.download_file, "_vega_retry", False):
         return
@@ -421,7 +530,14 @@ def _retry_library_downloads() -> None:
             callback = kwargs.get("callback") or next((a for a in args if isinstance(a, dict)), {})
             if "cancelled" in callback:  # libraries download in threads of their own, which do not know the install yet
                 _engine_request.cancelled = callback["cancelled"]
+            # Forge asks for the files of the game three times in one install, and each time they were all hashed again
+            verified = callback.get("vega_verified", {})
+            if writes_file and not kwargs.get("sha1") and os.path.normpath(args[1]) in callback.get("vega_listed_elsewhere", ()):
+                return False
             before = _file_stamp(args[1]) if writes_file else None
+            if before and kwargs.get("sha1") and not kwargs.get("overwrite") and verified.get(args[1]) == (kwargs["sha1"], before):
+                _stop_if_cancelled()
+                return False
 
             def remove_partial():  # but not an older file that the download has not touched yet
                 if writes_file and _file_stamp(args[1]) != before:
@@ -439,6 +555,8 @@ def _retry_library_downloads() -> None:
                         name = os.path.basename(args[1])
                         raise OSError(tx(f"A file the game needs was not found on the site: {name}. Try again later.",
                                          f"Oyunun ihtiyaç duyduğu bir dosya sitede bulunamadı: {name}. Biraz sonra yeniden dene."))
+                    if writes_file and kwargs.get("sha1"):
+                        verified[args[1]] = kwargs["sha1"], _file_stamp(args[1])
                     return done
                 except (requests.RequestException, HTTPError, InvalidChecksum):
                     remove_partial()
@@ -459,6 +577,16 @@ def _retry_library_downloads() -> None:
         for module in [m for n, m in sys.modules.items() if n.startswith("minecraft_launcher_lib")]:
             if getattr(module, name, None) is old:  # each module imported the function by name
                 setattr(module, name, new)
+    old_install_libraries = install.install_libraries
+
+    def install_libraries(version, libraries, path, callback, *args, **kwargs):
+        # The library first tries every file on Mojang's site, also Forge's own with another address in the list: 58 slow "not found"
+        artifacts = [(lib.get("downloads") or {}).get("artifact") or {} for lib in libraries]
+        elsewhere = {os.path.normpath(os.path.join(path, "libraries", a["path"])) for a in artifacts
+                     if a.get("path") and a.get("url") and not a["url"].startswith("https://libraries.minecraft.net/")}
+        return old_install_libraries(version, libraries, path, {**callback, "vega_listed_elsewhere": elsewhere}, *args, **kwargs)
+    for module in (install, forge):
+        module.install_libraries = install_libraries
     _helper.shutil = SimpleNamespace(copyfileobj=_copy_unless_cancelled)  # that module's only use of it
     for module in (install, runtime):  # the version and Java lists are asked for directly
         module.requests = SimpleNamespace(get=retrying(requests.get), session=requests.session)
@@ -841,6 +969,8 @@ class RuntimeProvisioner:
             m = re.fullmatch(rf"(?i)(?={mc}-|.*-{mc}$)(?:{mc}-)?forge[- ]?(\d[\d.]*)(?:-{mc})?", engine_id or "")
         elif "fabric" in name:
             m = re.fullmatch(rf"fabric-loader-(\d.*)-{mc}", engine_id or "")
+        elif "quilt" in name:
+            m = re.fullmatch(rf"quilt-loader-(\d.*)-{mc}", engine_id or "")
         else:
             return None
         return m.group(1) if m else None
@@ -930,7 +1060,7 @@ class RuntimeProvisioner:
 
         ensure_safe_natives_extraction()  # retries, timeouts and Cancel for the library's downloads
         try:
-            rt.install_jvm_runtime(component, target_mc_dir, callback=callback)
+            _install_jvm_once(component, target_mc_dir, callback=callback)
         except Exception as dl_err:
             raise RuntimeError(
                 tx(f"Java {req_major} runtime could not be installed: {dl_err}\nPlease check your internet connection.", f"Java {req_major} çalışma ortamı indirilemedi: {dl_err}\nLütfen internet bağlantınızı kontrol edin.", lang)
@@ -994,6 +1124,7 @@ class RuntimeProvisioner:
             "setProgress": _set_progress,
             "setMax": _set_max,
             "cancelled": _cancelled,
+            "vega_verified": {},  # see _retry_library_downloads
         }
 
         if _cancelled():
@@ -1035,7 +1166,7 @@ class RuntimeProvisioner:
         loader_version: Optional[str] = None,
     ) -> Path:
         """`loader_version` installs exactly that Forge/NeoForge/Fabric build (the one the client profile plays with)
-        instead of the site's current pick. `accept_loader` marks an upgrade the mods asked for: take the newest build,
+        instead of the site's current pick, except a Fabric build that is not safe. `accept_loader` marks an upgrade the mods asked for: take the newest build,
         and raise before touching the server when even that one does not satisfy them."""
         def _log(msg: str):
             if on_log:
@@ -1080,6 +1211,8 @@ class RuntimeProvisioner:
         if "purpur" in software.lower():
             url = f"https://api.purpurmc.org/v2/purpur/{version}/latest/download"
         elif "fabric" in software.lower():
+            if loader_version and compare_versions(loader_version, FABRIC_LOG4J_SAFE) < 0:
+                loader_version = None  # Log4Shell; before 0.12 there is no server file either. Newer ones run the same mods
             if not loader_version:
                 _log(tx("Fetching Fabric metadata...", "Fabric meta verileri alınıyor...", lang))
                 meta_json = _retrying(lambda: _fetch_json("https://meta.fabricmc.net/v2/versions/loader"))

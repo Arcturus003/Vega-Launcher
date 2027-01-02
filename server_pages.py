@@ -48,7 +48,8 @@ CARD_STYLE = """
 """
 
 
-def _btn_neutral_qss(accent="#A855F7", height=36, padding="0 14px", font_size=13):
+def _btn_dark_qss(hover, pressed, height, padding, font_size):
+    """A dark button; `hover` and `pressed` are the lines that differ."""
     return f"""
         QPushButton {{
             background-color: #171A2B;
@@ -61,20 +62,19 @@ def _btn_neutral_qss(accent="#A855F7", height=36, padding="0 14px", font_size=13
             font-size: {font_size}px;
             font-weight: 600;
         }}
-        QPushButton:hover {{
-            background-color: #1D2136;
-            border: 1px solid {accent};
-            color: #F1F5F9;
-        }}
-        QPushButton:pressed {{
-            background-color: #131626;
-        }}
+        QPushButton:hover {{ {hover} }}
+        QPushButton:pressed {{ {pressed} }}
         QPushButton:disabled {{
             background-color: #111322;
             color: #64748B;
             border: 1px solid rgba(255, 255, 255, 0.05);
         }}
     """
+
+
+def _btn_neutral_qss(accent="#5C9DEB", height=36, padding="0 14px", font_size=13):
+    return _btn_dark_qss(f"background-color: #1D2136; border: 1px solid {accent}; color: #F1F5F9;",
+                         "background-color: #131626;", height, padding, font_size)
 
 
 def _btn_cyan_outline_qss(height=36, padding="0 16px", font_size=13):
@@ -107,66 +107,16 @@ def _btn_cyan_outline_qss(height=36, padding="0 16px", font_size=13):
 
 
 def _btn_danger_hover_qss(height=36, padding="0 14px", font_size=13):
-    return f"""
-        QPushButton {{
-            background-color: #171A2B;
-            color: #E2E8F0;
-            border: 1px solid rgba(255, 255, 255, 0.10);
-            border-radius: 10px;
-            padding: {padding};
-            min-height: {height - 2}px;
-            font-family: 'Segoe UI', sans-serif;
-            font-size: {font_size}px;
-            font-weight: 600;
-        }}
-        QPushButton:hover {{
-            background-color: rgba(239, 68, 68, 0.14);
-            color: #FCA5A5;
-            border: 1px solid rgba(239, 68, 68, 0.55);
-        }}
-        QPushButton:pressed {{
-            background-color: rgba(239, 68, 68, 0.24);
-            border: 1px solid #EF4444;
-        }}
-        QPushButton:disabled {{
-            background-color: #111322;
-            color: #64748B;
-            border: 1px solid rgba(255, 255, 255, 0.05);
-        }}
-    """
+    return _btn_dark_qss("background-color: rgba(239, 68, 68, 0.14); color: #FCA5A5; border: 1px solid rgba(239, 68, 68, 0.55);",
+                         "background-color: rgba(239, 68, 68, 0.24); border: 1px solid #EF4444;", height, padding, font_size)
 
 
 def _btn_amber_hover_qss(height=36, padding="0 14px", font_size=13):
-    return f"""
-        QPushButton {{
-            background-color: #171A2B;
-            color: #E2E8F0;
-            border: 1px solid rgba(255, 255, 255, 0.10);
-            border-radius: 10px;
-            padding: {padding};
-            min-height: {height - 2}px;
-            font-family: 'Segoe UI', sans-serif;
-            font-size: {font_size}px;
-            font-weight: 600;
-        }}
-        QPushButton:hover {{
-            background-color: rgba(245, 158, 11, 0.14);
-            color: #FDE68A;
-            border: 1px solid rgba(245, 158, 11, 0.55);
-        }}
-        QPushButton:pressed {{
-            background-color: rgba(245, 158, 11, 0.24);
-            border: 1px solid #F59E0B;
-        }}
-        QPushButton:disabled {{
-            background-color: #111322;
-            color: #64748B;
-            border: 1px solid rgba(255, 255, 255, 0.05);
-        }}
-    """
+    return _btn_dark_qss("background-color: rgba(245, 158, 11, 0.14); color: #FDE68A; border: 1px solid rgba(245, 158, 11, 0.55);",
+                         "background-color: rgba(245, 158, 11, 0.24); border: 1px solid #F59E0B;", height, padding, font_size)
 
 
-def _filter_pill_qss(text_color="#CBD5E1", active_border="#A855F7"):
+def _filter_pill_qss(text_color="#CBD5E1", active_border="#5C9DEB"):
     return f"""
         QPushButton {{
             background-color: #0D0E18;
@@ -192,7 +142,7 @@ def _filter_pill_qss(text_color="#CBD5E1", active_border="#A855F7"):
     """
 
 
-def _input_qss(accent="#A855F7", mono=False, height=36):
+def _input_qss(accent="#5C9DEB", mono=False, height=36):
     family = "Consolas, monospace" if mono else "'Segoe UI', sans-serif"
     size = 12 if mono else 13
     return f"""
@@ -404,7 +354,7 @@ class ServerPagesMixin:
         self.progress_ram.setFixedHeight(4)
         self.progress_ram.setStyleSheet(
             "QProgressBar { border: none; border-radius: 2px; background: #171A2B; }"
-            "QProgressBar::chunk { background-color: #A855F7; border-radius: 2px; }"
+            "QProgressBar::chunk { background-color: #5C9DEB; border-radius: 2px; }"
         )
         resource_layout.addWidget(self.progress_ram)
 
@@ -696,7 +646,7 @@ class ServerPagesMixin:
         ram_layout.addWidget(self.lbl_ram_gb)
         ram_layout.addStretch()
         self.ram_spinbox = QSpinBox()
-        self.ram_spinbox.setRange(1, 16)
+        self.ram_spinbox.setRange(1, 128)  # like a profile: a narrower range changes the saved value
         self.ram_spinbox.setValue(4)
         self.ram_spinbox.setFixedWidth(84)
         self.ram_spinbox.setFixedHeight(30)
@@ -782,7 +732,7 @@ class ServerPagesMixin:
         self.btn_dash_all_players.setStyleSheet("""
             QPushButton {
                 background: transparent;
-                color: #C4B5FD;
+                color: #B5D6F8;
                 border: none;
                 font-family: 'Segoe UI', sans-serif;
                 font-size: 12px;
@@ -790,7 +740,7 @@ class ServerPagesMixin:
                 padding: 2px 4px;
             }
             QPushButton:hover {
-                color: #DDD6FE;
+                color: #D6E8FC;
             }
         """)
 
@@ -911,7 +861,7 @@ class ServerPagesMixin:
         self.lbl_mini_prompt = QLabel(">")
         self.lbl_mini_prompt.setStyleSheet(
             "font-family: Consolas, monospace; font-size: 13px; font-weight: 700; "
-            "color: #A855F7; background: transparent; border: none;"
+            "color: #5C9DEB; background: transparent; border: none;"
         )
         mc_cmd_layout.addWidget(self.lbl_mini_prompt)
 
@@ -969,7 +919,7 @@ class ServerPagesMixin:
         self.btn_filter_all.setChecked(True)
         self.btn_filter_all.setCursor(Qt.PointingHandCursor)
         self.btn_filter_all.setFixedHeight(28)
-        self.btn_filter_all.setStyleSheet(_filter_pill_qss("#F1F5F9", "rgba(168, 85, 247, 0.55)"))
+        self.btn_filter_all.setStyleSheet(_filter_pill_qss("#F1F5F9", "rgba(92, 157, 235, 0.55)"))
         self.btn_filter_all.clicked.connect(lambda checked=False: self._on_filter_all_clicked())
 
         self.chk_info = QPushButton("INFO 0")
@@ -1068,7 +1018,7 @@ class ServerPagesMixin:
         self.lbl_cmd_prompt = QLabel(">")
         self.lbl_cmd_prompt.setStyleSheet(
             "font-family: Consolas, monospace; font-size: 13px; font-weight: 700; "
-            "color: #A855F7; background: transparent; border: none;"
+            "color: #5C9DEB; background: transparent; border: none;"
         )
         cmd_layout.addWidget(self.lbl_cmd_prompt)
 

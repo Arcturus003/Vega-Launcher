@@ -4,3 +4,9 @@ All Rights Reserved.
 
 This software and associated documentation files (the "Software") are the proprietary property of Arcturus.
 Any unauthorized reproduction, distribution, or modification is strictly prohibited.
+
+Third-party components keep their own licenses, listed in THIRD_PARTY_NOTICES.txt and the "licenses" folder.
+Nothing above limits the rights those licenses give you, including replacing the LGPL libraries (Qt, PySide6, FFmpeg)
+and reverse engineering the Software to debug such a change.
+
+Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.

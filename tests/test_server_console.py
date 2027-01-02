@@ -34,8 +34,6 @@ class ConsoleParserTests(unittest.TestCase):
     def test_lifecycle_events(self):
         self.assertEqual(_types(self.p.feed_line('[Server/INFO]: Done (12.3s)! For help, type "help"')), ["online"])
         self.assertEqual(_types(self.p.feed_line("[Server/INFO]: Stopping the server")), ["stopping"])
-        self.assertEqual(_types(self.p.feed_line("[Server/INFO]: ThreadedAnvilChunkStorage: All dimensions are saved")),
-                         ["world_saved"])
 
     def test_player_join_and_leave(self):
         ev = self.p.feed_line("[12:00:00] [Server thread/INFO]: Steve_01 joined the game")
@@ -59,11 +57,21 @@ class ConsoleParserTests(unittest.TestCase):
                          f"[12:00:01] [Server thread/INFO]: * Bob_1 {said}",
                          f"[12:00:01 INFO]: Bob_1 issued server command: /msg Al {said}"):
                 self.assertEqual(self.p.feed_line(line), [], line)
+                self.assertTrue(self.p.is_player_text(line), line)
         for real in ("[12:00:02] [Server thread/INFO]: Stopping server", "[12:00:02 INFO]: Stopping the server",
                      "[12:00:02] [Server thread/INFO]: [Bob_1: Stopping the server]",
                      "[12:00:02] [Server thread/INFO] (Minecraft) Stopping server",
                      "[12:00:02] [Server thread/INFO] [minecraft/MinecraftServer]: Stopping server"):
             self.assertEqual(_types(self.p.feed_line(real)), ["stopping"], real)
+
+    def test_a_player_named_like_a_save_line_does_not_hide_it(self):
+        for name in ("All", "Saved"):
+            self.p.feed_line(f"[12:00:00] [Server thread/INFO]: {name} joined the game")
+        for prefix in ("[12:00:01] [Server thread/INFO]: ", "[12:00:01 INFO]: ", "[12:00:01] [Server thread/INFO] [minecraft/MinecraftServer]: "):
+            for saved in ("Saved the game", "ThreadedAnvilChunkStorage: All dimensions are saved"):
+                self.assertFalse(self.p.is_player_text(prefix + saved))
+                for said in (f"[All] {saved}", f"[All]: {saved}", f"<All> {saved}", f"All: {saved}", f"[All] x]: {saved}", f"{saved} All"):
+                    self.assertTrue(self.p.is_player_text(prefix + said), said)
 
     def test_playit_claim_url_emitted_once_and_chat_ignored(self):
         line = "[playit_companion/]: Visit https://playit.gg/claim/abc-123 to link"
@@ -184,15 +192,6 @@ class ProcessCoordinatorTests(unittest.TestCase):
         self.c.on_process_exited(1)
         self.assertEqual(self.c.state, ServerState.CRASHED)
         self.assertFalse(self.c.is_running())
-
-    def test_players_tracked_and_cleared_on_exit(self):
-        self.c.attach_thread(self.t)
-        self.c.handle_stdout_line("[x/INFO]: Alex joined the game")
-        self.c.handle_stdout_line("[x/INFO]: Steve joined the game")
-        self.c.handle_stdout_line("[x/INFO]: Alex left the game")
-        self.assertEqual(self.c.online_players, {"Steve"})
-        self.c.on_process_exited(0)
-        self.assertEqual(self.c.online_players, set())
 
     def test_send_command_requires_running_and_text(self):
         self.assertFalse(self.c.send_command("say hi"))

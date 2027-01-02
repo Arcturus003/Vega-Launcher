@@ -18,18 +18,16 @@ import os
 import math
 import random
 from typing import List, Dict, Any
-from PySide6.QtCore import Qt, QTimer, QRectF, QEvent
+from PySide6.QtCore import Qt, QTimer, QRectF
 from PySide6.QtGui import QPainter, QColor, QBrush, QPixmap, QPaintEvent
 from PySide6.QtWidgets import QWidget
-
-from asset_paths import asset_path
 
 
 class AmbientParticle:
     __slots__ = (
         "x", "y", "radius", "speed_y", "drift_amp", "drift_speed", "phase",
         "age", "max_age", "target_alpha", "seq_frames", "loop", "ticks_per_frame",
-        "color_idx", "sprite_idx", "half_w", "half_h"
+        "color_idx", "half_w", "half_h"
     )
 
     def __init__(self, w: float, h: float, sequences: List[Dict[str, Any]], color_count: int):
@@ -83,7 +81,6 @@ class AmbientParticle:
 
         self.phase = random.uniform(0, math.pi * 2)
         self.color_idx = random.randint(0, max(0, color_count - 1)) if color_count > 0 else 0
-        self.sprite_idx = 0
 
     def update(self, w: float, h: float, sequences: List[Dict[str, Any]], color_count: int):
         self.age += 1
@@ -99,7 +96,7 @@ class ParticleOverlay(QWidget):
 
     PRESETS = ("portal", "runes", "stars", "souls", "sparkles", "all")
 
-    def __init__(self, parent=None, num_particles: int = 35):
+    def __init__(self, parent=None, num_particles: int = 35, sprites_dir: str = ""):
         super().__init__(parent)
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self.setAttribute(Qt.WA_NoSystemBackground, True)
@@ -108,7 +105,6 @@ class ParticleOverlay(QWidget):
 
         self._enabled = True
         self._is_paused = False
-        self._filter_installed = False
         self._preset = "portal"
         self.num_particles = max(10, min(60, num_particles))
         self.particles: List[AmbientParticle] = []
@@ -116,9 +112,9 @@ class ParticleOverlay(QWidget):
 
         # Default Electric Amethyst palette
         self.palette = [
-            QColor(168, 85, 247),  # Light purple
-            QColor(192, 132, 252), # Amethyst glow
-            QColor(139, 92, 246),  # Primary purple
+            QColor(92, 157, 235),  # Star blue, light
+            QColor(140, 196, 245), # Amethyst glow
+            QColor(58, 120, 207),  # Star blue
             QColor(34, 211, 238),  # Ender pearl cyan accent
         ]
 
@@ -126,10 +122,8 @@ class ParticleOverlay(QWidget):
         self._raw_sequences: Dict[str, List[Dict[str, Any]]] = {}
         # Active sequences matching current preset and palette
         self._active_sequences: List[Dict[str, Any]] = []
-        # Flattened list of active sprites for compatibility and checks
-        self._active_sprites: List[QPixmap] = []
 
-        self._particles_dir = asset_path("particles")
+        self._particles_dir = sprites_dir  # filled from the player's own game (game_assets.py); empty: soft glow dots
         self._update_active_sprites()
 
         self.timer = QTimer(self)
@@ -145,9 +139,8 @@ class ParticleOverlay(QWidget):
 
         def _load_frames(names: List[str], size: int = 20) -> List[QPixmap]:
             frames = []
-            cat_dir = os.path.join(self._particles_dir, category)
             for name in names:
-                pixmap = QPixmap(os.path.join(cat_dir, name))
+                pixmap = QPixmap(os.path.join(self._particles_dir, name))
                 if not pixmap.isNull():
                     frames.append(pixmap.scaled(size, size, Qt.KeepAspectRatio, Qt.FastTransformation))
             return frames
@@ -273,9 +266,6 @@ class ParticleOverlay(QWidget):
                         "half_h": hh,
                     })
 
-        # Keep a flattened list of active sprites
-        self._active_sprites = [f for seq in self._active_sequences for f in seq["frames"]]
-
     def set_preset(self, preset: str):
         """Switch authentic particle preset (portal, runes, stars, souls, sparkles, all)."""
         clean_preset = str(preset).lower()
@@ -288,6 +278,13 @@ class ParticleOverlay(QWidget):
             for p in self.particles:
                 p.reset(float(self.width()), float(self.height()), self._active_sequences, c_count, initial=True)
             self.update()
+
+    def reload_sprites(self):
+        """The sprite folder may have new pictures."""
+        self._raw_sequences = {}
+        self._update_active_sprites()
+        self._init_particles()
+        self.update()
 
     def set_opacity_percent(self, percent: int):
         """Sets the particle opacity level (0 to 100)."""
@@ -343,35 +340,6 @@ class ParticleOverlay(QWidget):
         if self._enabled and not self.timer.isActive():
             self.timer.start()
         self.update()
-
-    def showEvent(self, event):
-        super().showEvent(event)
-        win = self.window()
-        if win and not getattr(self, "_filter_installed", False):
-            win.installEventFilter(self)
-            self._filter_installed = True
-
-    def eventFilter(self, watched, event):
-        if event.type() == QEvent.WindowStateChange:
-            win = self.window()
-            if win and win.isMinimized():
-                if self.timer.isActive():
-                    self.timer.stop()
-            elif self._enabled and not self._is_paused:
-                if not self.timer.isActive():
-                    self.timer.start()
-        return super().eventFilter(watched, event)
-
-    def changeEvent(self, event):
-        super().changeEvent(event)
-        if event.type() == QEvent.WindowStateChange:
-            win = self.window()
-            if win and win.isMinimized():
-                if self.timer.isActive():
-                    self.timer.stop()
-            elif self._enabled and not self._is_paused:
-                if not self.timer.isActive():
-                    self.timer.start()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

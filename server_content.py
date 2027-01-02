@@ -1,5 +1,4 @@
 import os
-import re
 from PySide6.QtWidgets import QComboBox, QDialog, QFileDialog, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QListWidgetItem, QMenu, QMessageBox, QProgressDialog, QPushButton, QVBoxLayout, QWidget, QWidgetAction
 from PySide6.QtCore import QEventLoop, QPoint, QThread, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
@@ -8,28 +7,19 @@ from mc_versions import is_loader_supported_for_version
 from runtime_provisioner import RuntimeProvisioner
 from asset_paths import asset_path
 from server_instance import MOTD_COLORS, MOTD_STYLES, ServerInstance, ServerProperties, format_motd, motd_to_html
-from profile_store import delete_folder
-from backup_manager import BackupManager, GoogleDriveBackupAdapter
-from server_downloader import ServerSoftwareDialog
+from profile_store import delete_folder, safe_folder_name
+from backup_manager import BackupManager, GoogleDriveBackupAdapter, get_base_dir
+from server_downloader import ServerSoftwareDialog, _keep_thread
 from sound_manager import ui_sound
 from server_process_coordinator import ServerProcessCoordinator, ServerState
 from i18n import tx
 
-def get_base_dir():
-    appdata = os.environ.get("APPDATA") or os.path.expanduser("~")
-    data_dir = os.path.join(appdata, ".vega_launcher")
-    os.makedirs(data_dir, exist_ok=True)
-    return data_dir
-
 class ProfileSelectDialog(QDialog):
-    def __init__(self, profiles, parent=None, lang=None):
+    def __init__(self, profiles, parent=None):
         super().__init__(parent)
-        if lang is None:
-            lang = getattr(parent, "lang", "tr") if parent else "tr"
-        self.lang = lang
         self.setWindowTitle(tx("Select Client Profile", "İstemci Profili Seç"))
         self.setFixedSize(360, 140)
-        self.setStyleSheet("background-color: #2D2D30; color: white;")
+        self.setStyleSheet("background-color: #111322; color: white;")
         layout = QVBoxLayout(self)
         
         lbl = QLabel(tx("Select client profile to export:", "Aktarılacak istemci profilini seçin:"))
@@ -37,14 +27,14 @@ class ProfileSelectDialog(QDialog):
         
         self.combo = QComboBox()
         self.combo.addItems(profiles)
-        self.combo.setStyleSheet("padding: 5px; background: #1E1E1E; color: white;")
+        self.combo.setStyleSheet("padding: 5px; background: #0D0E18; color: white;")
         layout.addWidget(self.combo)
         
         
         btn_layout = QHBoxLayout()
         self.btn_ok = QPushButton(tx("Select", "Seç"))
         self.btn_ok.setDefault(True)
-        self.btn_ok.setStyleSheet("background-color: #007ACC; padding: 6px 15px; font-weight: bold; border-radius: 4px;")
+        self.btn_ok.setStyleSheet("background-color: #3A78CF; padding: 6px 15px; font-weight: bold; border-radius: 4px;")
         if not profiles:
             self.btn_ok.setEnabled(False)
         self.btn_cancel = QPushButton(tx("Cancel", "İptal"))
@@ -60,9 +50,6 @@ class ProfileSelectDialog(QDialog):
 
     def get_selected(self):
         return self.combo.currentText()
-
-    selected_profile = get_selected
-    get_selected_profile = get_selected
 
 class BackupThread(QThread):
     backup_finished = Signal(bool, str)
@@ -210,7 +197,6 @@ class ServerContentMixin:
         if not self.server_dir or not os.path.isdir(self.server_dir):
             self.log(tx("[ERROR] Please select or create a server first.", "[HATA] Lütfen önce bir sunucu seçin veya oluşturun."))
             return
-        from PySide6.QtWidgets import QFileDialog
         from i18n import current
         server_name = os.path.basename(os.path.normpath(self.server_dir))
         current_addr = self.lbl_card_address.text().strip() if hasattr(self, "lbl_card_address") else ""
@@ -230,10 +216,8 @@ class ServerContentMixin:
             return
         self.btn_join_pack.setEnabled(False)
         self.lbl_mod_status.setText(tx("Creating join pack...", "Katılım paketi hazırlanıyor..."))
-        if not hasattr(self, '_api_threads'): self._api_threads = []
-        self._api_threads = [t for t in self._api_threads if t.isRunning()]
         thread = JoinPackThread(self.server_dir, server_name, address, out_path, lang=current())
-        self._api_threads.append(thread)
+        _keep_thread(thread, self)
         thread.pack_finished.connect(self.on_join_pack_finished)
         thread.start()
 
@@ -272,7 +256,7 @@ class ServerContentMixin:
             )
             return
             
-        dlg = ProfileSelectDialog(profile_names, self, lang=getattr(self, "lang", "tr"))
+        dlg = ProfileSelectDialog(profile_names, self)
         if dlg.exec():
             selected_profile = dlg.get_selected()
             ok = True
@@ -292,7 +276,7 @@ class ServerContentMixin:
         if not ok or not new_name.strip():
             return
             
-        new_name = re.sub(r'[\\/*?:"<>|.]', '_', new_name.strip()).strip('_ ')
+        new_name = safe_folder_name(new_name, fallback="")
         if not new_name:
             return
         new_dir = os.path.join(self.servers_dir, new_name)
@@ -354,12 +338,9 @@ class ServerContentMixin:
 
         try:
             # Copy client mods/configs on a worker thread while keeping the Qt event loop responsive
-            if not isinstance(getattr(self, '_api_threads', None), list):
-                self._api_threads = []
-            self._api_threads = [t for t in self._api_threads if t.isRunning()]
             profile_id = next((pid for pid, p in profiles_dict.items() if p is matched_pdata), "")
             imp_thread = ProfileImportThread(new_dir, client_dir, profile_id)
-            self._api_threads.append(imp_thread)
+            _keep_thread(imp_thread, self)
 
             imp_result = [False, ""]
             loop = QEventLoop()
@@ -461,7 +442,6 @@ class ServerContentMixin:
 
 
     def create_new_server(self, checked=False):
-        from PySide6.QtWidgets import QInputDialog
         
         new_name, ok = QInputDialog.getText(
             self,
@@ -469,7 +449,7 @@ class ServerContentMixin:
             tx("New server folder name:", "Yeni sunucu klasörü adı:")
         )
         if ok and new_name.strip():
-            clean_name = re.sub(r'[\\/*?:"<>|.]', '_', new_name.strip()).strip('_ ')
+            clean_name = safe_folder_name(new_name, fallback="")
             if not clean_name:
                 return
             new_dir = os.path.join(self.servers_dir, clean_name)
@@ -757,18 +737,14 @@ class ServerContentMixin:
         self.btn_take_backup.setEnabled(False)
         self.log(tx("[INFO] Starting backup...", "[BİLGİ] Yedekleme başlatılıyor..."))
         
-        if not hasattr(self, '_api_threads'): self._api_threads = []
-        self._api_threads = [t for t in self._api_threads if t.isRunning()]
-        
         # Progress Dialog
-        from PySide6.QtWidgets import QProgressDialog
         self._backup_progress = QProgressDialog(
             tx("Preparing backup...", "Yedekleme hazırlanıyor..."),
             None, 0, 100, self
         )
         self._backup_progress.setWindowTitle(tx("Backup Operation", "Yedekleme İşlemi"))
         self._backup_progress.setMinimumWidth(400)
-        self._backup_progress.setStyleSheet("QProgressDialog { background-color: #2D2D30; color: white; } QProgressBar { border: 1px solid #555; border-radius: 5px; text-align: center; background: #1E1E1E; } QProgressBar::chunk { background-color: #007ACC; border-radius: 5px; } QLabel { color: white; font-size: 13px; }")
+        self._backup_progress.setStyleSheet("QProgressDialog { background-color: #111322; color: white; } QProgressBar { border: 1px solid #555; border-radius: 5px; text-align: center; background: #0D0E18; } QProgressBar::chunk { background-color: #3A78CF; border-radius: 5px; } QLabel { color: white; font-size: 13px; }")
         self._backup_progress.setCancelButton(None)
         self._backup_progress.setMinimumDuration(0)
         self._backup_progress.show()
@@ -780,7 +756,7 @@ class ServerContentMixin:
             lang=lang,
             coordinator=getattr(self, 'process_coordinator', None),
         )
-        self._api_threads.append(thread)
+        _keep_thread(thread, self)
         thread.stage_update.connect(lambda text: self._backup_progress.setLabelText(text) if getattr(self, '_backup_progress', None) else None)
         thread.progress_update.connect(lambda val: self._backup_progress.setValue(val) if getattr(self, '_backup_progress', None) else None)
         thread.archive_done.connect(self._on_archive_done)
@@ -831,10 +807,20 @@ class ServerContentMixin:
             )
             return
         
+        zip_path = os.path.join(self.server_dir, "backups", selected.text())
+        question = tx("The selected backup will be restored. The current world, mods and settings will be replaced by the ones in the backup. Are you sure?", "Seçilen yedek geri yüklenecek. Şu anki dünya, modlar ve ayarlar yedektekilerle değiştirilecek. Emin misiniz?")
+        then, now = BackupManager.backup_engine(zip_path), BackupManager.server_engine(self.server_dir)
+        if then and now and then != now:
+            question = tx(f"This backup was made with {then}, but the server now runs {now}. The backup does not contain the server software: "
+                          f"after restoring, go back to {then} with 'Change Software' BEFORE you start the server. Otherwise the world "
+                          "is converted again and the mods may not work.",
+                          f"Bu yedek {then} ile alınmış, sunucu ise şu an {now} kullanıyor. Yedekte sunucu yazılımı yok: geri yükledikten "
+                          f"sonra sunucuyu BAŞLATMADAN önce 'Yazılım Değiştir' ile {then} sürümüne dön. Yoksa dünya yeniden dönüştürülür "
+                          "ve modlar çalışmayabilir.") + "\n\n" + question
         reply = QMessageBox.question(
             self,
             tx("Confirm", "Onay"),
-            tx("The selected backup will be restored. The current world, mods and settings will be replaced by the ones in the backup. Are you sure?", "Seçilen yedek geri yüklenecek. Şu anki dünya, modlar ve ayarlar yedektekilerle değiştirilecek. Emin misiniz?"),
+            question,
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No
         )
         if reply == QMessageBox.Yes:
@@ -843,12 +829,8 @@ class ServerContentMixin:
             self._set_restore_lock(True)  # starting/switching/deleting mid-extract would corrupt the world
             self.log(tx(f"[INFO] Restoring {selected.text()}...", f"[BİLGİ] {selected.text()} geri yükleniyor..."))
             
-            if not hasattr(self, '_api_threads'): self._api_threads = []
-            self._api_threads = [t for t in self._api_threads if t.isRunning()]
-            
-            zip_path = os.path.join(self.server_dir, "backups", selected.text())
             thread = RestoreThread(self.server_dir, zip_path, lang=lang)
-            self._api_threads.append(thread)
+            _keep_thread(thread, self)
             thread.restore_finished.connect(self.on_restore_finished)
             thread.start()
 
@@ -911,6 +893,8 @@ class ServerContentMixin:
                      "btn_change_software", "btn_new_server", "btn_import_profile", "btn_save_settings",
                      "btn_download_mod", "btn_join_pack", "btn_remove_installed_mod"):
             w = getattr(self, name, None)
+            if name == "btn_take_backup" and getattr(self, "_backup_progress", None):
+                continue  # still uploading: its end would also lift the protection of a second backup
             if w is not None:
                 w.setEnabled(not locked and (bool(self.server_dir) or name in ("btn_new_server", "btn_import_profile", "server_selector")))
 
@@ -941,12 +925,9 @@ class ServerContentMixin:
         self.lbl_mod_status.setText(tx("Searching...", "Aranıyor..."))
         self.mod_result_list.clear()
         
-        if not hasattr(self, '_api_threads'): self._api_threads = []
-        self._api_threads = [t for t in self._api_threads if t.isRunning()]
-        
         loader, version = detect_server_loader_and_version(self.server_dir)
         thread = ModrinthSearchThread(query, project_type, game_version=version, loader=loader)
-        self._api_threads.append(thread)
+        _keep_thread(thread, self)
         thread.search_finished.connect(self.on_search_finished)
         thread.start()
 
@@ -994,12 +975,9 @@ class ServerContentMixin:
         proj_title = selected.text().split(' (')[0]
         self.lbl_mod_status.setText(tx(f"Downloading {proj_title}...", f"{proj_title} indiriliyor..."))
         
-        if not hasattr(self, '_api_threads'): self._api_threads = []
-        self._api_threads = [t for t in self._api_threads if t.isRunning()]
-        
         loader, version = detect_server_loader_and_version(self.server_dir)
         thread = ModrinthDownloadThread(project_id, self.server_dir, project_type, game_version=version, loader=loader, lang=lang)
-        self._api_threads.append(thread)
+        _keep_thread(thread, self)
         thread.download_finished.connect(self.on_download_finished)
         thread.start()
 
@@ -1023,8 +1001,8 @@ class ServerContentMixin:
         for sub in ("mods", "plugins"):
             folder = os.path.join(self.server_dir or "", sub)
             if self.server_dir and os.path.isdir(folder):
-                found += [p for f in os.listdir(folder) if f.lower().endswith((".jar", ".jar.disabled"))
-                          and os.path.isfile(p := os.path.join(folder, f))]
+                with os.scandir(folder) as entries:  # knows what is a file without asking the disk about each
+                    found += [e.path for e in entries if e.name.lower().endswith((".jar", ".jar.disabled")) and e.is_file()]
         return sorted(found, key=lambda p: os.path.basename(p).lower())
 
     def refresh_installed_mods_list(self):
@@ -1061,7 +1039,7 @@ class ServerContentMixin:
         safe_open_path(target)
 
     def remove_installed_mod(self):
-        if not self.server_dir:
+        if not self.server_dir or self._backup_in_progress():
             return
         th = getattr(self, "server_thread", None)
         if th and (getattr(th, "is_running", False) or (hasattr(th, "isRunning") and th.isRunning())):

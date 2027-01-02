@@ -1,793 +1,105 @@
 <!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vega Launcher: Minecraft launcher for mods and servers</title>
+<meta name="description" content="Vega Launcher is a free Minecraft launcher for Windows. It installs modpacks from Modrinth and CurseForge, downloads the right Java and sets up a server for your friends."><meta name="author" content="Arcturus"><meta name="theme-color" content="#0c1322">
+<link rel="canonical" href="https://arcturus003.github.io/Vega-Launcher/">
+<link rel="icon" href="favicon.ico"><link rel="icon" type="image/png" sizes="256x256" href="favicon-256x256.png"><link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="preload" as="image" href="img/hero.webp">
+<meta property="og:type" content="website"><meta property="og:url" content="https://arcturus003.github.io/Vega-Launcher/"><meta property="og:title" content="Vega Launcher"><meta property="og:description" content="Vega Launcher is a free Minecraft launcher for Windows. It installs modpacks from Modrinth and CurseForge, downloads the right Java and sets up a server for your friends."><meta property="og:image" content="https://arcturus003.github.io/Vega-Launcher/social_preview.png"><meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Vega Launcher","operatingSystem":"Windows 10, Windows 11","applicationCategory":"GameApplication","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"description":"Vega Launcher is a free Minecraft launcher for Windows. It installs modpacks from Modrinth and CurseForge, downloads the right Java and sets up a server for your friends.","downloadUrl":"https://github.com/Arcturus003/Vega-Launcher/releases/latest","author":{"@type":"Person","name":"Arcturus"}}</script>
+<style>@font-face{font-family:"Rubik";font-weight:400 600;font-display:swap;src:url("fonts/rubik-latin-ext.woff2") format("woff2");unicode-range:U+0100-0130,U+0132-02BA,U+1E00-1EFF,U+20A0-20AB}
+@font-face{font-family:"Rubik";font-weight:400 600;font-display:swap;src:url("fonts/rubik-latin.woff2") format("woff2");unicode-range:U+0000-00FF,U+0131,U+2000-206F,U+2190-2193,U+2212}
+@font-face{font-family:"Vega Pixel";font-display:swap;src:url("fonts/vega-pixel.woff2") format("woff2")}
 
-  <!-- Primary Meta Tags -->
-  <title>Vega Launcher — Modern Minecraft Client</title>
-  <meta name="title" content="Vega Launcher — Modern Minecraft Client">
-  <meta name="description" content="Vega Launcher is a fast, clean Minecraft launcher for Windows with built-in Modrinth support, automatic Java setup, and instance isolation.">
-  <meta name="keywords" content="Vega Launcher, Minecraft Launcher, Modrinth Client, Minecraft Modpack Installer, Minecraft Windows 11, Fabric, Quilt, Forge, NeoForge">
-  <meta name="author" content="Arcturus">
-  <meta name="robots" content="index, follow">
-  <link rel="canonical" href="https://arcturus003.github.io/Vega-Launcher/">
-  <link rel="icon" type="image/x-icon" href="ender_eye.ico">
-  <link rel="shortcut icon" type="image/x-icon" href="ender_eye.ico">
-  <link rel="icon" type="image/png" sizes="32x32" href="favicon-32x32.png">
-  <link rel="apple-touch-icon" href="apple-touch-icon.png">
-
-  <!-- Google Site Verification Tag (Paste verification code into content attribute below) -->
-  <meta name="google-site-verification" content="">
-
-  <!-- Open Graph / Facebook -->
-  <meta property="og:type" content="website">
-  <meta property="og:url" content="https://arcturus003.github.io/Vega-Launcher/">
-  <meta property="og:title" content="Vega Launcher — Modern Minecraft Client">
-  <meta property="og:description" content="A fast, lightweight Minecraft launcher with native Modrinth integration and automatic Java setup.">
-  <meta property="og:image" content="https://arcturus003.github.io/Vega-Launcher/social_preview.png">
-
-  <!-- Twitter -->
-  <meta property="twitter:card" content="summary_large_image">
-  <meta property="twitter:url" content="https://arcturus003.github.io/Vega-Launcher/">
-  <meta property="twitter:title" content="Vega Launcher — Modern Minecraft Client">
-  <meta property="twitter:description" content="A fast, lightweight Minecraft launcher with native Modrinth integration and automatic Java setup.">
-  <meta property="twitter:image" content="https://arcturus003.github.io/Vega-Launcher/social_preview.png">
-
-  <!-- JSON-LD Structured Data for Google -->
-  <script type="application/ld+json">
-  {
-    "@context": "https://schema.org",
-    "@type": "SoftwareApplication",
-    "name": "Vega Launcher",
-    "operatingSystem": "Windows 10, Windows 11",
-    "applicationCategory": "GameApplication",
-    "offers": {
-      "@type": "Offer",
-      "price": "0",
-      "priceCurrency": "USD"
-    },
-    "description": "A modern, custom Minecraft Launcher with built-in Modrinth integration, premium authentication, and local modpack support.",
-    "downloadUrl": "https://github.com/Arcturus003/Vega-Launcher/releases/latest",
-    "author": {
-      "@type": "Person",
-      "name": "Arcturus"
-    }
-  }
-  </script>
-
-  <style>
-    :root {
-      --bg: #07070B;
-      --bg-card: #101017;
-      --bg-card-hover: #161622;
-      --border: #1F1F2E;
-      --border-accent: rgba(139, 92, 246, 0.45);
-      --accent: #8B5CF6;
-      --accent-light: #A855F7;
-      --accent-glow: #C084FC;
-      --text: #F8FAFC;
-      --text-muted: #94A3B8;
-      --text-dim: #64748B;
-      --green: #10B981;
-      --red: #EF4444;
-      --radius: 12px;
-      --max-w: 1140px;
-    }
-
-    * {
-      box-sizing: border-box;
-      margin: 0;
-      padding: 0;
-    }
-
-    body {
-      background-color: var(--bg);
-      color: var(--text);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
-      line-height: 1.6;
-      overflow-x: hidden;
-      min-height: 100vh;
-      -webkit-font-smoothing: antialiased;
-    }
-
-    /* Bilingual display rules */
-    body.lang-en .lang-tr { display: none !important; }
-    body.lang-tr .lang-en { display: none !important; }
-
-    a {
-      color: inherit;
-      text-decoration: none;
-    }
-
-    /* Container */
-    .container {
-      max-width: var(--max-w);
-      margin: 0 auto;
-      padding: 0 24px;
-      position: relative;
-    }
-
-    /* Header & Navigation */
-    header {
-      padding: 20px 0;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.05);
-      background: rgba(7, 7, 11, 0.85);
-      backdrop-filter: blur(12px);
-      position: sticky;
-      top: 0;
-      z-index: 50;
-    }
-    .nav {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-    }
-    .brand {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      font-weight: 800;
-      font-size: 1.25rem;
-      letter-spacing: -0.5px;
-    }
-    .brand img {
-      width: 26px;
-      height: 26px;
-    }
-    .nav-actions {
-      display: flex;
-      align-items: center;
-      gap: 16px;
-    }
-    .nav-links {
-      display: flex;
-      align-items: center;
-      gap: 24px;
-      font-size: 0.95rem;
-      color: var(--text-muted);
-    }
-    .nav-links a:hover {
-      color: var(--text);
-    }
-    .btn-lang {
-      background: rgba(255, 255, 255, 0.06);
-      border: 1px solid var(--border);
-      color: var(--text);
-      font-size: 0.85rem;
-      font-weight: 700;
-      padding: 6px 14px;
-      border-radius: 8px;
-      cursor: pointer;
-      transition: background 0.2s, border-color 0.2s;
-    }
-    .btn-lang:hover {
-      background: rgba(255, 255, 255, 0.12);
-      border-color: rgba(255, 255, 255, 0.25);
-    }
-
-    /* Hero Section */
-    .hero {
-      padding: 70px 0 50px;
-      text-align: center;
-    }
-    .badge-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      padding: 6px 16px;
-      background: rgba(139, 92, 246, 0.12);
-      border: 1px solid rgba(139, 92, 246, 0.35);
-      border-radius: 999px;
-      font-size: 0.85rem;
-      font-weight: 600;
-      color: var(--accent-glow);
-      margin-bottom: 24px;
-    }
-    .badge-dot {
-      width: 8px;
-      height: 8px;
-      background: var(--accent-light);
-      border-radius: 50%;
-    }
-    h1 {
-      font-size: clamp(2.4rem, 6vw, 4rem);
-      font-weight: 900;
-      letter-spacing: -1.5px;
-      line-height: 1.1;
-      margin-bottom: 20px;
-    }
-    .gradient-text {
-      background: linear-gradient(135deg, #FFFFFF 30%, #C084FC 100%);
-      -webkit-background-clip: text;
-      -webkit-text-fill-color: transparent;
-    }
-    .subtitle {
-      font-size: clamp(1.05rem, 2vw, 1.25rem);
-      color: var(--text-muted);
-      max-width: 680px;
-      margin: 0 auto 36px;
-    }
-
-    /* Download Box / CTA */
-    .cta-container {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 16px;
-      margin-bottom: 50px;
-    }
-    .cta-buttons {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 16px;
-      flex-wrap: wrap;
-    }
-    .btn-primary {
-      display: inline-flex;
-      align-items: center;
-      gap: 10px;
-      background: linear-gradient(135deg, #7C3AED 0%, #8B5CF6 100%);
-      color: #FFFFFF;
-      font-weight: 700;
-      padding: 14px 32px;
-      border-radius: 10px;
-      font-size: 1.05rem;
-      border: 1px solid #A78BFA;
-      box-shadow: 0 10px 30px rgba(124, 58, 237, 0.35);
-      transition: transform 0.2s, box-shadow 0.2s;
-    }
-    .btn-primary:hover {
-      transform: translateY(-2px);
-      box-shadow: 0 14px 40px rgba(124, 58, 237, 0.5);
-    }
-    .btn-secondary {
-      display: inline-flex;
-      align-items: center;
-      gap: 10px;
-      background: var(--bg-card);
-      color: var(--text);
-      font-weight: 600;
-      padding: 14px 24px;
-      border-radius: 10px;
-      font-size: 1.05rem;
-      border: 1px solid var(--border);
-      transition: background 0.2s, border-color 0.2s;
-    }
-    .btn-secondary:hover {
-      background: var(--bg-card-hover);
-      border-color: rgba(255, 255, 255, 0.2);
-    }
-    .cta-meta {
-      font-size: 0.85rem;
-      color: var(--text-dim);
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      flex-wrap: wrap;
-      justify-content: center;
-    }
-    .cta-meta a {
-      color: var(--accent-light);
-      text-decoration: underline;
-    }
-
-    /* Showcase Preview */
-    .preview-container {
-      max-width: 100%;
-      border-radius: 16px;
-      overflow: hidden;
-      border: 1px solid var(--border);
-      box-shadow: 0 25px 60px rgba(0, 0, 0, 0.9), 0 0 50px rgba(139, 92, 246, 0.12);
-      margin-bottom: 80px;
-      background: #000;
-    }
-    .preview-container img {
-      width: 100%;
-      height: auto;
-      display: block;
-    }
-
-    /* Section Headers */
-    .section-header {
-      text-align: center;
-      margin-bottom: 48px;
-    }
-    .section-header h2 {
-      font-size: 2.2rem;
-      font-weight: 800;
-      letter-spacing: -0.5px;
-      margin-bottom: 12px;
-    }
-    .section-header p {
-      color: var(--text-muted);
-      font-size: 1.05rem;
-    }
-
-    /* Features Grid */
-    .grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
-      gap: 24px;
-      margin-bottom: 80px;
-    }
-    .card {
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: 32px;
-      transition: transform 0.2s, border-color 0.2s;
-    }
-    .card:hover {
-      transform: translateY(-4px);
-      border-color: var(--border-accent);
-    }
-    .card-icon {
-      width: 44px;
-      height: 44px;
-      border-radius: 10px;
-      background: rgba(139, 92, 246, 0.15);
-      border: 1px solid rgba(139, 92, 246, 0.3);
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-size: 1.35rem;
-      margin-bottom: 20px;
-    }
-    .card h3 {
-      font-size: 1.25rem;
-      font-weight: 700;
-      margin-bottom: 10px;
-      color: #FFFFFF;
-    }
-    .card p {
-      color: var(--text-muted);
-      font-size: 0.95rem;
-    }
-
-    /* Comparison Table Section */
-    .compare-section {
-      margin-bottom: 80px;
-    }
-    .table-wrapper {
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      overflow-x: auto;
-    }
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      text-align: left;
-      font-size: 0.95rem;
-    }
-    th, td {
-      padding: 16px 20px;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.05);
-    }
-    th {
-      background: rgba(255, 255, 255, 0.03);
-      font-weight: 700;
-      color: var(--text-muted);
-      font-size: 0.85rem;
-      text-transform: uppercase;
-      letter-spacing: 0.5px;
-    }
-    th.highlight, td.highlight {
-      background: rgba(139, 92, 246, 0.08);
-      font-weight: 700;
-      color: #FFFFFF;
-      border-left: 1px solid rgba(139, 92, 246, 0.25);
-      border-right: 1px solid rgba(139, 92, 246, 0.25);
-    }
-    th.highlight {
-      color: var(--accent-glow);
-    }
-    tr:last-child td {
-      border-bottom: none;
-    }
-    .tag-yes {
-      color: var(--green);
-      font-weight: 700;
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-    }
-    .tag-no {
-      color: var(--red);
-      font-weight: 600;
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-    }
-    .tag-partial {
-      color: var(--text-dim);
-    }
-
-    /* Specs Section */
-    .specs-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-      gap: 20px;
-      margin-bottom: 80px;
-    }
-    .spec-card {
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: 24px;
-      text-align: center;
-    }
-    .spec-label {
-      font-size: 0.8rem;
-      color: var(--text-dim);
-      text-transform: uppercase;
-      letter-spacing: 1px;
-      margin-bottom: 8px;
-    }
-    .spec-val {
-      font-size: 1.15rem;
-      font-weight: 800;
-      color: #FFFFFF;
-    }
-
-    /* Footer */
-    footer {
-      border-top: 1px solid rgba(255, 255, 255, 0.06);
-      padding: 48px 0;
-      font-size: 0.9rem;
-      color: var(--text-muted);
-      text-align: center;
-    }
-    .footer-links {
-      display: flex;
-      justify-content: center;
-      gap: 24px;
-      margin-bottom: 20px;
-      flex-wrap: wrap;
-    }
-    .footer-links a:hover {
-      color: #FFFFFF;
-    }
-    .disclaimer {
-      font-size: 0.8rem;
-      color: var(--text-dim);
-      max-width: 600px;
-      margin: 12px auto 0;
-    }
-
-    @media (max-width: 768px) {
-      .hero { padding: 48px 0 36px; }
-      .grid { grid-template-columns: 1fr; }
-      .nav-links { display: none; }
-      table { font-size: 0.85rem; }
-      th, td { padding: 12px 14px; }
-    }
-  </style>
-</head>
-<body class="lang-en">
-
-  <header>
-    <div class="container nav">
-      <div class="brand">
-        <img src="ender_eye.png" alt="Vega Launcher Icon">
-        <span>Vega Launcher</span>
-      </div>
-      <div class="nav-actions">
-        <nav class="nav-links">
-          <a href="#features" class="lang-en">Features</a>
-          <a href="#features" class="lang-tr">Özellikler</a>
-          <a href="#comparison" class="lang-en">Comparison</a>
-          <a href="#comparison" class="lang-tr">Karşılaştırma</a>
-          <a href="#specs" class="lang-en">Specs</a>
-          <a href="#specs" class="lang-tr">Gereksinimler</a>
-          <a href="https://github.com/Arcturus003/Vega-Launcher" target="_blank" rel="noopener">GitHub</a>
-        </nav>
-        <button class="btn-lang" id="lang-toggle-btn" onclick="toggleLang()" title="Switch Language / Dili Değiştir">🌐 TR</button>
-      </div>
-    </div>
-  </header>
-
-  <main class="container">
-
-    <!-- Hero -->
-    <section class="hero">
-      <div class="badge-pill">
-        <span class="badge-dot"></span>
-        <span class="lang-en">v2.0.0 Stable Release for Windows</span>
-        <span class="lang-tr">v2.0.0 Kararlı Windows Sürümü Yayında</span>
-      </div>
-
-      <h1>
-        <span class="lang-en">No Java headache. <span class="gradient-text">No ads. Just Minecraft.</span></span>
-        <span class="lang-tr">Java derdi yok. <span class="gradient-text">Reklam yok. Sadece Minecraft.</span></span>
-      </h1>
-
-      <p class="subtitle lang-en">
-        Auto-downloads the right Java for your version, installs Modrinth modpacks in one click, and keeps your profiles isolated. Launch clean and play.
-      </p>
-      <p class="subtitle lang-tr">
-        Sürümüne uygun Java'yı kendisi kurar, Modrinth'ten modunu tek tıkla indirir. Profilin çökmeden doğrudan oyuna gir.
-      </p>
-
-      <!-- Smart CTA Area -->
-      <div class="cta-container">
-        <div class="cta-buttons">
-          <a href="https://github.com/Arcturus003/Vega-Launcher/releases/latest" class="btn-primary" target="_blank" rel="noopener">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-            <span class="lang-en">Download for Windows (.exe)</span>
-            <span class="lang-tr">Windows İçin İndir (.exe)</span>
-          </a>
-          <a href="https://github.com/Arcturus003/Vega-Launcher" class="btn-secondary" target="_blank" rel="noopener">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"></path></svg>
-            <span class="lang-en">View Source Code</span>
-            <span class="lang-tr">Kaynak Kodu İncele</span>
-          </a>
-        </div>
-        <div class="cta-meta">
-          <span>Windows 10 / 11 (64-bit)</span>
-          <span>•</span>
-          <span class="lang-en">Free &amp; Open Source</span>
-          <span class="lang-tr">Ücretsiz &amp; Açık Kaynak</span>
-          <span>•</span>
-          <a href="https://github.com/Arcturus003/Vega-Launcher/releases" target="_blank" rel="noopener">
-            <span class="lang-en">All Releases (GitHub)</span>
-            <span class="lang-tr">Tüm Sürümler (GitHub)</span>
-          </a>
-        </div>
-      </div>
-
-      <!-- Preview Image -->
-      <div class="preview-container">
-        <img src="social_preview.png" alt="Vega Launcher 2.5D Client Interface Showcase" width="1280" height="640">
-      </div>
-    </section>
-
-    <!-- Features Section -->
-    <section class="features-section" id="features">
-      <div class="section-header">
-        <h2>
-          <span class="lang-en">Everything You Need, Nothing You Don't</span>
-          <span class="lang-tr">Gereksiz Ayrıntı Yok, Tam İhtiyacın Olanlar</span>
-        </h2>
-        <p class="lang-en">Zero bloat, zero background trackers. Just the essentials done right.</p>
-        <p class="lang-tr">Gereksiz karmaşa ve arka plan servisleri yok. Sadece işini kusursuz yapan özellikler.</p>
-      </div>
-
-      <div class="grid">
-        <div class="card">
-          <div class="card-icon">⚡</div>
-          <h3>
-            <span class="lang-en">Native Modrinth Browser</span>
-            <span class="lang-tr">Dahili Modrinth Tarayıcısı</span>
-          </h3>
-          <p class="lang-en">Search, filter, and install mods, modpacks, and shaders directly in the launcher.</p>
-          <p class="lang-tr">Mod paketlerini, modları ve shaderları tarayıcı açmadan doğrudan istemci içinden kurun.</p>
-        </div>
-
-        <div class="card">
-          <div class="card-icon">☕</div>
-          <h3>
-            <span class="lang-en">Automated Java Setup</span>
-            <span class="lang-tr">Otomatik Java Kurulumu</span>
-          </h3>
-          <p class="lang-en">Detects your version and downloads the required official Mojang JRE automatically.</p>
-          <p class="lang-tr">Sürümünüzün ihtiyaç duyduğu resmi Mojang Java çalışma zamanını otomatik olarak indirir.</p>
-        </div>
-
-        <div class="card">
-          <div class="card-icon">⚙️</div>
-          <h3>
-            <span class="lang-en">Mod Loader Support</span>
-            <span class="lang-tr">Tam Yükleyici Desteği</span>
-          </h3>
-          <p class="lang-en">First-class support for Fabric, Quilt, Forge, and NeoForge with 1-click RAM presets.</p>
-          <p class="lang-tr">Fabric, Quilt, Forge ve NeoForge desteği ve hızlı RAM önayarları.</p>
-        </div>
-
-        <div class="card">
-          <div class="card-icon">📁</div>
-          <h3>
-            <span class="lang-en">Isolated Profiles</span>
-            <span class="lang-tr">İzole Profil Mimarisi</span>
-          </h3>
-          <p class="lang-en">Each profile keeps its own mods, saves, and configs in a separate folder without conflicts.</p>
-          <p class="lang-tr">Her profil kendi modlarını, kayıtlarını ve ayarlarını bağımsız klasörde tutar; çakışma yaşanmaz.</p>
-        </div>
-
-        <div class="card">
-          <div class="card-icon">🛡️</div>
-          <h3>
-            <span class="lang-en">Windows DPAPI Security</span>
-            <span class="lang-tr">Windows DPAPI Koruması</span>
-          </h3>
-          <p class="lang-en">Microsoft OAuth tokens are encrypted locally on disk; passwords are never stored.</p>
-          <p class="lang-tr">Microsoft oturum jetonları Windows DPAPI ile yerel olarak şifrelenir; şifreler asla kaydedilmez.</p>
-        </div>
-
-        <div class="card">
-          <div class="card-icon">🎨</div>
-          <h3>
-            <span class="lang-en">Obsidian Dark Aesthetics</span>
-            <span class="lang-tr">Obsidyen Koyu Arayüz</span>
-          </h3>
-          <p class="lang-en">Clean obsidian dark surfaces, 5 customizable accent themes, and procedural audio.</p>
-          <p class="lang-tr">Göz yormayan obsidyen yüzeyler, 5 farklı renk teması ve prosedürel sesler.</p>
-        </div>
-
-        <div class="card">
-          <div class="card-icon">🔍</div>
-          <h3>
-            <span class="lang-en">Smart Crash Diagnostics</span>
-            <span class="lang-tr">Akıllı Hata &amp; Çökme Analizi</span>
-          </h3>
-          <p class="lang-en">Pinpoints mod conflicts, missing dependencies, and JVM errors directly from stack traces.</p>
-          <p class="lang-tr">Hata kayıtlarını analiz ederek mod çakışmalarını ve eksik kütüphaneleri anında tespit eder.</p>
-        </div>
-      </div>
-    </section>
-
-    <!-- Comparison Table Section -->
-    <section class="compare-section" id="comparison">
-      <div class="section-header">
-        <h2>
-          <span class="lang-en">Why Vega Launcher?</span>
-          <span class="lang-tr">Neden Vega Launcher?</span>
-        </h2>
-        <p class="lang-en">Fast, secure, and ad-free vs cluttered generic launchers.</p>
-        <p class="lang-tr">Hızlı, güvenli ve reklamsız. Eski ve hantal başlatıcılara net bir alternatif.</p>
-      </div>
-
-      <div class="table-wrapper">
-        <table>
-          <thead>
-            <tr>
-              <th class="lang-en">Feature</th>
-              <th class="lang-tr">Özellik</th>
-              <th class="highlight">Vega Launcher</th>
-              <th class="lang-en">Vanilla Launcher</th>
-              <th class="lang-tr">Resmi Başlatıcı</th>
-              <th class="lang-en">Generic / Third-Party</th>
-              <th class="lang-tr">Diğer / Eski Başlatıcılar</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td class="lang-en"><strong>Automatic Java Setup</strong></td>
-              <td class="lang-tr"><strong>Otomatik Java Kurulumu</strong></td>
-              <td class="highlight"><span class="tag-yes">✓ <span class="lang-en">Official Mojang JRE</span><span class="lang-tr">Resmi Mojang JRE</span></span></td>
-              <td><span class="tag-yes">✓ <span class="lang-en">Yes (Vanilla only)</span><span class="lang-tr">Sadece Vanilla</span></span></td>
-              <td><span class="tag-no">✗ <span class="lang-en">Manual JDK required</span><span class="lang-tr">Manuel JDK gerekli</span></span></td>
-            </tr>
-            <tr>
-              <td class="lang-en"><strong>Modrinth Mod Browser</strong></td>
-              <td class="lang-tr"><strong>Dahili Modrinth Tarayıcısı</strong></td>
-              <td class="highlight"><span class="tag-yes">✓ <span class="lang-en">Native 1-Click</span><span class="lang-tr">Dahili Tek Tık</span></span></td>
-              <td><span class="tag-no">✗ <span class="lang-en">None</span><span class="lang-tr">Yok</span></span></td>
-              <td><span class="tag-partial">~ <span class="lang-en">Partial or web redirect</span><span class="lang-tr">Kısmi veya tarayıcı</span></span></td>
-            </tr>
-            <tr>
-              <td class="lang-en"><strong>Token Storage Security</strong></td>
-              <td class="lang-tr"><strong>Oturum Jetonu Güvenliği</strong></td>
-              <td class="highlight"><span class="tag-yes">✓ <span class="lang-en">Windows DPAPI Encrypted</span><span class="lang-tr">Windows DPAPI ile Şifreli</span></span></td>
-              <td><span class="tag-partial">~ <span class="lang-en">Plaintext JSON</span><span class="lang-tr">Düz Metin JSON</span></span></td>
-              <td><span class="tag-no">✗ <span class="lang-en">Plaintext / Telemetry</span><span class="lang-tr">Düz Metin / Telemetri</span></span></td>
-            </tr>
-            <tr>
-              <td class="lang-en"><strong>Profile &amp; Save Isolation</strong></td>
-              <td class="lang-tr"><strong>Profil &amp; Harita İzolasyonu</strong></td>
-              <td class="highlight"><span class="tag-yes">✓ <span class="lang-en">Dedicated Folders</span><span class="lang-tr">Ayrı Klasörler</span></span></td>
-              <td><span class="tag-partial">~ <span class="lang-en">Shared .minecraft folder</span><span class="lang-tr">Ortak .minecraft klasörü</span></span></td>
-              <td><span class="tag-partial">~ <span class="lang-en">Varies by client</span><span class="lang-tr">İstemciye göre değişir</span></span></td>
-            </tr>
-            <tr>
-              <td class="lang-en"><strong>Advertisements &amp; Trackers</strong></td>
-              <td class="lang-tr"><strong>Reklam ve Takip Kodu</strong></td>
-              <td class="highlight"><span class="tag-yes">✓ <span class="lang-en">100% Zero Ads</span><span class="lang-tr">Kesinlikle Reklamsız</span></span></td>
-              <td><span class="tag-partial">~ <span class="lang-en">Store promotions</span><span class="lang-tr">Mağaza tanıtımları</span></span></td>
-              <td><span class="tag-no">✗ <span class="lang-en">Adware &amp; sponsored links</span><span class="lang-tr">Reklam &amp; sponsorlu linkler</span></span></td>
-            </tr>
-            <tr>
-              <td class="lang-en"><strong>Supported Loaders</strong></td>
-              <td class="lang-tr"><strong>Desteklenen Yükleyiciler</strong></td>
-              <td class="highlight"><span class="tag-yes">Fabric, Quilt, Forge, NeoForge</span></td>
-              <td><span class="tag-no">✗ <span class="lang-en">Vanilla only</span><span class="lang-tr">Sadece Vanilla</span></span></td>
-              <td><span class="tag-partial">~ <span class="lang-en">Limited loaders</span><span class="lang-tr">Sınırlı yükleyiciler</span></span></td>
-            </tr>
-            <tr>
-              <td class="lang-en"><strong>Open Source Code</strong></td>
-              <td class="lang-tr"><strong>Açık Kaynak Kod</strong></td>
-              <td class="highlight"><span class="tag-yes">✓ <span class="lang-en">Public on GitHub</span><span class="lang-tr">GitHub'da Açık Kaynak</span></span></td>
-              <td><span class="tag-no">✗ <span class="lang-en">Closed Source</span><span class="lang-tr">Kapalı Kaynak</span></span></td>
-              <td><span class="tag-no">✗ <span class="lang-en">Proprietary / Obfuscated</span><span class="lang-tr">Kapalı / Gizlenmiş Kod</span></span></td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
-
-    <!-- Specs Section -->
-    <section class="specs-section" id="specs">
-      <div class="section-header">
-        <h2>
-          <span class="lang-en">System Requirements</span>
-          <span class="lang-tr">Sistem Gereksinimleri</span>
-        </h2>
-        <p class="lang-en">Minimal CPU and RAM footprint. Designed to launch fast on modern Windows PCs.</p>
-        <p class="lang-tr">Sistemini yormaz, arka planda RAM tüketmez. Modern Windows bilgisayarlarda akıcı çalışır.</p>
-      </div>
-
-      <div class="specs-grid">
-        <div class="spec-card">
-          <div class="spec-label">
-            <span class="lang-en">Operating System</span>
-            <span class="lang-tr">İşletim Sistemi</span>
-          </div>
-          <div class="spec-val">Windows 10 / 11</div>
-        </div>
-        <div class="spec-card">
-          <div class="spec-label">
-            <span class="lang-en">Architecture</span>
-            <span class="lang-tr">Mimari</span>
-          </div>
-          <div class="spec-val">x86_64 (64-bit)</div>
-        </div>
-        <div class="spec-card">
-          <div class="spec-label">
-            <span class="lang-en">System Memory</span>
-            <span class="lang-tr">Bellek (RAM)</span>
-          </div>
-          <div class="spec-val">4 GB Min (8 GB Rec)</div>
-        </div>
-        <div class="spec-card">
-          <div class="spec-label">
-            <span class="lang-en">Authentication</span>
-            <span class="lang-tr">Kimlik Doğrulama</span>
-          </div>
-          <div class="spec-val">Microsoft Account</div>
-        </div>
-      </div>
-    </section>
-
-  </main>
-
-  <footer>
-    <div class="container">
-      <div class="footer-links">
-        <a href="https://github.com/Arcturus003/Vega-Launcher" target="_blank" rel="noopener">GitHub</a>
-        <a href="https://github.com/Arcturus003/Vega-Launcher/releases" target="_blank" rel="noopener">Releases</a>
-        <a href="https://github.com/Arcturus003/Vega-Launcher/issues" target="_blank" rel="noopener">Issues</a>
-        <a href="https://github.com/Arcturus003/Vega-Launcher/blob/main/README_TR.md" target="_blank" rel="noopener">Türkçe README</a>
-      </div>
-      <p>Vega Launcher &copy; 2026. Open source software developed by Arcturus.</p>
-      <p class="disclaimer">
-        Vega Launcher is an independent open-source project and is not affiliated with, endorsed by, or associated with Mojang Synergies AB or Microsoft Corporation.
-      </p>
-    </div>
-  </footer>
-
-  <script>
-    function toggleLang() {
-      const isTr = document.body.classList.contains('lang-tr');
-      const target = isTr ? 'en' : 'tr';
-      document.body.classList.remove('lang-en', 'lang-tr');
-      document.body.classList.add('lang-' + target);
-      document.documentElement.lang = target;
-      localStorage.setItem('vega_site_lang', target);
-      const btn = document.getElementById('lang-toggle-btn');
-      if (btn) btn.textContent = target === 'tr' ? '🌐 EN' : '🌐 TR';
-    }
-
-    (function() {
-      const saved = localStorage.getItem('vega_site_lang') || (navigator.language.startsWith('tr') ? 'tr' : 'en');
-      document.body.classList.remove('lang-en', 'lang-tr');
-      document.body.classList.add('lang-' + saved);
-      document.documentElement.lang = saved;
-      const btn = document.getElementById('lang-toggle-btn');
-      if (btn) btn.textContent = saved === 'tr' ? '🌐 EN' : '🌐 TR';
-    })();
-  </script>
-
-</body>
-</html>
+:root{--void:#0e1420;--void-2:#14264a;--stone:#e2e5b3;--stone-2:#cdd195;--ink:#182030;--ink-2:#434c5a;--dusk:#2b4f7d;--dusk-2:#3a6699;--white:#f7fbff;--soft:#c3d2e2;--accent:#8cc4f5;--pad:clamp(1.25rem,5vw,5rem)}
+*{box-sizing:border-box;margin:0}
+html{scroll-behavior:smooth;scrollbar-color:var(--dusk-2) var(--void);-webkit-text-size-adjust:100%}
+html[lang=tr] [lang=en],html[lang=en] [lang=tr]{display:none!important}
+body{font:400 1.0625rem/1.6 Rubik,sans-serif;background:var(--void);color:var(--white);overflow-x:hidden}
+::selection{background:var(--accent);color:var(--ink)}
+img{display:block;max-width:100%;height:auto}
+h1,h2{font:400 1em/1.3 "Vega Pixel",sans-serif;text-transform:uppercase;text-wrap:balance}
+h1{font-size:clamp(1.55rem,4.2vw,3.75rem)}h2{font-size:clamp(1.4rem,2.8vw,2.5rem)}
+p{max-width:36em;text-wrap:pretty}
+a{color:inherit;text-underline-offset:.22em;text-decoration-thickness:1px}
+:focus-visible{outline:3px solid var(--accent);outline-offset:3px}.stone :focus-visible{outline-color:var(--dusk)}
+.btn{display:inline-block;padding:1rem 1.6rem 1.15rem;background:var(--accent);color:var(--ink);font-weight:600;text-decoration:none;box-shadow:inset 0 3px #ffffff80,inset 0 -5px #0000003d;transition:filter .2s,background-color .4s}
+.btn:hover{filter:brightness(1.12)}.btn:active{box-shadow:inset 0 4px #0000003d;transform:translateY(2px)}
+header{position:absolute;z-index:3;inset:0 0 auto;display:flex;align-items:center;gap:1.75rem;padding:1.25rem var(--pad)}
+.brand{display:flex;align-items:center;gap:.7rem;margin-right:auto;font-weight:600;text-decoration:none}.brand img{width:32px;image-rendering:pixelated}
+header a:not(.brand){text-decoration:none}header a:not(.brand):hover{text-decoration:underline}
+#lang{font:inherit;font-weight:600;color:inherit;background:#0c1322b3;border:2px solid #ffffff59;padding:.4rem .8rem;cursor:pointer}#lang:hover{border-color:#fff}
+.hero{position:relative;min-height:min(100svh,62rem);display:flex;padding:clamp(6.5rem,14vh,9rem) var(--pad) 24rem;isolation:isolate}
+.hero>img{position:absolute;inset:auto 0 0;width:100%;height:min(100%,56.25vw);object-fit:cover;object-position:50% 100%;z-index:-1;-webkit-mask:linear-gradient(#0000,#000 22%);mask:linear-gradient(#0000,#000 22%)}
+.hero p{margin:1.4rem 0 2rem;font-size:1.2rem;color:#e5eef8;max-width:30em}
+.go{display:flex;flex-wrap:wrap;align-items:center;gap:1rem 1.4rem}.go small{margin:0!important;line-height:1.45}
+.hero small,.end small{display:block;margin-top:1rem;font-size:.95rem;color:var(--soft)}
+section{position:relative;padding:clamp(4.5rem,9vw,8.5rem) var(--pad)}
+.stone{background:var(--stone);color:var(--ink)}.stone p{color:var(--ink-2)}
+.step::before{content:"";position:absolute;left:0;right:0;bottom:calc(100% - 1px);height:72px;background:inherit;clip-path:polygon(0 33.4%,9% 33.4%,9% 0,21% 0,21% 33.4%,34% 33.4%,34% 66.7%,58% 66.7%,58% 33.4%,66% 33.4%,66% 66.7%,83% 66.7%,83% 33.4%,92% 33.4%,92% 0,100% 0,100% 100%,0 100%)}
+.java{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:clamp(2.5rem,7vw,7rem);align-items:center}
+.java p{margin-top:1.5rem}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:.55rem 0;border-bottom:4px solid var(--stone-2);font-weight:400}
+thead th{font-size:.95rem;color:var(--ink-2)}tbody th{font-size:1.2rem}
+td{text-align:right;font-size:clamp(1.9rem,3.2vw,2.7rem);line-height:1.1;font-weight:600;color:var(--dusk)}thead th:last-child{text-align:right}
+.packs{padding-top:0;padding-bottom:clamp(5rem,11vw,10rem)}
+.packs .copy{display:flex;justify-content:space-between;align-items:end;gap:2rem 5rem;flex-wrap:wrap;margin-bottom:3rem}.packs .copy p{max-width:30em}
+.scene{margin:0 calc(var(--pad)*-1)}.scene>.bg{width:100%;height:clamp(18rem,50vw,46rem);object-fit:cover;object-position:50% 75%}.scene .win{width:calc(100% - 2*var(--pad));margin-top:clamp(-7rem,-7vw,-2rem)}
+.win{position:relative;margin:auto;max-width:72rem;box-shadow:0 30px 60px -12px #050b14b3}
+.server{background:var(--dusk)}.server p{color:#e3edf7}
+.wide{position:absolute;inset:0 0 auto;width:100%;height:clamp(20rem,52vw,46rem);object-fit:cover;object-position:50% 60%}
+.server{padding-top:clamp(20rem,52vw,46rem)}
+.server .in{position:relative;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,25rem);gap:clamp(2.5rem,6vw,6rem);padding-top:5rem}
+.server .win{margin:-11rem 0 0;width:100%;align-self:start}
+ol{list-style:none;padding:0;margin-top:2.5rem;display:grid;gap:1.6rem;counter-reset:s}
+ol li{display:grid;grid-template-columns:3rem 1fr;counter-increment:s}ol li::before{content:counter(s);font:400 1.875rem/1 "Vega Pixel";color:#c9e4fa}
+ol b{display:block;font-size:1.2rem;font-weight:600}
+.crash{display:grid;grid-template-columns:minmax(0,7fr) minmax(0,5fr);gap:clamp(2.5rem,5vw,5rem);align-items:start}
+.crash .bg{width:calc(100% + var(--pad));max-width:none;margin-left:calc(var(--pad)*-1);aspect-ratio:5/4;object-fit:cover;object-position:38% 50%}
+.crash .win{margin:2.5rem 0 0 -9rem;max-width:none}
+.crash p{margin-top:1.4rem}
+.end{background:var(--void);display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:clamp(3rem,7vw,7rem)}
+.end h2{margin-bottom:1.2rem}.end .btn{margin-top:2rem}.end p{color:var(--soft)}
+details{border-bottom:4px solid var(--void-2)}summary{cursor:pointer;padding:1.1rem 0;font-size:1.15rem;font-weight:600;list-style:none;display:flex;justify-content:space-between;gap:1rem}
+summary::-webkit-details-marker{display:none}summary svg{flex:none;width:20px;margin-top:.3rem;color:var(--accent);transition:transform .25s}details[open] svg{transform:rotate(180deg)}
+details p{padding-bottom:1.4rem}
+footer{padding:2.5rem var(--pad) 3rem;background:var(--void);color:var(--soft);font-size:.95rem}
+footer nav{display:flex;flex-wrap:wrap;gap:.6rem 1.8rem;margin-bottom:1.4rem}footer p{max-width:60em}footer strong{color:#fff}
+@media(max-width:820px){header{gap:1rem}header a:not(.brand){display:none}.java,.server .in,.crash,.end{grid-template-columns:minmax(0,1fr)}.hero{min-height:0;padding-bottom:22rem}.hero>img{height:24rem;object-position:27% 100%}.step::before{height:42px}.server .in{padding-top:3.5rem}.server .win{margin:0}.crash .bg{width:calc(100% + 2*var(--pad))}.crash .win{margin-left:0}.scene .win{width:100%;padding:0 var(--pad);box-shadow:none;margin-top:-2rem}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
+</style></head><body>
+<header><a class="brand" href="#top"><img src="vega_icon.png" width="16" height="16" alt="">Vega Launcher</a>
+<a href="#server"><span lang="en">Servers</span><span lang="tr">Sunucu</span></a><a href="#faq"><span lang="en">Questions</span><span lang="tr">Sorular</span></a><a href="https://github.com/Arcturus003/Vega-Launcher">GitHub</a>
+<button id="lang" type="button"></button></header>
+<main id="top">
+<div class="hero"><img src="img/hero.webp" width="1600" height="900" alt="" fetchpriority="high"><div>
+<h1><span lang="en">Pick the mods.<br>Vega sets up the rest.</span><span lang="tr">Modu seç.<br>Gerisini Vega kursun.</span></h1>
+<p lang="en">One Minecraft launcher that installs modpacks, finds the right Java and opens a server for your friends.</p><p lang="tr">Modpaketi kurmak, doğru Java'yı bulmak ve arkadaşlarına sunucu açmak için tek bir Minecraft başlatıcısı.</p>
+<div class="go"><a class="btn" href="https://github.com/Arcturus003/Vega-Launcher/releases/latest"><span lang="en">Download for Windows</span><span lang="tr">Windows için indir</span></a><small><span lang="en">Free, no ads. Windows 10 and 11, 64-bit.<br>Not an official Minecraft product.</span><span lang="tr">Ücretsiz ve reklamsız. Windows 10 ve 11, 64 bit.<br>Resmî Minecraft ürünü değildir.</span></small></div></div></div>
+<section class="stone step java"><div><h2><span lang="en">Stop hunting for Java</span><span lang="tr">Java aramakla uğraşma</span></h2>
+<p lang="en">Each Minecraft version needs its own Java, and the wrong one keeps the game from starting. Vega knows which one, downloads it and ties it to that profile.</p><p lang="tr">Her Minecraft sürümü başka bir Java ister, yanlışı oyunu açtırmaz. Vega hangisinin gerektiğini bilir, indirir ve o profile bağlar.</p></div>
+<table><thead><tr><th scope="col"><span lang="en">Minecraft you pick</span><span lang="tr">Seçtiğin Minecraft</span></th><th scope="col"><span lang="en">Java Vega installs</span><span lang="tr">Vega'nın kurduğu Java</span></th></tr></thead><tbody><tr><th scope="row"><span lang="en">1.16.5 and older</span><span lang="tr">1.16.5 ve öncesi</span></th><td>8</td></tr><tr><th scope="row"><span lang="en">1.17 – 1.20.4</span><span lang="tr">1.17 – 1.20.4</span></th><td>17</td></tr><tr><th scope="row"><span lang="en">1.20.5 – 1.21.x</span><span lang="tr">1.20.5 – 1.21.x</span></th><td>21</td></tr><tr><th scope="row"><span lang="en">26.1 and newer</span><span lang="tr">26.1 ve sonrası</span></th><td>25</td></tr></tbody></table></section>
+<section class="stone packs"><div class="copy"><h2><span lang="en">Modrinth and CurseForge<br>in one place</span><span lang="tr"><span lang=zxx>Modrinth</span> ve CurseForge<br>aynı yerde</span></h2>
+<p lang="en">Find a pack, install it, play. Every profile keeps its mods, worlds and settings in its own folder, so a broken one never touches the others.</p><p lang="tr">Paketi bul, kur, oyna. Her profilin modları, dünyaları ve ayarları kendi klasöründe durur; biri bozulursa ötekiler etkilenmez.</p></div>
+<div class="scene"><img class="bg" src="img/base.webp" width="1600" height="900" alt="" loading="lazy"><div class="win"><img lang="en" src="img/packs-en.webp" width="1600" height="877" alt="The modpacks page in Vega Launcher" loading="lazy"><img lang="tr" src="img/packs-tr.webp" width="1600" height="877" alt="Vega Launcher'da mod paketleri sayfası" loading="lazy"></div></div></section>
+<section class="server" id="server"><img class="wide" src="img/friends.webp" width="1600" height="900" alt="Minecraft: a village by the water at dusk" loading="lazy"><div class="in"><div>
+<h2><span lang="en">Your friends, on your server, tonight</span><span lang="tr">Arkadaşların bu akşam sunucunda</span></h2>
+<ol><li><div><b lang="en">Create the server</b><b lang="tr">Sunucuyu kur</b><p lang="en">Choose Purpur, Fabric, Forge or NeoForge. Vega downloads the files and Java.</p><p lang="tr">Purpur, Fabric, Forge ya da NeoForge seç. Vega dosyaları ve Java'yı indirir.</p></div></li><li><div><b lang="en">Press Start</b><b lang="tr">Başlat'a bas</b><p lang="en">Run the console, players and backups from the same window.</p><p lang="tr">Konsolu, oyuncuları ve yedekleri aynı pencereden yönet.</p></div></li><li><div><b lang="en">Send the pack</b><b lang="tr">Paketi gönder</b><p lang="en">Vega makes one file with the mods and the address. Your friends import it and join.</p><p lang="tr">Gerekli modları ve adresi içeren tek dosya oluşur. Arkadaşların onu içe aktarıp girer.</p></div></li></ol></div>
+<div class="win"><img lang="en" src="img/server-en.webp" width="455" height="660" alt="Server address and the button that creates a pack for friends" loading="lazy"><img lang="tr" src="img/server-tr.webp" width="455" height="660" alt="Sunucu adresi ve arkadaşlar için paket düğmesi" loading="lazy"></div></div></section>
+<section class="stone crash"><img class="bg" src="img/crash.webp" width="1600" height="900" alt="" loading="lazy">
+<div><h2><span lang="en">Game crashed? See why.</span><span lang="tr">Oyun çöktü mü? Sebebini gör.</span></h2>
+<p lang="en">Vega reads the crash report for you: a mod conflict, a missing mod, the wrong Java or too little memory. Then it tells you what to do.</p><p lang="tr">Vega çökme raporunu senin yerine okur: çakışan mod, eksik mod, yanlış Java ya da yetmeyen bellek. Ne yapman gerektiğini de yazar.</p><div class="win"><img lang="en" src="img/crash-en.webp" width="950" height="700" alt="Example crash: Vega names the mod that caused it" loading="lazy"><img lang="tr" src="img/crash-tr.webp" width="950" height="700" alt="Örnek çökme: Vega sorunlu modun adını söylüyor" loading="lazy"></div></div></section>
+<section class="end" id="faq"><div><h2><span lang="en">Install and play</span><span lang="tr">Kur ve oyna</span></h2><p lang="en">Download the installer, run it, sign in with your Microsoft account. Vega downloads Java and the game files.</p><p lang="tr">Kurulum dosyasını indir, çalıştır, Microsoft hesabınla giriş yap. Java'yı ve oyun dosyalarını Vega indirir.</p><a class="btn" href="https://github.com/Arcturus003/Vega-Launcher/releases/latest"><span lang="en">Download for Windows</span><span lang="tr">Windows için indir</span></a><small><span lang="en">New versions install from inside the app.</span><span lang="tr">Yeni sürümler uygulamanın içinden kurulur.</span></small></div>
+<div><details><summary><span lang="en">Why does Windows show a warning?</span><span lang="tr">Windows neden uyarı gösteriyor?</span><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path d="M3 7h3v3h3v3h2v-3h3V7h3"/></svg></summary><p lang="en">The installer is not code-signed yet, so SmartScreen may warn you. Click More info, then Run anyway.</p><p lang="tr">Kurulum dosyası henüz imzalı değil, bu yüzden SmartScreen uyarabilir. Ek bilgi'ye, sonra Yine de çalıştır'a tıkla.</p></details><details><summary><span lang="en">Do I need to own Minecraft?</span><span lang="tr">Minecraft'ı satın almış olmam gerekiyor mu?</span><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path d="M3 7h3v3h3v3h2v-3h3V7h3"/></svg></summary><p lang="en">Yes, you need a Minecraft: Java Edition account. You sign in on Microsoft's own page, so Vega never sees your password. The session is stored encrypted on your PC.</p><p lang="tr">Evet, Minecraft: Java Edition hesabı gerekiyor. Giriş Microsoft'un kendi sayfasında yapılır, Vega şifreni görmez. Oturum bilgisi bilgisayarında şifreli saklanır.</p></details><details><summary><span lang="en">Will an update delete my worlds?</span><span lang="tr">Dünyalarım güncellemede silinir mi?</span><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path d="M3 7h3v3h3v3h2v-3h3V7h3"/></svg></summary><p lang="en">No. Every profile has its own folder, and an update only replaces the app's own files.</p><p lang="tr">Hayır. Her profilin ayrı klasörü var; güncelleme yalnızca uygulamanın kendi dosyalarını değiştirir.</p></details><details><summary><span lang="en">Does it collect data?</span><span lang="tr">Veri topluyor mu?</span><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path d="M3 7h3v3h3v3h2v-3h3V7h3"/></svg></summary><p lang="en">No analytics, no tracking. The <a href="privacy.html">privacy policy</a> lists every service it talks to.</p><p lang="tr">Analitik ya da izleme yok. Hangi servislere bağlandığı <a href="privacy.html">gizlilik politikasında</a> yazıyor.</p></details></div></section>
+</main>
+<footer><nav><a href="https://github.com/Arcturus003/Vega-Launcher"><span lang="en">Source code on GitHub</span><span lang="tr">Kaynak kodu GitHub'da</span></a><a href="https://github.com/Arcturus003/Vega-Launcher/releases"><span lang="en">All releases</span><span lang="tr">Tüm sürümler</span></a><a href="https://github.com/Arcturus003/Vega-Launcher/issues"><span lang="en">Report a problem</span><span lang="tr">Hata bildir</span></a><a href="privacy.html"><span lang="en">Privacy</span><span lang="tr">Gizlilik</span></a><a href="https://github.com/Arcturus003/Vega-Launcher/blob/main/THIRD_PARTY_NOTICES.txt"><span lang="en">Licences</span><span lang="tr">Lisanslar</span></a></nav>
+<p lang="en"><strong>NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.</strong><br>Vega Launcher is made by Arcturus, who is responsible for it. © 2026 Arcturus.<br>This site uses no cookies. Only if you press the language button, your choice is kept in your browser. GitHub hosts the site and logs visitors' IP addresses for security.<br>The scenery was captured in Minecraft: Java Edition for this site, with the Photon (SixthSurge) shader. The window captures come from the app itself, with sample data.</p><p lang="tr"><strong>RESMÎ MINECRAFT ÜRÜNÜ DEĞİLDİR. MOJANG VEYA MICROSOFT TARAFINDAN ONAYLANMAMIŞTIR, ONLARLA BAĞLANTISI YOKTUR.</strong><br>Vega Launcher'ı Arcturus yapar ve ondan Arcturus sorumludur. © 2026 Arcturus.<br>Bu site çerez kullanmaz. Yalnızca dil düğmesine basarsan seçimin tarayıcında saklanır. Siteyi barındıran GitHub, ziyaretçilerin IP adresini güvenlik için kaydeder.<br>Manzaralar bu site için Minecraft: Java Edition içinde, Photon (SixthSurge) gölgelendiricisiyle çekildi. Pencere görüntüleri örnek verilerle uygulamanın kendisinden alındı.</p></footer>
+<script>
+const root=document.documentElement,btn=document.getElementById('lang');
+function setLang(l){root.lang=l;btn.textContent=l==='tr'?'English':'Türkçe';btn.lang=l==='tr'?'x-en':'x-tr'}
+function saved(){try{return localStorage.getItem('vega_site_lang')}catch(e){return null}}
+setLang(['tr','en'].includes(saved())?saved():navigator.language.startsWith('tr')?'tr':'en');
+btn.onclick=()=>{const l=root.lang==='tr'?'en':'tr';setLang(l);try{localStorage.setItem('vega_site_lang',l)}catch(e){}};
+</script>
+</body></html>

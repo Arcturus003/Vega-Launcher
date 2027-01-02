@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import hashlib
 import json
 import os
 import re
@@ -10,14 +11,17 @@ import threading
 import time
 import urllib.parse
 import zipfile
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Optional, Sequence
+from typing import Callable, Iterable, Optional, Sequence
 
-from net import requests, save_response
+from net import plain_text, requests, save_response
 from PySide6.QtCore import QThread, Signal
-from curseforge_api import CurseForgeAPI, SearchHits, cdn_key_headers
+from curseforge_api import CLASS_IDS, CurseForgeAPI, SearchHits, cdn_key_headers
 from i18n import tx, is_en
+from mod_metadata import JAR_FACTS, METADATA_FILES, metadata_files, mod_keys, name_start
+from profile_store import long_path, replace_file, sha1_file
 from version_info import __version__
 
 
@@ -126,26 +130,38 @@ class InstallResult:
     rolled_back: bool = False
     conflicting_file: str = ""
     failed_files: tuple[str, ...] = ()  # every file that could not be downloaded; `message` names only the first few
+    pack_name: str = ""  # what the modpack calls itself; the profile may have any name
+    website_only: bool = False  # the author allows downloads only on the CurseForge page
+
+
+class _PackStopped(Exception):
+    """A modpack install ends early; the text is shown to the user as it is."""
+    def __init__(self, message: str, failed_files: tuple[str, ...] = ()):
+        super().__init__(message)
+        self.failed_files = failed_files
 
 
 # Folders a pack update replaces as a whole: a script or default config the new version dropped must not stay behind.
 PACK_SUBDIRS = ("mods", "config", "kubejs", "scripts", "defaultconfigs")
 # Folders a pack shares with the player: an update drops only the files the old version brought.
-SHARED_SUBDIRS = ("resourcepacks", "shaderpacks")
+SHARED_SUBDIRS = ("resourcepacks", "shaderpacks", "datapacks")
+# Where CurseForge files end up (see _move_pack_out_of_mods)
+_CF_DIRS = ("mods",) + SHARED_SUBDIRS
 # A pack's server-only files (mods the client must not load, server-overrides), kept for a server made from the profile.
 SERVER_ONLY_DIR = "mods_sadece_sunucu"
 PACK_FILES_LIST = ".vega_pack_files.json"  # those files and the pack's mods, relative to the profile
+OTHER_FILES = ".vega_other_files"  # what an update replaces outside all these folders is kept in its `.old_bak`
 
 
 class TransactionalRollback:
     """
     Atomic directory backup & rollback context manager for modpack updates (see GLOSSARY.md).
     Moves protected subdirectories (PACK_SUBDIRS + SHARED_SUBDIRS + SERVER_ONLY_DIR) to `<name>.old_bak` before installation,
-    restores them on exception/cancellation, and purges `.old_bak` on clean commit.
+    restores them on exception/cancellation, and purges `.old_bak` on clean commit. move_files_aside() covers single files.
     """
     def __init__(self, profile_dir: str | Path, enabled: bool = True,
                  subdirs: Sequence[str] = PACK_SUBDIRS + SHARED_SUBDIRS + (SERVER_ONLY_DIR,)):
-        self.profile_dir = Path(profile_dir)
+        self.profile_dir = Path(long_path(profile_dir))
         self.enabled = enabled
         self.subdirs = tuple(subdirs)
         self.rolled_back = False
@@ -169,6 +185,8 @@ class TransactionalRollback:
                     continue  # the player keeps this folder elsewhere, maybe for several profiles
                 if cur.exists():
                     os.replace(cur, bak)
+                else:
+                    bak.mkdir()  # an empty backup: when the update is undone, what it put here goes too
         except OSError:
             self.rollback()
             raise
@@ -182,12 +200,77 @@ class TransactionalRollback:
             if done.exists():
                 self._discard(bak, done)
             elif bak.exists():
-                shutil.rmtree(cur, ignore_errors=True)
-                try:
-                    os.replace(bak, cur)
-                except OSError as err:  # the backup stays and is restored next time
-                    print(f"[TransactionalRollback] Warning: Could not restore {name}: {err}")
+                for wait in (0.1, 0.3, 0.6, 1, 2, 0):  # an antivirus may still be reading a file that was just downloaded
+                    shutil.rmtree(cur, ignore_errors=True)
+                    try:
+                        if any(bak.iterdir()):
+                            os.replace(bak, cur)
+                        else:
+                            bak.rmdir()
+                        break
+                    except OSError as err:
+                        if not wait:  # the backup stays and is restored next time
+                            print(f"[TransactionalRollback] Warning: Could not restore {name}: {err}")
+                        time.sleep(wait)
+        _cur, bak, done = self._paths(OTHER_FILES)
+        if done.exists():
+            self._discard(bak, done)
+        elif bak.exists():
+            self._put_files_back(bak)
         self.rolled_back = True
+
+    def move_files_aside(self, names: Iterable[str]) -> None:
+        """Before an update writes these files (relative to the profile): keep what is there now, until the commit."""
+        if not self.enabled:
+            return
+        outside = [n for n in dict.fromkeys(names) if n.split(os.sep)[0].lower() not in self.subdirs]
+        undo = {n: str(i) if (self.profile_dir / n).exists() else None for i, n in enumerate(outside)}
+        bak = self._paths(OTHER_FILES)[1]
+        bak.mkdir()
+        self._write_undo_list(bak, undo)  # first the list: a power cut can come at any moment
+        for name, saved in undo.items():
+            if saved:
+                replace_file(str(self.profile_dir / name), str(bak / saved))
+
+    @staticmethod
+    def _write_undo_list(bak: Path, undo: dict[str, Optional[str]]) -> None:
+        with open(bak / "undo.part", "w", encoding="utf-8") as f:
+            json.dump(undo, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(bak / "undo.part", bak / "undo.json")
+
+    def _put_files_back(self, bak: Path) -> None:
+        try:
+            undo = dict(json.loads((bak / "undo.json").read_text("utf-8")))
+        except (OSError, ValueError, TypeError):
+            undo = {}  # cut before the list was complete: nothing had been moved yet
+        root, left = os.path.realpath(self.profile_dir), {}
+        for name, saved in undo.items():
+            dst = os.path.realpath(os.path.join(root, name))
+            if not dst.startswith(root + os.sep) or not (saved is None or str(saved).isdigit()):
+                continue  # not ours: a profile can come from someone else
+            dst = long_path(dst)
+            try:
+                if saved is None:
+                    for wait in (0.1, 0.5, 1, 0):  # an antivirus may still be reading the new file
+                        try:
+                            Path(dst).unlink(missing_ok=True)
+                            break
+                        except PermissionError:
+                            if not wait:
+                                raise
+                            time.sleep(wait)
+                elif (bak / saved).exists():
+                    os.makedirs(os.path.dirname(dst), exist_ok=True)
+                    replace_file(str(bak / saved), dst)
+            except OSError as err:
+                print(f"[TransactionalRollback] Warning: Could not restore {name}: {err}")
+                left[name] = saved
+        if left:  # only these are tried again next time; the player may have made new files where the others were
+            self._write_undo_list(bak, left)
+        else:
+            shutil.rmtree(bak, ignore_errors=True)
 
     @staticmethod
     def _discard(bak: Path, done: Path) -> None:
@@ -198,7 +281,7 @@ class TransactionalRollback:
     def commit(self) -> None:
         if not self.enabled or not self.profile_dir.exists():
             return
-        pending = [(bak, done) for _cur, bak, done in map(self._paths, self.subdirs) if bak.exists()]
+        pending = [(bak, done) for _cur, bak, done in map(self._paths, (*self.subdirs, OTHER_FILES)) if bak.exists()]
         for _bak, done in pending:
             done.touch()
         for bak, done in pending:
@@ -235,8 +318,9 @@ def _write_pack_files(profile_dir: str, files: set[str]) -> None:
     if not files and not os.path.exists(path):
         return
     try:
-        with open(path, "w", encoding="utf-8") as f:
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
             json.dump(sorted(files), f)
+        replace_file(path + ".tmp", path)  # in one step: a list cut short would read as "no list"
     except OSError as err:  # the pack itself is installed; only the next update's clean-up suffers
         print(f"[Modpack] Could not save {path}: {err}")
 
@@ -249,10 +333,10 @@ def _rename_pack_mod(mods_dir: str, old_name: str, new_name: str) -> None:
         _write_pack_files(profile_dir, files - {old} | {"mods/" + new_name.removesuffix(".disabled")})
 
 
-def _mod_names(profile_dir: str) -> set[str]:
-    """Mods in mods/ as "x.jar", switched-off ones too."""
+def _mod_names(profile_dir: str, suffix: str = "") -> set[str]:
+    """Mods in mods/ (or its `mods<suffix>` backup) as "x.jar", switched-off ones too."""
     try:
-        names = {n.removesuffix(".disabled") for n in os.listdir(os.path.join(profile_dir, "mods"))}
+        names = {n.removesuffix(".disabled") for n in os.listdir(os.path.join(profile_dir, "mods" + suffix))}
     except OSError:
         return set()
     return {n for n in names if n.lower().endswith((".jar", ".zip"))}
@@ -279,7 +363,7 @@ def _keep_player_packs(profile_dir: str) -> set[str]:
     old_pack = _read_pack_files(profile_dir) - _enabled_resource_packs(profile_dir)
     kept = _shared_files(profile_dir, ".old_bak") - old_pack
     for rel in kept:
-        name, _, rest = rel.partition("/")
+        name, _, rest = os.path.normpath(rel).partition(os.sep)  # long_path() allows no "/"
         src, dst = os.path.join(profile_dir, name + ".old_bak", rest), os.path.join(profile_dir, name, rest)
         if os.path.exists(dst):
             continue
@@ -312,50 +396,34 @@ def _read_pack_index(folder: str) -> Optional[tuple[str, dict, bool]]:
 USER_FILES = ("options.txt", "servers.dat")  # the player's own settings and server list
 
 
-def _copy_overrides(pack_dir: str, base_prof: str, is_update: bool, undo_dir: str, cancelled: Callable[[], bool],
+def _copy_overrides(pack_dir: str, base_prof: str, is_update: bool, backup: TransactionalRollback, cancelled: Callable[[], bool],
                     folders: Sequence[str] = ("overrides", "client-overrides")) -> bool:
-    """Copy the pack's override folders into the profile. On an error or cancel an update puts back every file it
-    replaced (TransactionalRollback covers only the pack folders). Returns False when cancelled."""
-    undo: list[tuple[str, Optional[str]]] = []
+    """Copy the pack's override folders into the profile; an update keeps in `backup` what it replaces. Returns False
+    when cancelled; then, and on an error, the caller rolls `backup` back."""
     saves = os.path.join(base_prof, "saves")
     played = {w.lower() for w in os.listdir(saves)} if is_update and os.path.isdir(saves) else set()
-
-    def _undo():
-        for dst, saved in reversed(undo):
-            if saved:
-                shutil.copy2(saved, dst)
-            elif os.path.exists(dst):
-                os.remove(dst)
-
-    try:
-        for folder in folders:
-            src_root = os.path.join(pack_dir, folder)
-            for root, _dirs, names in os.walk(src_root):
-                for name in names:
-                    if cancelled():
-                        _undo()
-                        return False
-                    src = os.path.join(root, name)
-                    rel = os.path.relpath(src, src_root)
-                    dst = os.path.realpath(os.path.join(base_prof, rel))
-                    if not dst.startswith(base_prof + os.sep):
-                        continue
-                    parts = rel.lower().split(os.sep)
-                    if parts[0] == "saves" and len(parts) > 1 and parts[1] in played:
-                        continue  # a world the player already has is never replaced by the pack's copy
-                    exists = os.path.exists(dst)
-                    if is_update:
-                        if exists and rel.lower() in USER_FILES:
-                            continue
-                        saved = os.path.join(undo_dir, str(len(undo))) if exists else None
-                        if saved:
-                            shutil.copy2(dst, saved)
-                        undo.append((dst, saved))
-                    os.makedirs(os.path.dirname(dst), exist_ok=True)
-                    shutil.copy2(src, dst)
-    except Exception:
-        _undo()
-        raise
+    copies = []
+    for folder in folders:
+        src_root = os.path.join(pack_dir, folder)
+        for root, _dirs, names in os.walk(src_root):
+            for name in names:
+                src = os.path.join(root, name)
+                rel = os.path.relpath(src, src_root)
+                dst = os.path.realpath(os.path.join(base_prof, rel))
+                parts = rel.lower().split(os.sep)
+                if not dst.startswith(base_prof + os.sep) or ".old_bak" in parts[0]:  # an update's backups are not the pack's
+                    continue
+                if parts[0] == "saves" and len(parts) > 1 and parts[1] in played:
+                    continue  # a world the player already has is never replaced by the pack's copy
+                if is_update and rel.lower() in USER_FILES and os.path.exists(dst):
+                    continue
+                copies.append((src, dst))
+    backup.move_files_aside(dst[len(base_prof) + 1:] for _src, dst in copies)
+    for src, dst in copies:
+        if cancelled():
+            return False
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copy2(src, dst)
     return True
 
 
@@ -395,38 +463,96 @@ class DefaultLoaderInstallerAdapter:
         )
 
 
-_MOD_METADATA = ("META-INF/mods.toml", "META-INF/neoforge.mods.toml", "fabric.mod.json", "quilt.mod.json", "mcmod.info")
+def _find_deleted_files(gone: dict[str, dict], base_prof: str) -> set[str]:
+    """Ids of the files that are in place again although their authors deleted them from CurseForge. Only the very same file
+    counts: the one of the profile's old version is copied, one that Modrinth has gets its "url" and is downloaded as usual."""
+    wanted = {known["sha1"]: fid for fid, known in gone.items() if known["sha1"]}
+    placed = set()
+    for name in _CF_DIRS if wanted else ():
+        old_dir = os.path.join(base_prof, name + ".old_bak")
+        for entry in list(os.scandir(old_dir)) if os.path.isdir(old_dir) else ():
+            if entry.is_file():
+                fid = wanted.get(sha1_file(entry.path))
+                if fid:
+                    os.makedirs(os.path.join(base_prof, name), exist_ok=True)
+                    shutil.copy2(entry.path, os.path.join(base_prof, name, entry.name))
+                    placed.add(fid)
+    missing = {sha1: fid for sha1, fid in wanted.items() if fid not in placed}
+    if missing:
+        try:
+            for sha1, version in ModrinthAPI.get_versions_by_hashes(missing, "sha1").items():
+                gone[missing[sha1]]["url"] = next(f["url"] for f in version["files"] if f["hashes"]["sha1"] == sha1)
+        except Exception as e:
+            print(f"[ContentCatalog] Modrinth could not be asked for deleted files: {e}")
+    return placed
+
+
+def _old_version_had(base_prof: str, file_name: str) -> bool:
+    """Whether the profile's old mods include some version of this mod, judged by the name before the version number."""
+    start = name_start(file_name)
+    return any(name_start(n).startswith(start) for n in _mod_names(base_prof, ".old_bak"))
+
+
+def _switched_on_before(base_prof: str) -> set[str]:
+    """mod_keys of the mods that were on in the profile's old version."""
+    old_dir = os.path.join(base_prof, "mods.old_bak")
+    names = os.listdir(old_dir) if os.path.isdir(old_dir) else ()
+    return {key for n in names if n.lower().endswith((".jar", ".zip")) for key in mod_keys(os.path.join(old_dir, n))}
+
+
+def _world_folder(names: Sequence[str]) -> Optional[str]:
+    """Folder of a zipped world inside its archive, "" for the top one; None when there is no world."""
+    levels = [n for n in names if n.split("/")[-1] == "level.dat"]
+    return min(levels, key=lambda n: n.count("/"))[:-len("level.dat")].rstrip("/") if levels else None
 
 
 def content_kind(path) -> str:
     """What a downloaded archive really is: "mod", "client_mod" (Fabric environment=client),
-    "shaderpack", "resourcepack" or "unknown". CurseForge packs list every file without a type,
+    "world", "shaderpack", "resourcepack" or "unknown". CurseForge packs list every file without a type,
     so shader/resource packs used to land in mods/ and stop the game from loading."""
     try:
         with zipfile.ZipFile(path) as z:
-            names = z.namelist()
-            if any(m in names for m in _MOD_METADATA):
-                if "fabric.mod.json" in names and not any(m in names for m in _MOD_METADATA[:2]):
-                    try:
-                        if json.loads(z.read("fabric.mod.json").decode("utf-8", "replace")).get("environment") == "client":
-                            return "client_mod"
-                    except (ValueError, AttributeError):
-                        pass
-                return "mod"
-    except (OSError, zipfile.BadZipFile):
+            return archive_content_kind(z)
+    except (OSError, zipfile.BadZipFile, zlib.error):
         return "unknown"
+
+
+def archive_content_kind(z: zipfile.ZipFile) -> str:
+    names = z.namelist()
+    if any(m in names for m in METADATA_FILES):
+        if "fabric.mod.json" in names and not any(m in names for m in METADATA_FILES[:2]):
+            try:
+                if json.loads(z.read("fabric.mod.json").decode("utf-8", "replace")).get("environment") == "client":
+                    return "client_mod"
+            except (ValueError, AttributeError):
+                pass
+        return "mod"
+    if _world_folder(names) is not None and "pack.mcmeta" not in names and not any(n.endswith(".class") for n in names):
+        return "world"
     if any(n.endswith((".class", ".jar")) for n in names):
         return "mod"  # a plain or jar-in-jar library (e.g. Kotlin for Forge, FMLModType: LIBRARY): let the loader decide
-    if any(n.startswith("shaders/") or "/shaders/" in n for n in names):
+    # assets/minecraft/shaders/ is part of a resource pack
+    if "pack.mcmeta" not in names and any(re.match(r"(?!assets/)([^/]+/)?shaders/", n) for n in names):
         return "shaderpack"
     if any(n == "pack.mcmeta" or n.endswith("/pack.mcmeta") for n in names):
         return "resourcepack"
     return "unknown"
 
 
-def _move_pack_out_of_mods(path: str, profile_dir: str) -> str:
+def _unpack_world(path: str, stage_dir: str) -> None:
+    """Move a zipped world out of mods/ to saves/ of stage_dir, from where it never replaces a world the player has."""
+    with zipfile.ZipFile(path) as z:
+        folder = _world_folder(z.namelist())
+    unpacked = f"{stage_dir}-{os.path.basename(path)}"
+    ContentCatalog.extract_zip_safely(path, unpacked)
+    name = os.path.basename(folder) or os.path.splitext(os.path.basename(path))[0]
+    shutil.copytree(os.path.join(unpacked, folder.replace("/", os.sep)), os.path.join(stage_dir, "saves", name), dirs_exist_ok=True)
+    os.remove(path)
+
+
+def _move_pack_out_of_mods(path: str, profile_dir: str, is_datapack: bool = False, *, kind: str) -> str:
     """Move a shader/resource pack that was saved into mods/ to its own folder; returns the final path."""
-    folder = {"shaderpack": "shaderpacks", "resourcepack": "resourcepacks"}.get(content_kind(path))
+    folder = {"shaderpack": "shaderpacks", "resourcepack": "datapacks" if is_datapack else "resourcepacks"}.get(kind)
     if not folder:
         return path
     dest_dir = os.path.join(profile_dir, folder)
@@ -449,7 +575,12 @@ def relocate_misplaced_packs(profile_dir: str) -> list[str]:
         path = os.path.join(mods_dir, name)
         if name.lower().endswith((".jar", ".zip")) and os.path.isfile(path):
             try:
-                if _move_pack_out_of_mods(path, profile_dir) != path:
+                if metadata_files(path):
+                    continue  # a mod
+            except Exception:
+                pass  # content_kind decides
+            try:
+                if _move_pack_out_of_mods(path, profile_dir, kind=content_kind(path)) != path:
                     moved.append(name)
             except OSError:
                 pass
@@ -478,14 +609,10 @@ class ModrinthAPI:
 
     @classmethod
     def _get(cls, url, **kwargs):
-        if hasattr(requests.get, "mock_calls"):
-            return requests.get(url, **kwargs)
         return cls.get_session().get(url, **kwargs)
 
     @classmethod
     def _post(cls, url, **kwargs):
-        if hasattr(requests.post, "mock_calls"):
-            return requests.post(url, **kwargs)
         return cls.get_session().post(url, **kwargs)
 
     @staticmethod
@@ -497,7 +624,7 @@ class ModrinthAPI:
             timeout=30,
         )
         response.raise_for_status()
-        return response.json()
+        return plain_text(response.json())
 
     @staticmethod
     def get_projects(project_ids):
@@ -508,7 +635,7 @@ class ModrinthAPI:
             timeout=30,
         )
         response.raise_for_status()
-        return response.json()
+        return plain_text(response.json())
 
     @staticmethod
     def check_version_updates(file_hashes, loaders=None, game_versions=None, algorithm="sha1", version_types=None):
@@ -523,7 +650,7 @@ class ModrinthAPI:
         # Short timeouts: this runs in a worker the app waits for on quit.
         response = ModrinthAPI._post(f"{ModrinthAPI.BASE_URL}/version_files/update", json=payload, timeout=(5, 10))
         response.raise_for_status()
-        return response.json()
+        return plain_text(response.json())
 
     @staticmethod
     def search_projects(query, project_type="mod", index="relevance", limit=12, version=None, loader=None, category=None, offset=0):
@@ -551,7 +678,7 @@ class ModrinthAPI:
         try:
             r = ModrinthAPI._get(url, params=params, timeout=10)
             r.raise_for_status()
-            body = r.json()
+            body = plain_text(r.json())
             return SearchHits(body.get("hits", []), body.get("total_hits") or 0)
         except Exception as e:
             print(f"Modrinth API Hatası: {e}")
@@ -576,7 +703,7 @@ class ModrinthAPI:
         try:
             response = ModrinthAPI._get(url, params=params if params else None, timeout=15)
             response.raise_for_status()
-            return response.json()
+            return plain_text(response.json())
         except Exception as e:
             print(f"Modrinth Versions API Hatası: {e}")
             return None  # "could not ask", which is not "no versions"
@@ -587,7 +714,7 @@ class ModrinthAPI:
         try:
             response = ModrinthAPI._get(url, timeout=15)
             response.raise_for_status()
-            return response.json()
+            return plain_text(response.json())
         except Exception as e:
             print(f"Modrinth Project API Hatası: {e}")
             return None
@@ -595,6 +722,8 @@ class ModrinthAPI:
     @staticmethod
     def get_latest_version_file(project_id, game_version=None, loader=None):
         versions = ModrinthAPI.get_project_versions(project_id, game_version, loader)
+        if versions is None:
+            raise ConnectionError(f"could not load the versions of {project_id}")
         version = pick_pack_version(versions) or {}
         files = version.get("files")
         if not files:
@@ -725,7 +854,7 @@ class ContentCatalog:
         current_version_id: Optional[str] = None,
     ) -> Optional[Artifact]:
         """None when nothing matches; an empty url when the author allows downloads only on the website.
-        Raises ConnectionError when a pack's versions could not be asked for."""
+        Raises ConnectionError when the versions could not be asked for."""
         eff_loaders = list(policy.effective_loaders) if policy.effective_loaders else None
         if eff_loaders and len(eff_loaders) == 1:
             eff_loaders = eff_loaders[0]
@@ -733,7 +862,12 @@ class ContentCatalog:
             is_update = policy.content_type == "modpack_update"
             if is_update and not eff_loaders:
                 return None  # an update must match the loader
-            versions = self.transport.get_project_versions(project_id, game_version=policy.game_version, loader=eff_loaders)
+            if is_update and eff_loaders == "forge" and policy.game_version == "1.20.1":
+                # NeoForge packs of 1.20.1 count as Forge here (see install_modpack); only Forge's list would offer them an older version
+                versions = self.transport.get_project_versions(project_id, game_version=policy.game_version)
+                versions = versions and [v for v in versions if {"forge", "neoforge"} & set(v.get("loaders") or ())]
+            else:
+                versions = self.transport.get_project_versions(project_id, game_version=policy.game_version, loader=eff_loaders)
             if versions == [] and is_update and policy.game_version:
                 versions = self.transport.get_project_versions(project_id, loader=eff_loaders)
             if versions is None:
@@ -809,7 +943,13 @@ class ContentCatalog:
                 content_type=policy.content_type,
             )
         elif project_id:
-            art = self.resolve_artifact(project_id, policy)
+            try:
+                art = self.resolve_artifact(project_id, policy)
+            except ConnectionError as e:
+                print(f"[ContentCatalog] {e}")
+                return InstallResult(ok=False, message=tx(
+                    "The versions could not be loaded. Check your internet connection and try again.",
+                    "Sürümler yüklenemedi. İnternet bağlantını kontrol edip tekrar dene.", lang))
             if not art:
                 ver_lbl = policy.game_version or (tx("All", "Tümü", lang))
                 ldr_lbl = (
@@ -829,8 +969,9 @@ class ContentCatalog:
                     msg += " için uyumlu bir dosyası bulunamadı."
                 return InstallResult(ok=False, message=msg)
             if not art.url:
-                return InstallResult(ok=False, message=tx("This file can only be downloaded from its CurseForge page.",
-                                                          "Bu dosya yalnızca CurseForge sayfasından indirilebilir.", lang))
+                return InstallResult(ok=False, website_only=True,
+                                     message=tx("This file can only be downloaded from its CurseForge page.",
+                                                "Bu dosya yalnızca CurseForge sayfasından indirilebilir.", lang))
         else:
             return InstallResult(
                 ok=False,
@@ -900,13 +1041,11 @@ class ContentCatalog:
         )
 
     def _installed_project_ids(self, mods_dir: str) -> set:
-        import hashlib
         hashes = []
         try:
             for name in os.listdir(mods_dir):
                 if name.lower().endswith(".jar"):
-                    with open(os.path.join(mods_dir, name), "rb") as f:
-                        hashes.append(hashlib.sha1(f.read()).hexdigest())
+                    hashes.append(JAR_FACTS.get("sha1", os.path.join(mods_dir, name), sha1_file))
             by_hash = getattr(self.transport, "get_versions_by_hashes", None)
             found = by_hash(hashes, algorithm="sha1") if (hashes and by_hash) else {}
             return {v.get("project_id") for v in (found or {}).values() if v.get("project_id")}
@@ -922,6 +1061,7 @@ class ContentCatalog:
         loaders = list(policy.effective_loaders) or None
         get_latest = getattr(self.transport, "get_latest_version_file", None)
         added, missing, disabled, queue = [], [], [], [project_id]
+        unchecked = False
         seen = {project_id} | self._installed_project_ids(mods_dir)  # present under another file name: not added twice
 
         def _title(pid):
@@ -930,7 +1070,11 @@ class ContentCatalog:
 
         budget = 25  # dependency installs per request, guards against a cyclic or runaway tree
         while queue and get_latest and budget > 0:
-            info = get_latest(queue.pop(0), game_version=policy.game_version, loader=loaders) or {}
+            try:
+                info = get_latest(queue.pop(0), game_version=policy.game_version, loader=loaders) or {}
+            except ConnectionError:
+                unchecked = True
+                break
             for dep in info.get("dependencies") or []:
                 if dep.get("dependency_type") != "required":
                     continue
@@ -969,6 +1113,9 @@ class ContentCatalog:
         if missing:
             parts.append(tx(f"Could not install required: {', '.join(missing)}. The mod may not work without it.",
                             f"Gerekli mod kurulamadı: {', '.join(missing)}. Mod onsuz çalışmayabilir.", lang))
+        if unchecked:
+            parts.append(tx("Not all required mods could be checked, because the connection was lost.",
+                            "Bağlantı koptuğu için gerekli modların hepsi denetlenemedi.", lang))
         return "\n".join(parts)
 
     @staticmethod
@@ -982,16 +1129,23 @@ class ContentCatalog:
         _cancelled: Callable[[], bool],
         cancel_item_msg: str,
         lang: str,
-    ) -> list[str]:
-        """Files outside the pack folders go to stage_dir: TransactionalRollback does not cover their real place."""
-        total = len(files)
+    ) -> tuple[list[str], list[str]]:
+        """(files that failed, files nobody can download any more because their author deleted them).
+        Files outside the pack folders go to stage_dir: TransactionalRollback does not cover their real place."""
         cf_files = CurseForgeAPI.get_files([f.get("fileID") or f.get("fileId") for f in files]) if is_curseforge else {}
+        cf_classes = CurseForgeAPI.get_classes([f.get("projectID") or f.get("projectId") for f in files]) if is_curseforge else {}
+        gone = {fid: known for fid, known in cf_files.items() if known.get("gone")}
+        if gone:
+            placed = _find_deleted_files(gone, base_prof)
+            files = [f for f in files if str(f.get("fileID") or f.get("fileId")) not in placed]
+        was_on = _switched_on_before(base_prof) if any(f.get("required") is False for f in files) else set()
+        total = len(files)
         completed = [0]
         lock = threading.Lock()
         failed_mods: list[str] = []
+        lost_mods: list[str] = []
         session_local = threading.local()
         open_sessions: list = []
-        use_patched_get = "get" in getattr(requests, "__dict__", {})
 
         def _get_session():
             sess = getattr(session_local, "session", None)
@@ -1012,6 +1166,10 @@ class ContentCatalog:
                 if not pid or not fid:
                     return True, ""
                 known = cf_files.get(str(fid))
+                if known and known.get("gone") and not known["url"]:
+                    # A mod the old version had takes its blocks along: then the update must fail
+                    (failed_mods if _old_version_had(base_prof, known["name"]) else lost_mods).append(known["name"])
+                    return True, ""
                 api_dl = known["url"] if known else CurseForgeAPI.get_file_download_url(pid, fid)
                 hashes = {"sha1": known["sha1"]} if known else {}
                 cf_url = api_dl or f"https://www.curseforge.com/api/v1/mods/{pid}/files/{fid}/download"
@@ -1038,8 +1196,7 @@ class ContentCatalog:
                 part_path = None
                 try:
                     cf_url = dl_url or downloads[_attempt % len(downloads)]  # retries walk the mirrors
-                    http_get = requests.get if use_patched_get else _get_session().get
-                    with http_get(
+                    with _get_session().get(
                         cf_url,
                         headers={**ModrinthAPI.HEADERS, **cdn_key_headers(cf_url)},
                         timeout=20,
@@ -1067,10 +1224,9 @@ class ContentCatalog:
                         expected_hash = str(hashes.get(hash_algo) or "").lower() if hash_algo else ""
                         hasher = None
                         if hash_algo:
-                            import hashlib
                             hasher = hashlib.new(hash_algo)
 
-                        part_path = target_path + ".part"
+                        part_path = f"{target_path}.{threading.get_ident()}.part"  # two projects can offer the same file name
                         written = 0
                         with open(part_path, "wb") as f_out:
                             for chunk in fr.iter_content(chunk_size=65536):
@@ -1092,7 +1248,13 @@ class ContentCatalog:
                         os.replace(part_path, target_path)
                         part_path = None
                         if is_cf:
-                            _move_pack_out_of_mods(target_path, base_prof)
+                            kind = content_kind(target_path)
+                            if kind == "world":
+                                _unpack_world(target_path, stage_dir)
+                            elif (_move_pack_out_of_mods(target_path, base_prof, cf_classes.get(str(pid)) == CLASS_IDS["datapack"], kind=kind)
+                                    == target_path and file_info.get("required") is False and not mod_keys(target_path) & was_on):
+                                # The author ships this mod switched off; one that was on stays on, or the world loses its blocks
+                                os.replace(target_path, target_path + ".disabled")
 
                     with lock:
                         completed[0] += 1
@@ -1125,7 +1287,7 @@ class ContentCatalog:
                 except Exception:
                     pass
 
-        return failed_mods
+        return failed_mods, lost_mods
 
     def install_modpack(
         self,
@@ -1150,17 +1312,16 @@ class ContentCatalog:
             if on_progress_val:
                 on_progress_val(cur, tot)
 
-        def _emit_engine_pct(pct: int):
-            # negative total = percentage mode (game engine), not a mod count
-            _emit_val(pct, -100)
-
         def _cancelled() -> bool:
             return bool(is_cancelled and is_cancelled())
 
+        profile_dir = long_path(profile_dir)
+        temp_root = long_path(tempfile.gettempdir())
         rollback_mgr = TransactionalRollback(profile_dir, enabled=is_update)
         try:
             rollback_mgr.__enter__()
-            with tempfile.TemporaryDirectory() as tmpdirname, tempfile.TemporaryDirectory() as undo_dir:
+            # ignore_cleanup_errors: an antivirus holding one temporary file must not undo a finished install
+            with tempfile.TemporaryDirectory(dir=temp_root, ignore_cleanup_errors=True) as tmpdirname:
                 if is_local:
                     mrpack_path = pack_source
                 else:
@@ -1186,24 +1347,14 @@ class ContentCatalog:
                                 raise
 
                 if _cancelled():
-                    rollback_mgr.rollback()
-                    return InstallResult(
-                        ok=False,
-                        message=cancel_res_msg,
-                        rolled_back=rollback_mgr.rolled_back,
-                    )
+                    raise _PackStopped(cancel_res_msg)
 
                 _emit_status(tx("Extracting archive...", "Arşiv açılıyor...", lang))
                 _emit_val(0, 0)
                 try:
                     ContentCatalog.extract_zip_safely(mrpack_path, tmpdirname)
                 except Exception as e:
-                    rollback_mgr.rollback()
-                    return InstallResult(
-                        ok=False,
-                        message=tx(f"Archive extraction failed: {e}", f"Arşiv açma başarısız: {e}", lang),
-                        rolled_back=rollback_mgr.rolled_back,
-                    )
+                    raise _PackStopped(tx(f"Archive extraction failed: {e}", f"Arşiv açma başarısız: {e}", lang)) from e
 
                 found = _read_pack_index(tmpdirname)
                 if not found:
@@ -1211,6 +1362,7 @@ class ContentCatalog:
                         tx("No valid Modpack format found! (modrinth.index.json or manifest.json missing)", "Geçerli bir Modpack formatı bulunamadı! (modrinth.index.json veya manifest.json eksik)", lang)
                     )
                 tmpdirname, index, is_curseforge = found
+                pack_name = " ".join(re.sub("§.", "", str(index.get("name") or "")).split())
                 override_dirs = ("overrides", "client-overrides")
 
                 base_prof = os.path.realpath(str(profile_dir))
@@ -1242,49 +1394,58 @@ class ContentCatalog:
                             files.append(f)
                         elif env.get("server") != "unsupported" and f.get("path"):  # the game must not load it, a server needs it
                             files.append({**f, "path": f"{SERVER_ONLY_DIR}/{f['path']}"})
+                    # Some packs list a file several times; parallel downloads of it got in each other's way
+                    files = list({str(f.get("path")).lower(): f for f in files}.values())
 
-                if loader in ("fabric", "quilt", "neoforge", "forge"):
-                    _emit_val(0, 0)
-                    new_version_id = self.loader_installer.install(
-                        mc_version, loader, loader_version.strip() or None, self.mc_dir,
-                        on_progress=_emit_status, on_progress_val=_emit_engine_pct,
-                        is_cancelled=_cancelled, lang=lang,
-                    )
-                _emit_status(
-                    tx(f"Reading requirements: MC {mc_version}, Loader: {new_version_id}", f"Gereksinimler okunuyor: MC {mc_version}, Yükleyici: {new_version_id}", lang)
-                )
+                if loader == "neoforge" and mc_version == "1.20.1":
+                    # NeoForge was still a fork of Forge 47 under Forge's name; see _ensure_default_http_timeout for its address
+                    loader, loader_version = "forge", loader_version.removeprefix("1.20.1-")
                 stage_dir = os.path.abspath(os.path.join(tmpdirname, ".vega_staged"))
-                failed_mods = self._download_archive_entries(
-                    files, is_curseforge, base_prof, stage_dir, _emit_status, _emit_val, _cancelled, cancel_item_msg, lang
-                )
+                with concurrent.futures.ThreadPoolExecutor(1) as pool:
+                    # The engine and the mods do not need each other, so they come at the same time. The mods' progress is
+                    # shown first, then the engine's (kept here: only this thread reports to the window).
+                    engine, give_up, engine_says = None, threading.Event(), {}
+                    if loader in ("fabric", "quilt", "neoforge", "forge"):
+                        engine = pool.submit(
+                            self.loader_installer.install, mc_version, loader, loader_version.strip() or None, self.mc_dir,
+                            on_progress=lambda text: engine_says.update(text=text),
+                            on_progress_val=lambda pct: engine_says.update(pct=pct),
+                            is_cancelled=lambda: _cancelled() or give_up.is_set(), lang=lang,
+                        )
+                    _emit_status(tx(f"Reading requirements: MC {mc_version}, Loader: {loader} {loader_version}".rstrip(": "),
+                                    f"Gereksinimler okunuyor: MC {mc_version}, Yükleyici: {loader} {loader_version}".rstrip(": "), lang))
+                    _emit_val(0, 0)
+                    try:
+                        failed_mods, lost_mods = self._download_archive_entries(
+                            files, is_curseforge, base_prof, stage_dir, _emit_status, _emit_val,
+                            lambda: _cancelled() or bool(engine and engine.done() and engine.exception()), cancel_item_msg, lang
+                        )
+                        if engine:
+                            shown = {}
+                            while not concurrent.futures.wait([engine], timeout=0.1).done:
+                                now = dict(engine_says)
+                                if now.get("text") != shown.get("text"):
+                                    _emit_status(now["text"])
+                                if now.get("pct") != shown.get("pct"):
+                                    _emit_val(now["pct"], -100)  # negative total = percentage mode (game engine), not a mod count
+                                shown = now
+                            new_version_id = engine.result()
+                    finally:
+                        give_up.set()
 
                 if _cancelled():
-                    rollback_mgr.rollback()
-                    return InstallResult(
-                        ok=False,
-                        message=cancel_res_msg,
-                        rolled_back=rollback_mgr.rolled_back,
-                    )
+                    raise _PackStopped(cancel_res_msg)
                 if files and len(failed_mods) >= len(files):
                     # nothing downloaded (offline?): keep the old mods instead of committing an empty pack
-                    rollback_mgr.rollback()
-                    return InstallResult(
-                        ok=False,
-                        message=tx("No mod could be downloaded; the profile was left as it was.",
-                                   "Hiçbir mod indirilemedi; profil olduğu gibi bırakıldı.", lang),
-                        rolled_back=rollback_mgr.rolled_back,
-                    )
+                    raise _PackStopped(tx("No mod could be downloaded; the profile was left as it was.",
+                                          "Hiçbir mod indirilemedi; profil olduğu gibi bırakıldı.", lang))
                 if is_update and failed_mods:
                     # a world opened without some of its mods loses their blocks: keep the working old pack
-                    rollback_mgr.rollback()
                     names = ", ".join(failed_mods[:5]) + (" ..." if len(failed_mods) > 5 else "")
-                    return InstallResult(
-                        ok=False,
-                        message=tx(f"{len(failed_mods)} mod(s) could not be downloaded, so the update was undone and the old version kept:\n{names}",
-                                   f"{len(failed_mods)} mod indirilemedi; güncelleme geri alındı, eski sürüm duruyor:\n{names}", lang),
-                        rolled_back=rollback_mgr.rolled_back,
-                        failed_files=tuple(failed_mods),
-                    )
+                    raise _PackStopped(
+                        tx(f"{len(failed_mods)} mod(s) could not be downloaded, so the update was undone and the old version kept:\n{names}",
+                           f"{len(failed_mods)} mod indirilemedi; güncelleme geri alındı, eski sürüm duruyor:\n{names}", lang),
+                        tuple(failed_mods))
 
                 _emit_status(
                     tx("Copying settings, worlds, and config files...", "Ayarlar, Haritalar ve Config dosyaları kopyalanıyor...", lang)
@@ -1293,14 +1454,9 @@ class ContentCatalog:
                 server_overrides = os.path.join(tmpdirname, "server-overrides")
                 if os.path.isdir(server_overrides) and not is_curseforge:
                     shutil.copytree(server_overrides, os.path.join(stage_dir, SERVER_ONLY_DIR), dirs_exist_ok=True)
-                if not _copy_overrides(tmpdirname, base_prof, is_update, undo_dir, _cancelled,
+                if not _copy_overrides(tmpdirname, base_prof, is_update, rollback_mgr, _cancelled,
                                        (os.path.basename(stage_dir), *override_dirs)):
-                    rollback_mgr.rollback()
-                    return InstallResult(
-                        ok=False,
-                        message=cancel_res_msg,
-                        rolled_back=rollback_mgr.rolled_back,
-                    )
+                    raise _PackStopped(cancel_res_msg)
                 pack_files = _shared_files(base_prof) - not_from_pack
                 pack_files |= {f"mods/{n}" for n in _mod_names(base_prof)}
                 if is_update:
@@ -1308,6 +1464,14 @@ class ContentCatalog:
 
             rollback_mgr.commit()
             _write_pack_files(base_prof, pack_files)
+            if lost_mods and not failed_mods:
+                return InstallResult(
+                    ok=True, version_id=new_version_id, failed_files=tuple(lost_mods), pack_name=pack_name,
+                    message=tx("Modpack installed without these files, because their authors deleted them from CurseForge:\n",
+                               "Modpack kuruldu. Şu dosyalar eksik, çünkü yazarları onları CurseForge'dan silmiş:\n", lang)
+                    + "\n".join(lost_mods) + tx("\nIf the game does not start, try another version of the modpack.",
+                                                "\nOyun açılmazsa modpack'in başka bir sürümünü dene.", lang))
+            failed_mods += lost_mods
             if failed_mods:
                 msg = tx("Modpack installed, but these files could not be downloaded. Without them the game may not start; "
                          "download them yourself and add them to the profile:\n",
@@ -1315,20 +1479,22 @@ class ContentCatalog:
                          "kendin indirip profile ekle:\n", lang) + "\n".join(failed_mods[:5])
                 if len(failed_mods) > 5:
                     msg += tx(f"\n... and {len(failed_mods) - 5} more.", f"\n... ve {len(failed_mods) - 5} tane daha.", lang)
-                return InstallResult(ok=True, message=msg, version_id=new_version_id, failed_files=tuple(failed_mods))
+                return InstallResult(ok=True, message=msg, version_id=new_version_id, failed_files=tuple(failed_mods), pack_name=pack_name)
             return InstallResult(
                 ok=True,
                 message=tx("Modpack installed successfully!", "Modpack başarıyla kuruldu!", lang),
-                version_id=new_version_id
+                version_id=new_version_id,
+                pack_name=pack_name,
             )
 
-        except Exception as e:
+        except Exception as e:  # the only place that undoes: every early end above raises
             rollback_mgr.rollback()
-            return InstallResult(
-                ok=False,
-                message=cancel_res_msg if _cancelled() else tx(f"Modpack installation error: {str(e)}", f"Modpack kurulum hatası: {str(e)}", lang),
-                rolled_back=rollback_mgr.rolled_back,
-            )
+            if isinstance(e, _PackStopped):
+                message = str(e)
+            else:
+                message = cancel_res_msg if _cancelled() else tx(f"Modpack installation error: {str(e)}", f"Modpack kurulum hatası: {str(e)}", lang)
+            return InstallResult(ok=False, message=message, rolled_back=rollback_mgr.rolled_back,
+                                 failed_files=getattr(e, "failed_files", ()))
 
     def check_updates(
         self,
@@ -1595,6 +1761,9 @@ class ModrinthDownloadThread(QThread):
                     lang=self.lang,
                 )
                 self.download_finished.emit(res.ok, f"{res.message}\n{note}".strip())
+        except ConnectionError:
+            self.download_finished.emit(False, tx("The versions could not be loaded. Check your internet connection and try again.",
+                                                  "Sürümler yüklenemedi. İnternet bağlantını kontrol edip tekrar dene.", self.lang))
         except Exception as e:
             self.download_finished.emit(False, tx(f"Error: {str(e)}", f"Hata: {str(e)}", self.lang))
 
@@ -1716,25 +1885,6 @@ class UpdateCheckerThread(QThread):
             print(f"UpdateCheckerThread Hatası: {e}")
 
 
-_SHA1_CACHE: dict = {}
-
-
-def _sha1_file(path: str) -> str:
-    """SHA1 of a file, cached by (path, size, mtime): the update check re-runs on every profile click."""
-    import hashlib
-    st = os.stat(path)
-    key = (os.path.normcase(os.path.abspath(path)), st.st_size, st.st_mtime_ns)
-    cached = _SHA1_CACHE.get(key)
-    if cached:
-        return cached
-    h = hashlib.sha1()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(65536), b""):
-            h.update(chunk)
-    _SHA1_CACHE[key] = digest = h.hexdigest()
-    return digest
-
-
 def find_mod_update_files(mods_dir: str, filenames: list[str], loader: str, mc_version: str, api=ModrinthAPI,
                           is_cancelled: Optional[Callable[[], bool]] = None) -> dict[str, dict[str, str]]:
     """{real_filename: {version, url, filename, sha1}} of the newer compatible primary Modrinth file."""
@@ -1750,7 +1900,7 @@ def find_mod_update_files(mods_dir: str, filenames: list[str], loader: str, mc_v
         if not os.path.isfile(path):
             continue
         real = fn[: -len(".disabled")] if fn.lower().endswith(".disabled") else fn
-        hash_to_name[_sha1_file(path)] = real
+        hash_to_name[JAR_FACTS.get("sha1", path, sha1_file)] = real
     if not hash_to_name or (is_cancelled and is_cancelled()):
         return {}
     latest = api.check_version_updates(list(hash_to_name), loaders=loaders, game_versions=[mc_version], algorithm="sha1") or {}
@@ -1837,7 +1987,7 @@ def apply_mod_updates(mods_dir: str, updates: dict[str, dict[str, str]], downloa
                 if (not installed_path(real) or not info.get("url") or os.path.basename(new_name) != new_name
                         or "/" in new_name or "\\" in new_name or not new_name.lower().endswith(".jar")):
                     raise ValueError(new_name)
-                if not download(info["url"], tmp) or _sha1_file(tmp) != info.get("sha1"):
+                if not download(info["url"], tmp) or sha1_file(tmp) != info.get("sha1"):
                     raise ValueError("download or hash mismatch")
             except Exception:
                 failed.append(real)
@@ -1857,7 +2007,10 @@ def apply_mod_updates(mods_dir: str, updates: dict[str, dict[str, str]], downloa
         incoming = {r: mod_compat.read_mod_info(tmp, loader) for r, (old, _dest, tmp) in ready.items()
                     if not old.endswith(".disabled")}
         held = {r: "?" for r, info in incoming.items() if info is None}  # cannot be checked: keep the old one
-        held.update(mod_compat.find_held_updates(installed, {r: i for r, i in incoming.items() if i}, platform or {}))
+        while more := (mod_compat.find_held_updates(installed, {r: i for r, i in incoming.items() if r not in held}, platform or {})
+                       or mod_compat.find_moved_code({n: os.path.join(mods_dir, n) for n in installed},
+                                                     {r: ready[r][2] for r in incoming if r not in held})):
+            held.update(more)  # an update left out can take away what another one needs
         if is_cancelled and is_cancelled():
             return [], failed, {}
 

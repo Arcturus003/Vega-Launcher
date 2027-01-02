@@ -8,7 +8,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QThread, Signal  # noqa: E402
 from PySide6.QtGui import QColor, QImage  # noqa: E402
-from PySide6.QtWidgets import QApplication, QProgressDialog, QPushButton  # noqa: E402
+from PySide6.QtWidgets import QApplication, QMessageBox, QProgressDialog, QPushButton  # noqa: E402
 
 import content_browser  # noqa: E402
 import java_provisioner  # noqa: E402
@@ -131,7 +131,7 @@ class SettingsWindowTests(unittest.TestCase):
     def test_apply_ram_keeps_selected_profile(self):
         w = self.w
         for pid in ("a", "b"):
-            w.profile_session.create_profile(pid, {"name": pid.upper(), "ram": 2048, "version": "1.21.1",
+            w._get_profile_store().create_profile(w.profiles, pid, {"name": pid.upper(), "ram": 2048, "version": "1.21.1",
                                                    "path": os.path.join(self.tmp.name, "profiles", pid)},
                                              w.ms_login, w.settings)
         w.refresh_profile_list()
@@ -142,6 +142,21 @@ class SettingsWindowTests(unittest.TestCase):
         self.assertEqual(w.get_selected_profile()[0], "b")
         self.assertEqual({p["ram"] for p in w.profiles.values()}, {6144})
 
+    def test_clearing_logs_deletes_nothing_but_logs(self):
+        root = os.path.join(self.tmp.name, "profiles", "logs")
+        keep = ["saves/World/level.dat", "mods/a.jar", "config/logs/x.cfg", "options.txt", "logs/telemetry/t.json"]
+        logs = ["logs/latest.log", "logs/2026-01-01-1.log.gz", "crash-reports/crash.txt"]
+        for name in keep + logs:
+            os.makedirs(os.path.dirname(os.path.join(root, name)), exist_ok=True)
+            open(os.path.join(root, name), "w").close()
+        left = lambda: sorted(n for n in keep + logs if os.path.exists(os.path.join(root, n)))
+        with mock.patch.dict(self.w.profiles, {"l": {"name": "L", "path": root}}), mock.patch("settings_page.QMessageBox.information"), \
+             mock.patch("settings_page.QMessageBox.question", side_effect=[QMessageBox.No, QMessageBox.Yes]):
+            self.w._clear_launcher_cache()
+            self.assertEqual(left(), sorted(keep + logs))  # answered No
+            self.w._clear_launcher_cache()
+        self.assertEqual(left(), sorted(keep))
+
     def test_second_java_download_waits_for_the_first(self):
         _Download.instances.clear()
         with mock.patch("java_provisioner.JavaDownloadThread", _Download), \
@@ -151,6 +166,27 @@ class SettingsWindowTests(unittest.TestCase):
         self.assertEqual(len(_Download.instances), 1)
         _Download.instances[0].release.set()
         self.assertTrue(_Download.instances[0].wait(5000))
+
+    def test_java_download_from_settings_ends_in_a_message_unless_cancelled(self):
+        def download(answer, cancel):
+            _Download.instances.clear()
+
+            def finish(_dlg):
+                th = _Download.instances[0]
+                th.release.set()
+                th.wait(5000)
+                if cancel:
+                    th.cancel()
+                th.download_finished.emit(*answer)
+
+            with mock.patch("java_provisioner.JavaDownloadThread", _Download), mock.patch.object(QProgressDialog, "exec", finish), \
+                 mock.patch("settings_page.QMessageBox.information") as done, mock.patch("settings_page.QMessageBox.critical") as failed:
+                self.w._install_temurin_manual(21)
+            return done.call_count, failed.call_count
+
+        self.assertEqual(download((True, "C:/java"), cancel=False), (1, 0))
+        self.assertEqual(download((False, "disk full"), cancel=False), (0, 1))
+        self.assertEqual(download((False, "cancelled"), cancel=True), (0, 0))
 
     def test_updater_threads_are_stopped_on_close(self):
         th = _Download()
@@ -179,61 +215,27 @@ class SettingsWindowTests(unittest.TestCase):
         th.release.set()
         self.assertTrue(QThread.wait(th, 5000))
 
-    def test_theme_names_and_keys(self):
-        expected_keys = [
-            "electric_amethyst", "ender_pearl", "nether_crimson", "emerald_lush", "sculk_dark"
-        ]
-        self.assertEqual(list(theme_manager.THEMES.keys()), expected_keys)
-        self.assertEqual(
-            dict(theme_manager.get_theme_names("tr")),
-            {
-                "electric_amethyst": "End Ametisti",
-                "ender_pearl": "Ender Gözü",
-                "nether_crimson": "Nether Közü",
-                "emerald_lush": "Yemyeşil Mağara",
-                "sculk_dark": "Sculk Yankısı",
-            },
-        )
-        self.assertEqual(
-            dict(theme_manager.get_theme_names("en")),
-            {
-                "electric_amethyst": "End Amethyst",
-                "ender_pearl": "Eye of Ender",
-                "nether_crimson": "Nether Ember",
-                "emerald_lush": "Lush Cave",
-                "sculk_dark": "Sculk Echo",
-            },
-        )
-
-    def test_theme_cards_selection_and_language_update(self):
+    def test_one_look_and_an_old_theme_choice_is_ignored(self):
         w = self.w
-        self.assertEqual(len(w.theme_cards), 5)
-        self.assertTrue(w.theme_button_group.exclusive())
-        for key, btn in w.theme_cards.items():
-            self.assertIsInstance(btn, QPushButton)
-            self.assertTrue(btn.isCheckable())
+        w.settings["theme"] = "nether_crimson"  # saved by a version that had five themes
+        w.apply_theme()
+        self.assertIn(theme_manager.THEME["primary"], w.slider_volume.styleSheet())
+        self.assertNotIn("#EF4444", w.slider_volume.styleSheet())
+        self.assertFalse(hasattr(w, "combo_theme"))
+        del w.settings["theme"]
 
-        # Clicking a card updates settings, saves config, and keeps exclusive selection
-        w.theme_cards["nether_crimson"].click()
-        self.assertEqual(w.settings["theme"], "nether_crimson")
-        self.assertEqual(w.combo_theme.currentData(), "nether_crimson")
-        self.assertTrue(w.theme_cards["nether_crimson"].isChecked())
-        self.assertEqual(sum(1 for b in w.theme_cards.values() if b.isChecked()), 1)
-
-        # Language change updates every card label without losing active theme
-        w.apply_language("en")
-        self.assertEqual(w.combo_theme.labels["nether_crimson"].text(), "Nether Ember")
-        self.assertEqual(w.combo_theme.labels["sculk_dark"].text(), "Sculk Echo")
-        self.assertTrue(w.theme_cards["nether_crimson"].isChecked())
-
-        w.apply_language("tr")
-        self.assertEqual(w.combo_theme.labels["nether_crimson"].text(), "Nether Közü")
-        self.assertEqual(w.combo_theme.labels["emerald_lush"].text(), "Yemyeşil Mağara")
-        self.assertTrue(w.theme_cards["nether_crimson"].isChecked())
-
-        # Restore default theme for subsequent tests
-        w.theme_cards["electric_amethyst"].click()
-        self.assertEqual(w.settings["theme"], "electric_amethyst")
+    def test_short_settings_pages_are_not_stretched(self):
+        w = self.w
+        w.resize(1600, 877)
+        w.show()
+        w.switch_tab("settings")
+        for idx, btn in enumerate(w.settings_cat_buttons):
+            btn.click()
+            for _ in range(3):
+                QApplication.processEvents()
+            page = w.settings_stack.currentWidget()
+            need = page.heightForWidth(page.width()) if page.hasHeightForWidth() else page.sizeHint().height()
+            self.assertLessEqual(page.height(), need + 2, f"settings page {idx} has empty space")
 
     def test_category_sidebar_stack_and_field_distribution(self):
         w = self.w
@@ -252,7 +254,7 @@ class SettingsWindowTests(unittest.TestCase):
                 "Genel && Dil",
                 "Java && Bellek",
                 "Hesaplar",
-                "Görünüm && Tema",
+                "Görünüm",
                 "Ses && Performans",
                 "Depolama && Güncelleme",
             ],
@@ -269,7 +271,7 @@ class SettingsWindowTests(unittest.TestCase):
             (0, [w.combo_lang, w.combo_winsize, w.combo_onlaunch]),
             (1, [w.temurin_container, w.line_java_path, w.spin_default_ram, w.btn_apply_ram_all, w.line_jvm_args]),
             (2, [w.lbl_acc_status, w.btn_acc_login, w.btn_acc_skin, w.btn_acc_logout]),
-            (3, [w.combo_theme, w.check_particles, w.combo_particle_preset, w.slider_particle_opacity, w.btn_choose_bg, w.btn_reset_bg]),
+            (3, [w.check_particles, w.combo_particle_preset, w.slider_particle_opacity, w.btn_choose_bg, w.btn_reset_bg]),
             (4, [w.check_sounds, w.slider_volume, w.btn_test_sound]),
             (5, [w.btn_f_mc, w.btn_f_prof, w.btn_f_srv, w.btn_clear_cache, w.btn_playit, w.btn_check_updates]),
         ]
@@ -286,11 +288,7 @@ class SettingsWindowTests(unittest.TestCase):
         w.apply_language("tr")
         self.assertEqual(w.settings_cat_buttons[1].text(), "Java && Bellek")
 
-        # Theme switch syncs category nav left accent bar
-        w.theme_cards["emerald_lush"].click()
-        self.assertIn("#34D399", w.settings_cat_nav.styleSheet())
-        w.theme_cards["electric_amethyst"].click()
-        self.assertIn("#A855F7", w.settings_cat_nav.styleSheet())
+        self.assertIn("#5C9DEB", w.settings_cat_nav.styleSheet())
 
     def test_change_skin(self):
         w = self.w
@@ -400,12 +398,9 @@ class SettingsWindowTests(unittest.TestCase):
             )
             w.apply_language("tr")
 
-            # Theme switch updates 2px marker color and paintEvent renders cleanly
-            w.theme_cards["emerald_lush"].click()
-            self.assertEqual(w.ram_safe_bar._marker_color.name().lower(), "#34d399")
+            self.assertEqual(w.ram_safe_bar._marker_color.name().lower(), "#5c9deb")
             w.ram_safe_bar.resize(300, 6)
             self.assertFalse(w.ram_safe_bar.grab().isNull())
-            w.theme_cards["electric_amethyst"].click()
         finally:
             w._total_ram_gb = prev_total
             w.spin_default_ram.setValue(prev_ram)

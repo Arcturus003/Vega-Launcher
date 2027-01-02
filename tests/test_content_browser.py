@@ -7,7 +7,7 @@ from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import Qt, QObject, Signal  # noqa: E402
-from PySide6.QtGui import QImage, QPixmap  # noqa: E402
+from PySide6.QtGui import QImage, QPixmap, QShowEvent  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QApplication,
     QListWidget,
@@ -48,7 +48,7 @@ class _FakeMainWindow(QWidget):
     def __init__(self, profiles, active_pid):
         super().__init__()
         self.profiles = profiles
-        self.settings = {"theme": "electric_amethyst", "language": "tr"}
+        self.settings = {"language": "tr"}
         self.profile_list = QListWidget(self)
         for pid, pdata in profiles.items():
             item = QListWidgetItem(pdata["name"])
@@ -117,12 +117,10 @@ class ContentBrowserStyleAndBehaviorTests(unittest.TestCase):
         self.assertEqual([p.text() for p in card.loader_pills], ["NeoForge"])
         self.assertEqual(card.version_lbl.text(), "1.21.1")
 
-        # Selected state uses purple accent border and adapts to theme switching
+        # Selected state uses the accent border
         card.set_selected(True)
         self.assertIn("#171A2B", card.styleSheet())
-        self.assertIn("#A855F7", card.styleSheet())
-        card.set_theme("ender_pearl")
-        self.assertIn("#22D3EE", card.styleSheet())
+        self.assertIn("#5C9DEB", card.styleSheet())
         card.deleteLater()
 
     def test_shader_card_has_16_9_top_preview_and_loader_chips(self):
@@ -192,8 +190,6 @@ class ContentBrowserStyleAndBehaviorTests(unittest.TestCase):
 
         browser.set_language("en")
         self.assertIn("Search", browser.search_input.placeholderText())
-        browser.set_theme("emerald_lush")
-        self.assertIn("#34D399", browser.cards[0].styleSheet())
         browser.deleteLater()
 
     def test_download_ignores_version_left_from_previous_project(self):
@@ -245,6 +241,17 @@ class ContentBrowserStyleAndBehaviorTests(unittest.TestCase):
         two = cw.elide_lines(text, fm, width, max_lines=2)
         self.assertEqual(two.count("\n"), 1)
         self.assertTrue(two.endswith("…"))
+
+    def test_curseforge_results_are_never_kept(self):
+        cb._MODRINTH_CACHE.clear()
+        with mock.patch.object(cb, "ModrinthSearchThread", _FakeSearchThread):
+            browser = cb.ModrinthBrowser("mod")
+            for source, kept in (("curseforge", 0), ("modrinth", 1)):
+                browser.current_source = source
+                browser.search()
+                _FakeSearchThread.created[-1].search_finished.emit([{"project_id": "a", "title": "A"}])
+                self.assertEqual(len(cb._MODRINTH_CACHE), kept)
+        cb._MODRINTH_CACHE.clear()
 
     def test_page_numbers_load_that_page_and_new_query_resets(self):
         cb._MODRINTH_CACHE.clear()
@@ -331,6 +338,47 @@ class ContentBrowserStyleAndBehaviorTests(unittest.TestCase):
         self.assertEqual(_FakeSearchThread.created[-1].args[4:6], ("1.21.1", "neoforge"))
         win.deleteLater()
 
+    def test_version_filter_lists_every_release_and_keeps_the_picked_one(self):
+        listed = [{"version": v, "type": t} for v, t in (("1.21.1", "release"), ("1.21-pre1", "snapshot"), ("1.17.1", "release"))]
+        win = _FakeMainWindow({"p1": {"name": "Snap", "version": "24w14a", "loader": "fabric"}}, active_pid="p1")
+        with mock.patch.object(cb.DEFAULT_META_PROVIDER, "_memory_cache", listed), mock.patch.object(cb, "MetaFetchWorker") as worker:
+            browser = cb.ModrinthBrowser("mod", parent=win)
+            box = browser.version_combo
+            values = lambda: [box.itemData(i) for i in range(box.count())]
+            self.assertEqual(values(), ["detect", "all", "1.21.1", "1.17.1"])
+            browser._apply_profile_filters("p1")
+            listed.insert(0, {"version": "27.1", "type": "release"})
+            i18n.set_language("en")
+            browser.set_language("en")
+            with mock.patch.object(browser, "search") as search:
+                browser._fill_versions([])  # the fresh list arrived
+                self.assertEqual(values(), ["detect", "all", "24w14a", "27.1", "1.21.1", "1.17.1"])
+                self.assertEqual((box.currentData(), box.currentText()), ("24w14a", "Version: 24w14a"))
+                box.setCurrentIndex(1)
+                browser._fill_versions([])
+                self.assertEqual((box.currentData(), values()), ("all", ["detect", "all", "27.1", "1.21.1", "1.17.1"]))
+                search.assert_called_once()  # by the change above; a new list alone searches nothing
+            for _ in range(2):
+                browser.showEvent(QShowEvent())
+            worker.return_value.start.assert_called_once()
+        win.deleteLater()
+
+    def test_one_download_gives_every_waiting_card_its_picture(self):
+        picture = QImage(8, 8, QImage.Format_RGB32)
+        url = "https://cdn.example/shared.png"
+        self.addCleanup(cw._PIXMAP_CACHE.pop, url, None)
+        self.addCleanup(cw._ICON_CACHE.pop, url, None)
+        with mock.patch.object(cw, "ImageLoaderThread") as loader, mock.patch.object(cw.CardWidget, "_active_threads", set()):
+            cards = [cw.CardWidget({"title": str(i), "icon_url": url, "project_type": "mod"}) for i in range(3)]
+            loader.assert_called_once_with(url)
+            loader.return_value.loaded_image.connect.call_args[0][0](b"png", picture)
+            loader.return_value.finished.connect.call_args[0][0]()
+            self.assertFalse(cw.CardWidget._active_threads)
+        self.assertFalse([c for c in cards if c.icon_lbl.pixmap().isNull()])
+        self.assertFalse(cw._IN_FLIGHT_REQUESTS)
+        for card in cards:
+            card.deleteLater()
+
     def test_open_in_browser_url(self):
         self.assertEqual(cb.project_page_url({"slug": "iris", "project_type": "mod"}), "https://modrinth.com/mod/iris")
         self.assertEqual(cb.project_page_url({"project_id": "AbC", "project_type": "shader"}), "https://modrinth.com/shader/AbC")
@@ -374,8 +422,7 @@ class ContentBrowserStyleAndBehaviorTests(unittest.TestCase):
 
         panel.set_language("en")
         self.assertIn("Install Modpack", panel.download_btn.text())
-        panel.set_theme("nether_crimson")
-        self.assertIn("#EF4444", panel.download_btn.styleSheet())
+        self.assertIn("#3A78CF", panel.download_btn.styleSheet())
 
         panel.close_drawer()
         self.assertEqual(closed, [True])
@@ -460,8 +507,8 @@ class ContentBrowserStyleAndBehaviorTests(unittest.TestCase):
         self.assertTrue(pack_b._featured_timer.isActive())
         pack_b._featured_dots[2].click()
         self.assertEqual(pack_b.featured_title_lbl.text(), "Carousel 2")
-        self.assertIn("#A855F7", pack_b._featured_dots[2].styleSheet())
-        self.assertNotIn("#A855F7", pack_b._featured_dots[0].styleSheet())
+        self.assertIn("#5C9DEB", pack_b._featured_dots[2].styleSheet())
+        self.assertNotIn("#5C9DEB", pack_b._featured_dots[0].styleSheet())
         pack_b.show_featured_pack(3)  # wraps around
         self.assertEqual(pack_b.featured_title_lbl.text(), "Carousel 0")
         pack_b._featured_timer.stop()

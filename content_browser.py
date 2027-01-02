@@ -25,6 +25,8 @@ from PySide6.QtGui import QPixmap
 from mod_manager import (
     ModrinthSearchThread,
     ProjectDetailsThread,
+    detect_profile_game_version,
+    detect_profile_loader,
     pick_pack_version,
     DEFAULT_CATALOG,
     DEFAULT_CURSEFORGE_CATALOG,
@@ -42,6 +44,7 @@ from card_widget import (
     elide_lines,
 )
 from i18n import tx, is_en
+from prism_meta_provider import DEFAULT_META_PROVIDER, MetaFetchWorker
 from sound_manager import ui_sound
 
 _ACTIVE_BROWSER_THREADS: list = []
@@ -182,47 +185,10 @@ def is_project_installed(data, installed_tokens: set[str], project_type: str = "
     return bool(candidates & installed_tokens)
 
 
-def _extract_profile_meta(pdata: dict, win=None) -> tuple[Optional[str], Optional[str]]:
-    """Extracts (base_mc_version, loader_lower) from a profile dictionary."""
-    if not isinstance(pdata, dict):
-        return None, None
-    mc_ver = None
-    try:
-        from mod_manager import detect_profile_game_version
-        mc_ver = detect_profile_game_version(pdata)
-    except Exception:
-        mc_ver = None
-    if not mc_ver:
-        raw_v = pdata.get("game_version") or pdata.get("version") or ""
-        try:
-            from mc_versions import extract_base_version
-            mc_ver = extract_base_version(raw_v, default=None)
-        except Exception:
-            mc_ver = None
-        if not mc_ver and raw_v:
-            m = re.search(r"(?<![\d\.])(1\.(?:[7-9]|\d{2})(?:\.\d+)?)(?![\d\.])", str(raw_v))
-            mc_ver = m.group(1) if m else str(raw_v)
-
-    loader = None
-    raw_loader = pdata.get("loader")
-    if raw_loader:
-        loader = str(raw_loader).strip().lower()
-    elif win is not None and hasattr(win, "get_active_profile_loader"):
-        try:
-            det = win.get_active_profile_loader(pdata)
-            if det:
-                loader = str(det).strip().lower()
-        except Exception:
-            pass
-    if not loader:
-        v_low = str(pdata.get("version") or "").lower()
-        for key in ("neoforge", "fabric", "quilt", "forge"):
-            if key in v_low:
-                loader = key
-                break
-    if loader in ("vanilla", "none", ""):
-        loader = None
-    return mc_ver, loader
+def _extract_profile_meta(pdata: dict) -> tuple[Optional[str], Optional[str]]:
+    """(Minecraft version, loader) of a profile; the loader is None for vanilla."""
+    loader = detect_profile_loader(pdata)
+    return detect_profile_game_version(pdata), None if loader in ("vanilla", "none") else loader
 
 
 def _sync_window_target_profile(widget, profile_id: Optional[str]) -> bool:
@@ -270,25 +236,6 @@ def _sync_window_target_profile(widget, profile_id: Optional[str]) -> bool:
     return True
 
 
-def _resolve_theme_key(widget) -> str:
-    theme_key = getattr(widget, "_active_theme", None)
-    if not theme_key:
-        try:
-            win = widget.window()
-            if win and hasattr(win, "settings") and isinstance(win.settings, dict):
-                theme_key = win.settings.get("theme", "electric_amethyst")
-        except Exception:
-            theme_key = "electric_amethyst"
-    return theme_key or "electric_amethyst"
-
-
-def _themed_qss(base_qss: str, theme_key: str) -> str:
-    if theme_key and theme_key != "electric_amethyst":
-        import theme_manager
-        return theme_manager.generate_theme_qss(base_qss, theme_key)
-    return base_qss
-
-
 _INPUT_QSS = """
 QLineEdit {
     background-color: #0D0E18;
@@ -300,10 +247,10 @@ QLineEdit {
     font-size: 13px;
 }
 QLineEdit:hover {
-    border-color: rgba(139, 92, 246, 0.45);
+    border-color: rgba(58, 120, 207, 0.45);
 }
 QLineEdit:focus {
-    border-color: #A855F7;
+    border-color: #5C9DEB;
     background-color: #111322;
 }
 """
@@ -320,10 +267,10 @@ QComboBox {
     font-weight: 600;
 }
 QComboBox:hover {
-    border-color: rgba(139, 92, 246, 0.45);
+    border-color: rgba(58, 120, 207, 0.45);
 }
 QComboBox:focus {
-    border-color: #A855F7;
+    border-color: #5C9DEB;
 }
 QComboBox::drop-down {
     border: none;
@@ -351,58 +298,14 @@ QComboBox QAbstractItemView::item:hover {
     color: #FFFFFF;
 }
 QComboBox QAbstractItemView::item:selected {
-    background-color: #8B5CF6;
+    background-color: #3A78CF;
     color: #FFFFFF;
 }
 """
 
-_TARGET_COMBO_QSS = """
-QComboBox {
-    background-color: #0D0E18;
-    border: 1px solid rgba(139, 92, 246, 0.40);
-    border-radius: 8px;
-    padding: 0 10px;
-    color: #E9D5FF;
-    font-family: 'Segoe UI', sans-serif;
-    font-size: 12px;
-    font-weight: 600;
-}
-QComboBox:hover {
-    border-color: rgba(139, 92, 246, 0.65);
-}
-QComboBox:focus {
-    border-color: #A855F7;
-}
-QComboBox::drop-down {
-    border: none;
-    width: 22px;
-}
-QComboBox QAbstractItemView {
-    background-color: #0E101C;
-    border: 1px solid rgba(255, 255, 255, 0.10);
-    border-radius: 8px;
-    color: #F1F5F9;
-    font-family: 'Segoe UI', sans-serif;
-    font-size: 12px;
-    selection-background-color: #171A2B;
-    selection-color: #F1F5F9;
-    padding: 4px;
-    outline: 0px;
-}
-QComboBox QAbstractItemView::item {
-    min-height: 26px;
-    padding: 4px 8px;
-    border-radius: 6px;
-}
-QComboBox QAbstractItemView::item:hover {
-    background-color: #171A2B;
-    color: #FFFFFF;
-}
-QComboBox QAbstractItemView::item:selected {
-    background-color: #8B5CF6;
-    color: #FFFFFF;
-}
-"""
+# The same box with a stronger accent
+_TARGET_COMBO_QSS = (_COMBO_QSS.replace("rgba(255, 255, 255, 0.08)", "rgba(58, 120, 207, 0.40)")
+                     .replace("color: #F1F5F9", "color: #DCEEFD", 1).replace("0.45", "0.65"))
 
 
 def _track_browser_thread(thread):
@@ -429,7 +332,6 @@ class DetailPanel(QWidget):
         self.current_project = None
         self.current_data = None
         self._current_preview_pixmap = None
-        self._active_theme = None
         self.img_threads = []
         self.image_cache = {}
         self.lang = "tr"
@@ -699,25 +601,23 @@ class DetailPanel(QWidget):
         self.download_btn.setEnabled(False)
         main_layout.addWidget(self.download_btn)
 
-        self._apply_theme_styles()
+        self._apply_styles()
 
-    def _apply_theme_styles(self):
-        theme_key = _resolve_theme_key(self)
-
+    def _apply_styles(self):
         panel_qss = """
             #DetailPanel {
                 background-color: #0E101C;
-                border: 1px solid rgba(139, 92, 246, 0.30);
+                border: 1px solid rgba(58, 120, 207, 0.30);
                 border-radius: 12px;
             }
         """
-        self.setStyleSheet(_themed_qss(panel_qss, theme_key))
-        self.version_combo.setStyleSheet(_themed_qss(_COMBO_QSS, theme_key))
+        self.setStyleSheet(panel_qss)
+        self.version_combo.setStyleSheet(_COMBO_QSS)
 
         cta_qss = """
             QPushButton {
-                background-color: #8B5CF6;
-                border: 1px solid rgba(192, 132, 252, 0.35);
+                background-color: #3A78CF;
+                border: 1px solid rgba(140, 196, 245, 0.35);
                 border-radius: 10px;
                 color: #FFFFFF;
                 font-family: 'Segoe UI', sans-serif;
@@ -726,11 +626,11 @@ class DetailPanel(QWidget):
                 padding: 0 16px;
             }
             QPushButton:hover {
-                background-color: #A855F7;
-                border-color: rgba(192, 132, 252, 0.65);
+                background-color: #5C9DEB;
+                border-color: rgba(140, 196, 245, 0.65);
             }
             QPushButton:pressed {
-                background-color: #6D28D9;
+                background-color: #24519A;
             }
             QPushButton:disabled {
                 background-color: #171A2B;
@@ -738,16 +638,12 @@ class DetailPanel(QWidget):
                 color: #64748B;
             }
         """
-        self.download_btn.setStyleSheet(_themed_qss(cta_qss, theme_key))
+        self.download_btn.setStyleSheet(cta_qss)
         self.update_ram_chips()
-
-    def set_theme(self, theme_key: str):
-        self._active_theme = theme_key
-        self._apply_theme_styles()
 
     def showEvent(self, event):
         super().showEvent(event)
-        self._apply_theme_styles()
+        self._apply_styles()
 
     def close_drawer(self):
         ui_sound("enderchest_close")
@@ -765,12 +661,10 @@ class DetailPanel(QWidget):
         self.update_ram_chips()
 
     def update_ram_chips(self):
-        theme_key = _resolve_theme_key(self)
-        active_qss = _themed_qss(
-            """
+        active_qss = """
             QPushButton {
                 background-color: #171A2B;
-                border: 1px solid rgba(139, 92, 246, 0.50);
+                border: 1px solid rgba(58, 120, 207, 0.50);
                 border-radius: 6px;
                 color: #F1F5F9;
                 font-family: 'Consolas', monospace;
@@ -778,9 +672,7 @@ class DetailPanel(QWidget):
                 font-size: 12px;
                 padding: 0 8px;
             }
-            """,
-            theme_key,
-        )
+            """
         inactive_qss = """
             QPushButton {
                 background-color: transparent;
@@ -851,7 +743,7 @@ class DetailPanel(QWidget):
 
         self.current_project = data
         self.current_data = data
-        self._apply_theme_styles()
+        self._apply_styles()
         self.show()
 
         ptype = data.get("project_type", "modpack")
@@ -1096,7 +988,6 @@ class DetailPanel(QWidget):
         self.download_requested.emit(payload)
 
     def add_thumbnail(self, pixmap):
-        theme_key = _resolve_theme_key(self)
         thumb_btn = QPushButton(self.thumb_container)
         thumb_btn.setWindowFlags(Qt.Widget)
         thumb_btn.setFixedSize(48, 48)
@@ -1105,8 +996,7 @@ class DetailPanel(QWidget):
         from PySide6.QtGui import QIcon
         thumb_btn.setIcon(QIcon(thumb_pix))
         thumb_btn.setIconSize(QSize(44, 44))
-        thumb_btn.setStyleSheet(_themed_qss(
-            """
+        thumb_btn.setStyleSheet("""
             QPushButton {
                 background-color: #111322;
                 border: 1px solid rgba(255, 255, 255, 0.08);
@@ -1114,11 +1004,9 @@ class DetailPanel(QWidget):
                 padding: 1px;
             }
             QPushButton:hover {
-                border-color: rgba(139, 92, 246, 0.55);
+                border-color: rgba(58, 120, 207, 0.55);
             }
-            """,
-            theme_key,
-        ))
+            """)
         thumb_btn.clicked.connect(lambda ch=False, p=pixmap: self.set_main_preview(p))
         self.thumb_layout.addWidget(thumb_btn)
         if self.thumb_layout.count() > 1:
@@ -1146,7 +1034,6 @@ class ModrinthBrowser(QWidget):
         self.setWindowFlags(Qt.Widget)
         self.project_type = project_type
         self.lang = "tr"
-        self._active_theme = None
         self.current_version = None
         self.current_loader = None
         self.current_category = None
@@ -1155,6 +1042,7 @@ class ModrinthBrowser(QWidget):
         self.selected_card = None
         self._search_thread = None
         self._search_threads = []
+        self._version_thread = None
         self._featured_pack = None
         self._featured_packs = []
         self._featured_idx = 0
@@ -1368,10 +1256,7 @@ class ModrinthBrowser(QWidget):
         self.version_combo.setFixedHeight(34)
         self.version_combo.addItem("Sürüm: Otomatik", "detect")
         self.version_combo.addItem("Sürüm: Tüm Sürümler", "all")
-        for v in ["26.4.1", "26.4", "26.3", "26.2", "26.1.2", "26.1.1", "26.1",
-                  "1.21.11", "1.21.10", "1.21.9", "1.21.8", "1.21.7", "1.21.6", "1.21.5", "1.21.4", "1.21.3", "1.21.2", "1.21.1", "1.21", "1.20.6", "1.20.4", "1.20.2", "1.20.1", "1.20",
-                  "1.19.4", "1.19.2", "1.18.2", "1.16.5", "1.12.2", "1.7.10"]:
-            self.version_combo.addItem(f"Sürüm: {v}", v)
+        self._fill_versions()
         self.version_combo.currentIndexChanged.connect(lambda x=None: self.search())
         top_row.addWidget(self.version_combo)
 
@@ -1452,7 +1337,7 @@ class ModrinthBrowser(QWidget):
                 btn.setAttribute(Qt.WA_NativeWindow, False)
                 btn.setFixedHeight(30)
                 btn.setCursor(Qt.PointingHandCursor)
-                btn.clicked.connect(lambda ch=False, c=cat_id, b=btn: self.on_category_chip_clicked(c, b))
+                btn.clicked.connect(lambda ch=False, c=cat_id: self.on_category_chip_clicked(c))
                 chips_layout.addWidget(btn)
                 self.category_chips.append((cat_id, btn))
 
@@ -1515,83 +1400,66 @@ class ModrinthBrowser(QWidget):
         self.scroll.setWidget(scroll_page)
         layout.addWidget(self.scroll, 1)
 
-        self._apply_theme_styles()
+        self._apply_styles()
 
-    def _apply_theme_styles(self):
-        theme_key = _resolve_theme_key(self)
-        self.search_input.setStyleSheet(_themed_qss(_INPUT_QSS, theme_key))
-        combo_css = _themed_qss(_COMBO_QSS, theme_key)
+    def _apply_styles(self):
+        self.search_input.setStyleSheet(_INPUT_QSS)
+        combo_css = _COMBO_QSS
         for cb in (self.version_combo, self.loader_combo, self.sort_combo):
             cb.setStyleSheet(combo_css)
         if hasattr(self, "target_profile_combo"):
-            self.target_profile_combo.setStyleSheet(_themed_qss(_TARGET_COMBO_QSS, theme_key))
+            self.target_profile_combo.setStyleSheet(_TARGET_COMBO_QSS)
         if hasattr(self, "featured_banner"):
-            self.featured_banner.setStyleSheet(_themed_qss(
-                "#FeaturedPackBanner {"
+            self.featured_banner.setStyleSheet(("#FeaturedPackBanner {"
                 "  background-color: #111322;"
-                "  border: 1px solid rgba(139, 92, 246, 0.32);"
+                "  border: 1px solid rgba(58, 120, 207, 0.32);"
                 "  border-radius: 12px;"
-                "}",
-                theme_key,
-            ))
-            self.featured_badge_lbl.setStyleSheet(_themed_qss(
-                "font-family: 'Segoe UI', sans-serif;"
+                "}"))
+            self.featured_badge_lbl.setStyleSheet(("font-family: 'Segoe UI', sans-serif;"
                 "font-size: 11px;"
                 "font-weight: 700;"
                 "letter-spacing: 1px;"
-                "color: #C084FC;"
+                "color: #8CC4F5;"
                 "background: transparent;"
-                "border: none;",
-                theme_key,
-            ))
-            self.featured_detail_btn.setStyleSheet(_themed_qss(
-                """
+                "border: none;"))
+            self.featured_detail_btn.setStyleSheet("""
                 QPushButton {
                     background-color: #171A2B;
                     color: #F1F5F9;
                     font-family: 'Segoe UI', sans-serif;
                     font-size: 13px;
                     font-weight: 700;
-                    border: 1px solid rgba(139, 92, 246, 0.50);
+                    border: 1px solid rgba(58, 120, 207, 0.50);
                     border-radius: 10px;
                     padding: 0 20px;
                 }
                 QPushButton:hover {
                     background-color: #1E2136;
-                    border-color: #A855F7;
+                    border-color: #5C9DEB;
                 }
                 QPushButton:disabled {
                     background-color: #171A2B;
                     border-color: rgba(255, 255, 255, 0.07);
                     color: #64748B;
                 }
-                """,
-                theme_key,
-            ))
+                """)
         if hasattr(self, "chips_scroll"):
-            self.chips_scroll.setStyleSheet(_themed_qss(
-                "QScrollArea { background: transparent; border: none; }"
+            self.chips_scroll.setStyleSheet(("QScrollArea { background: transparent; border: none; }"
                 "QScrollBar:horizontal { height: 6px; background: transparent; margin: 0; }"
-                "QScrollBar::handle:horizontal { background: rgba(139, 92, 246, 0.45); border-radius: 3px; min-width: 24px; }"
+                "QScrollBar::handle:horizontal { background: rgba(58, 120, 207, 0.45); border-radius: 3px; min-width: 24px; }"
                 "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }"
-                "QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: transparent; }",
-                theme_key,
-            ))
+                "QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: transparent; }"))
         self.update_source_styles()
         self.update_chip_styles()
 
-    def set_theme(self, theme_key: str):
-        self._active_theme = theme_key
-        self._apply_theme_styles()
-        self._style_featured_dots()
-        self._render_page_bar()
-        for card in getattr(self, "cards", []):
-            if hasattr(card, "set_theme"):
-                card.set_theme(theme_key)
-
     def showEvent(self, event):
         super().showEvent(event)
-        self._apply_theme_styles()
+        self._apply_styles()
+        if self._version_thread is None:  # once: the saved list may be old, or missing on a new PC
+            self._version_thread = MetaFetchWorker(DEFAULT_META_PROVIDER)
+            self._version_thread.versions_ready.connect(self._fill_versions)
+            _track_browser_thread(self._version_thread)
+            self._version_thread.start()
         if hasattr(self, "target_profile_combo"):
             self.refresh_target_profiles(sync_filters=False)
             self.refresh_installed_badges()
@@ -1672,11 +1540,9 @@ class ModrinthBrowser(QWidget):
         self.show_featured_pack(self._featured_idx + 1)
 
     def _style_featured_dots(self):
-        theme_key = getattr(self, "_active_theme", None)
         for i, dot in enumerate(self._featured_dots):
-            color = "#A855F7" if i == self._featured_idx else "rgba(255, 255, 255, 0.22)"
-            dot.setStyleSheet(_themed_qss(
-                f"QPushButton {{ background-color: {color}; border: none; border-radius: 4px; }}", theme_key))
+            color = "#5C9DEB" if i == self._featured_idx else "rgba(255, 255, 255, 0.22)"
+            dot.setStyleSheet(f"QPushButton {{ background-color: {color}; border: none; border-radius: 4px; }}")
 
     def _apply_featured_pack(self, pack: dict):
         if not isinstance(pack, dict) or not hasattr(self, "featured_banner"):
@@ -1804,7 +1670,7 @@ class ModrinthBrowser(QWidget):
     def _format_target_profile_label(self, pdata: dict) -> str:
         prefix = tx("Target profile: ", "Hedef profil: ", self.lang)
         name = pdata.get("name") or tx("Profile", "Profil", self.lang)
-        mc_ver, loader = _extract_profile_meta(pdata, self.window())
+        mc_ver, loader = _extract_profile_meta(pdata)
         ldr_disp = _LOADER_META[loader][0] if loader in _LOADER_META else (loader.capitalize() if loader else "")
         meta_parts = [p for p in (mc_ver, ldr_disp) if p]
         if meta_parts:
@@ -1837,7 +1703,7 @@ class ModrinthBrowser(QWidget):
             self._target_profile_id = None
         else:
             sel_idx = 0
-            for idx, (pid, pdata) in enumerate(profs.items()):
+            for pid, pdata in profs.items():
                 if not isinstance(pdata, dict):
                     continue
                 self.target_profile_combo.addItem(self._format_target_profile_label(pdata), pid)
@@ -1852,12 +1718,26 @@ class ModrinthBrowser(QWidget):
         if self._target_profile_id and (sync_filters or (moved and self.version_combo.currentData() != "detect")):
             self._apply_profile_filters(self._target_profile_id)
 
+    def _fill_versions(self, _versions=None):
+        """Every release, newest first, after the two fixed entries; the picked one stays selected."""
+        picked = self.version_combo.currentData()
+        versions = DEFAULT_META_PROVIDER.filter_versions()
+        if picked not in ("detect", "all", *versions):  # a profile's snapshot
+            versions.insert(0, picked)
+        self.version_combo.blockSignals(True)
+        while self.version_combo.count() > 2:
+            self.version_combo.removeItem(2)
+        for v in versions:
+            self.version_combo.addItem(tx(f"Version: {v}", f"Sürüm: {v}", self.lang), v)
+        self.version_combo.setCurrentIndex(self.version_combo.findData(picked))
+        self.version_combo.blockSignals(False)
+
     def _apply_profile_filters(self, pid: Optional[str]):
         profs = self._get_window_profiles()
         pdata = profs.get(pid) if pid else None
         if not isinstance(pdata, dict):
             return
-        mc_ver, loader = _extract_profile_meta(pdata, self.window())
+        mc_ver, loader = _extract_profile_meta(pdata)
 
         self.version_combo.blockSignals(True)
         if mc_ver:
@@ -1930,22 +1810,18 @@ class ModrinthBrowser(QWidget):
     def update_source_styles(self):
         if not hasattr(self, "btn_source_modrinth"):
             return
-        theme_key = _resolve_theme_key(self)
-        active_qss = _themed_qss(
-            """
+        active_qss = """
             QPushButton {
                 background-color: #171A2B;
                 color: #F1F5F9;
                 font-family: 'Segoe UI', sans-serif;
                 font-size: 12px;
                 font-weight: 600;
-                border: 1px solid rgba(139, 92, 246, 0.45);
+                border: 1px solid rgba(58, 120, 207, 0.45);
                 border-radius: 6px;
                 padding: 0 12px;
             }
-            """,
-            theme_key,
-        )
+            """
         inactive_qss = """
             QPushButton {
                 background-color: transparent;
@@ -1969,7 +1845,7 @@ class ModrinthBrowser(QWidget):
             self.btn_source_modrinth.setStyleSheet(active_qss)
             self.btn_source_curseforge.setStyleSheet(inactive_qss)
 
-    def on_category_chip_clicked(self, cat_id, btn):
+    def on_category_chip_clicked(self, cat_id):
         if self.current_category == cat_id:
             return
         self.current_category = cat_id
@@ -1979,24 +1855,19 @@ class ModrinthBrowser(QWidget):
     def update_chip_styles(self):
         if not hasattr(self, "category_chips"):
             return
-        theme_key = _resolve_theme_key(self)
-        active_qss = _themed_qss(
-            """
+        active_qss = """
             QPushButton {
                 background-color: #171A2B;
                 color: #F1F5F9;
                 font-family: 'Segoe UI', sans-serif;
                 font-size: 12px;
                 font-weight: 700;
-                border: 1px solid rgba(139, 92, 246, 0.55);
+                border: 1px solid rgba(58, 120, 207, 0.55);
                 border-radius: 8px;
                 padding: 0 12px;
             }
-            """,
-            theme_key,
-        )
-        inactive_qss = _themed_qss(
             """
+        inactive_qss = """
             QPushButton {
                 background-color: #111322;
                 color: #94A3B8;
@@ -2009,12 +1880,10 @@ class ModrinthBrowser(QWidget):
             }
             QPushButton:hover {
                 background-color: #171A2B;
-                border-color: rgba(139, 92, 246, 0.45);
+                border-color: rgba(58, 120, 207, 0.45);
                 color: #F1F5F9;
             }
-            """,
-            theme_key,
-        )
+            """
         for cat_id, btn in self.category_chips:
             btn.setStyleSheet(active_qss if cat_id == self.current_category else inactive_qss)
 
@@ -2172,7 +2041,7 @@ class ModrinthBrowser(QWidget):
 
         _, pdata = self.get_target_profile()
         if isinstance(pdata, dict):
-            _, ldr = _extract_profile_meta(pdata, self.window())
+            _, ldr = _extract_profile_meta(pdata)
             if ldr:
                 return ldr
 
@@ -2209,7 +2078,7 @@ class ModrinthBrowser(QWidget):
 
         _, pdata = self.get_target_profile()
         if isinstance(pdata, dict):
-            ver, _ = _extract_profile_meta(pdata, self.window())
+            ver, _ = _extract_profile_meta(pdata)
             if ver:
                 return ver
 
@@ -2219,13 +2088,7 @@ class ModrinthBrowser(QWidget):
             if not version:
                 return None
             from mc_versions import extract_base_version
-            extracted = extract_base_version(version, default=None)
-            if extracted:
-                return extracted
-            match = re.search(r"(?<![\d\.])(1\.(?:[7-9]|\d{2})(?:\.\d+)?)(?![\d\.])", str(version))
-            if match:
-                return match.group(1)
-            return version
+            return extract_base_version(version, default=version)
         return None
 
     PAGE_SIZE = 24
@@ -2240,14 +2103,11 @@ class ModrinthBrowser(QWidget):
         self.page_bar.setVisible(last > 0)
         if last <= 0:
             return
-        qss = _themed_qss(
-            "QPushButton { background: #111322; color: #94A3B8; border: 1px solid rgba(255, 255, 255, 0.07);"
+        qss = ("QPushButton { background: #111322; color: #94A3B8; border: 1px solid rgba(255, 255, 255, 0.07);"
             " border-radius: 8px; padding: 0 8px; font-family: 'Segoe UI', sans-serif; font-size: 13px; font-weight: 600; }"
-            "QPushButton:hover, QPushButton:focus { border-color: rgba(139, 92, 246, 0.45); color: #F1F5F9; }"
-            "QPushButton:checked { background: #171A2B; color: #F1F5F9; border-color: #A855F7; }"
-            "QPushButton:disabled { color: #3B4256; }",
-            _resolve_theme_key(self),
-        )
+            "QPushButton:hover, QPushButton:focus { border-color: rgba(58, 120, 207, 0.45); color: #F1F5F9; }"
+            "QPushButton:checked { background: #171A2B; color: #F1F5F9; border-color: #5C9DEB; }"
+            "QPushButton:disabled { color: #3B4256; }")
 
         def add(text, page, name):
             btn = QPushButton(text, self.page_bar)
@@ -2345,7 +2205,7 @@ class ModrinthBrowser(QWidget):
             return
 
         cache_key = getattr(sender, "_cache_key", None)
-        if cache_key and results:
+        if cache_key and results and cache_key[0] != "curseforge":  # CurseForge's API terms forbid caching (3.1e)
             if len(_MODRINTH_CACHE) >= 120:
                 first_k = next(iter(_MODRINTH_CACHE), None)
                 if first_k:
@@ -2406,8 +2266,6 @@ class ModrinthBrowser(QWidget):
                     if self.project_type in ("mod", "shader"):
                         data["is_installed"] = is_project_installed(data, installed_tokens, self.project_type)
                 card = CardWidget(data, parent=self.grid_container, lang=getattr(self, "lang", "tr"))
-                if self._active_theme:
-                    card.set_theme(self._active_theme)
                 card.clicked.connect(lambda d=data, c=card: self.on_card_clicked(d, c))
                 if hasattr(card, "update_clicked"):
                     card.update_clicked.connect(self.update_item_requested.emit)

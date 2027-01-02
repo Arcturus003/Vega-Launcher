@@ -1,3 +1,4 @@
+import gzip
 import hashlib
 import json
 import os
@@ -5,8 +6,10 @@ import shutil
 import tempfile
 import unittest
 import zipfile
+from pathlib import Path
 from unittest import mock
 
+from profile_store import long_path
 from server_instance import ServerInstance, ServerProperties, SyncDiff, find_client_only_mods, offline_player_id
 
 
@@ -16,9 +19,9 @@ def _write(path, data, mode="w"):
         f.write(data)
 
 
-def _archive(path, entries):
+def _archive(path, entries, compression=zipfile.ZIP_STORED):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with zipfile.ZipFile(path, "w") as z:
+    with zipfile.ZipFile(path, "w", compression) as z:
         for name, data in entries.items():
             z.writestr(name, data)
 
@@ -168,6 +171,24 @@ class ServerInstanceTests(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(self.server_dir, "kubejs", "startup_scripts", "items.js")))
         self.assertTrue(os.path.exists(os.path.join(self.server_dir, "config", "create.toml")))
         self.assertFalse(self.inst.eula_accepted())
+
+    def test_every_folder_copy_allows_paths_windows_calls_too_long(self):
+        client = os.path.join(self.tmp.name, "client")
+        deep = os.path.join(*["a_long_folder_name_of_a_big_pack"] * 8, "x.json")  # needs the prefix unless Windows is set to allow it
+        for folder in ("config", "mods_sadece_sunucu/kubejs"):
+            _write(long_path(os.path.join(client, folder, deep)), "x")
+        _mod(os.path.join(client, "mods", "iris-1.7.0.jar"))
+        with mock.patch("server_instance.shutil.copytree", wraps=shutil.copytree) as copy:
+            self.inst.import_from_client_profile(client)
+            _write(long_path(os.path.join(client, "tacz", deep)), "x")
+            self.assertEqual(self.inst.add_missing_pack_dirs(client), ["tacz"])
+        for call in copy.call_args_list:
+            self.assertEqual([p for p in map(os.fspath, call.args[:2]) if p != long_path(p)], [])
+        for folder in ("config", "kubejs", "tacz"):
+            self.assertTrue(os.path.isfile(long_path(os.path.join(self.server_dir, folder, deep))), folder)
+        self.assertEqual(os.listdir(os.path.join(self.server_dir, "mods")), [])  # client mods are still left out
+        for folder in (client, self.server_dir):
+            shutil.rmtree(long_path(folder))
 
     def test_sync_mods_from_client(self):
         client = os.path.join(self.tmp.name, "client")
@@ -323,6 +344,75 @@ class ServerInstanceTests(unittest.TestCase):
         os.rename(client + ".old_bak", client + "_gone")
         self.inst.sync_mods_from_client(os.path.dirname(client))
         self.assertEqual(sorted(os.listdir(s_mods)), ["create-1.1.jar", "same.jar", "server-only.jar"])
+
+    def test_a_mod_switched_off_in_the_profile_stays_while_the_world_uses_it(self):
+        client = os.path.join(self.tmp.name, "client")
+        c_mods, s_mods = os.path.join(client, "mods"), os.path.join(self.server_dir, "mods")
+        fabric = lambda name, *needs: {"fabric.mod.json": json.dumps({"id": name, "depends": {n: "*" for n in needs}})}
+        chairs = {**fabric("chairs", "chairlib"), "data/chairs/recipes/chair.json": "{}"}
+        for name, entries in {"chairs-1": chairs, "chairlib": fabric("chairlib"), "chat": fabric("chat"), "jei": fabric("jei")}.items():
+            _archive(os.path.join(c_mods, name + ".jar"), entries)
+        switch = lambda name, off: os.rename(*[os.path.join(c_mods, name + e) for e in ((".jar", ".jar.disabled") if off else (".jar.disabled", ".jar"))])
+        jars = lambda: sorted(n for n in os.listdir(s_mods) if n.endswith(".jar"))
+        self.inst.sync_mods_from_client(client)
+        switch("chairs-1", True)
+        self.inst.sync_mods_from_client(client)
+        self.assertEqual(jars(), ["chairlib.jar", "chat.jar", "jei.jar"])  # nobody has played there yet
+        switch("chairs-1", False)
+        self.inst.sync_mods_from_client(client)
+
+        world = os.path.join(self.server_dir, "world")
+        _write(os.path.join(world, "playerdata", "a.dat"), "x")
+        with gzip.open(os.path.join(world, "level.dat"), "wb") as f:
+            f.write(b"chairs")
+        for name in ("chairs-1", "chairlib", "chat"):
+            switch(name, True)
+        for _ in range(2):  # the next start decides the same
+            diff = self.inst.sync_mods_from_client(client)
+            self.assertEqual(diff.kept, ("chairlib.jar", "chairs-1.jar"))  # with the library it needs
+            self.assertEqual(jars(), ["chairlib.jar", "chairs-1.jar", "jei.jar"])
+            self.assertNotIn("chairs-1.jar.disabled", os.listdir(s_mods))
+        _write(os.path.join(world, "level.dat"), "damaged")
+        self.assertEqual(self.inst.sync_mods_from_client(client).kept, ("chairlib.jar", "chairs-1.jar"))
+
+        new, off = (os.path.join(c_mods, n + ".jar.disabled") for n in ("chairs-2", "chairs-1"))
+        os.rename(off, new)  # updated while it was switched off
+        for _ in range(2):
+            self.assertEqual(self.inst.sync_mods_from_client(client).kept, ("chairlib.jar", "chairs-1.jar"))
+            self.assertEqual(jars(), ["chairlib.jar", "chairs-1.jar", "jei.jar"])
+            self.assertNotIn("chairs-2.jar.disabled", os.listdir(s_mods))
+        os.rename(new, off)
+
+        _archive(os.path.join(c_mods, "chairs-2.jar"), chairs)  # the old version is only switched off
+        self.inst.sync_mods_from_client(client)
+        self.assertEqual(jars(), ["chairlib.jar", "chairs-2.jar", "jei.jar"])
+
+    def test_mod_damaged_in_the_profile_stays_on_the_server(self):
+        client = os.path.join(self.tmp.name, "client")
+        c_mods, s_mods = os.path.join(client, "mods"), os.path.join(self.server_dir, "mods")
+        bodies = {n: {"fabric.mod.json": json.dumps({"id": n, "depends": {"x": "y" * 300}})} for n in ("cut", "inside", "jei")}
+        for name, entries in bodies.items():
+            _archive(os.path.join(c_mods, name + ".jar"), entries, zipfile.ZIP_DEFLATED)
+        everything = ["cut.jar", "inside.jar", "jei.jar"]
+        contents = lambda: {n: Path(s_mods, n).read_bytes() for n in os.listdir(s_mods)}
+        with mock.patch("mod_manager.ModrinthAPI.get_versions_by_hashes", side_effect=ConnectionError):
+            self.inst.sync_mods_from_client(client)
+            self.assertEqual(sorted(os.listdir(s_mods)), everything)
+            before = contents()
+            with open(os.path.join(c_mods, "cut.jar"), "r+b") as f:
+                f.truncate(60)  # a download cut short
+            with open(os.path.join(c_mods, "inside.jar"), "r+b") as f:
+                f.seek(30 + len("fabric.mod.json"))
+                f.write(b"\xff" * 20)
+            for _ in range(2):
+                self.inst.sync_mods_from_client(client)
+                self.assertEqual(contents(), before)
+            _archive(os.path.join(c_mods, "cut.jar"), bodies["cut"], zipfile.ZIP_DEFLATED)  # repaired, still offline
+            self.inst.sync_mods_from_client(client)
+            self.assertEqual(sorted(os.listdir(s_mods)), everything)
+            os.remove(os.path.join(c_mods, "inside.jar"))  # thrown away: gone from the server as before
+            self.inst.sync_mods_from_client(client)
+            self.assertEqual(sorted(os.listdir(s_mods)), ["cut.jar", "jei.jar"])
 
     def test_mod_removed_or_replaced_on_the_server_stays_out(self):
         client = os.path.join(self.tmp.name, "client")
@@ -852,11 +942,37 @@ class OldServerVersionTests(unittest.TestCase):
     def test_log4j_hole(self):
         for mc, loader, log4j, expected in (
                 ("1.12.2", "forge", "2.15.0", False), ("1.12.2", "forge", None, True), ("1.7.10", "forge", "2.0-beta9", True),
-                ("1.20.1", "forge", None, False), ("1.16.5", "fabric", None, False), ("1.16.5", "purpur", None, False)):
+                ("1.17.1", "forge", "2.14.1", True), ("1.17.1", "forge", "2.15.0", False), ("1.18", "forge", "2.14.1", True),
+                ("1.18.1", "forge", "2.17.0", False), ("1.20.1", "forge", None, False), ("1.16.5", "purpur", None, False)):
             inst, d = self._server(mc, loader)
             if log4j:
                 os.makedirs(os.path.join(d, "libraries", "org", "apache", "logging", "log4j", "log4j-core", log4j))
             self.assertEqual(inst.has_log4j_hole(), expected, (mc, loader, log4j))
+
+    def test_log4j_hole_of_old_fabric_loaders(self):
+        for mc, build, expected in (("1.16.5", "0.12.5", True), ("1.16.5", "0.12.11", True), ("1.16.5", "0.12.12", False),
+                                    ("1.17.1", "0.16.10", False), ("1.17.1", None, True), ("1.18.1", "0.12.5", False)):
+            inst, d = self._server(mc, "fabric")
+            with zipfile.ZipFile(os.path.join(d, "server.jar"), "w") as z:
+                z.writestr("install.properties", f"game-version={mc}\n" + (f"fabric-loader-version={build}\n" if build else ""))
+            self.assertEqual(inst.has_log4j_hole(), expected, (mc, build))
+
+    def test_log4j_of_an_engine_used_before_does_not_count(self):
+        for started, left_over, expected in (("2.11.2", "2.15.0", True), ("2.15.0", "2.11.2", False)):
+            core = "libraries/org/apache/logging/log4j/log4j-core/"
+            for new_forge in (False, True):
+                inst, d = self._server("1.17.1" if new_forge else "1.16.5")
+                for version in (started, left_over):
+                    os.makedirs(os.path.join(d, core, version))
+                jar = f"{core}{started}/log4j-core-{started}.jar"
+                if new_forge:
+                    args = "libraries/net/minecraftforge/forge/1.17.1-37.0.1/win_args.txt"
+                    _write(os.path.join(d, args), f"-p a.jar;{jar};b.jar\n--launchTarget forgeserver\n")
+                    _write(os.path.join(d, "run.bat"), f"java @user_jvm_args.txt @{args} %*\npause\n")
+                else:
+                    with zipfile.ZipFile(os.path.join(d, "server.jar"), "w") as z:  # a manifest wraps its long lines
+                        z.writestr("META-INF/MANIFEST.MF", f"Class-Path: libraries/a.jar {jar[:60]}\r\n {jar[60:]} b.jar\r\n")
+                self.assertEqual(inst.has_log4j_hole(), expected, (started, new_forge))
 
 
 if __name__ == "__main__":

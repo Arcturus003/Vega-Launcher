@@ -17,8 +17,11 @@ class TestCopyAssetsReadOnly(unittest.TestCase):
             sample = os.path.join(assets_sub, "a.txt")
             with open(sample, "w", encoding="utf-8") as f:
                 f.write("ok")
+            os.makedirs(os.path.join(tmp, "assets", "screenshots"))  # README pictures stay out of the installer
             with open(os.path.join(tmp, "credentials.json"), "w", encoding="utf-8") as f:
                 f.write("{}")
+            with open(os.path.join(tmp, "vega_icon.ico"), "wb") as f:
+                f.write(b"icon")
 
             # Simulate Windows read-only directory & file attributes
             os.chmod(sample, stat.S_IREAD)
@@ -34,6 +37,9 @@ class TestCopyAssetsReadOnly(unittest.TestCase):
                 internal_root = os.path.join(main_root, "_internal")
                 copied = os.path.join(main_root, "assets", "icons", "a.txt")
                 self.assertTrue(os.path.exists(copied))
+                # desktop shortcuts made by older versions still point to this icon name
+                self.assertTrue(os.path.exists(os.path.join(main_root, "assets", "ender_pearl.ico")))
+                self.assertFalse(os.path.exists(os.path.join(main_root, "assets", "screenshots")))
                 self.assertTrue(os.stat(copied).st_mode & stat.S_IWRITE)
                 self.assertFalse(os.path.exists(os.path.join(internal_root, "assets")))
                 for root in (main_root, internal_root):
@@ -43,6 +49,18 @@ class TestCopyAssetsReadOnly(unittest.TestCase):
                 self.assertFalse(os.path.exists(os.path.join(tmp, "build_out", "main")))
             finally:
                 copy_assets_mod.clear_readonly(os.path.join(tmp, "assets"))
+
+
+class TestPythonLicenses(unittest.TestCase):
+    def test_needed_packages_and_python_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "requirements.txt"), "w", encoding="utf-8") as f:
+                f.write("requests==2.0\n")
+            out = os.path.join(tmp, "out")
+            copy_assets_mod.copy_python_licenses(out, tmp)
+            names = set(os.listdir(out))
+            self.assertLessEqual({"requests", "urllib3", "certifi", "PYTHON-LICENSE.txt"}, names)
+            self.assertNotIn("psutil", names)  # not asked for here
 
 
 class TestReleaseHelperValidation(unittest.TestCase):
@@ -149,6 +167,22 @@ class TestReleaseHelperValidation(unittest.TestCase):
             for d in (main_dir, internal_dir):
                 with open(os.path.join(d, "credentials.json"), "w", encoding="utf-8") as f:
                     f.write("{}")
+
+            # without the libraries' licence texts the bundle is refused
+            with self.assertRaises(FileNotFoundError):
+                release_helper.sanitize_and_audit_bundle(tmp)
+            os.makedirs(os.path.join(main_dir, "licenses", "python", "requests"))
+            for rel in ("THIRD_PARTY_NOTICES.txt", os.path.join("licenses", "LGPL-3.0.txt")):
+                with open(os.path.join(main_dir, rel), "w", encoding="utf-8") as f:
+                    f.write("x")
+
+            # so is the GPL-only Qt part
+            gpl_part = os.path.join(internal_dir, "Qt6VirtualKeyboard.dll")
+            with open(gpl_part, "wb") as f:
+                f.write(b"x")
+            with self.assertRaises(RuntimeError):
+                release_helper.sanitize_and_audit_bundle(tmp)
+            os.remove(gpl_part)
 
             # token.json is stripped automatically and audit passes
             with open(os.path.join(main_dir, "token.json"), "w", encoding="utf-8") as f:

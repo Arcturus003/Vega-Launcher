@@ -7,6 +7,8 @@ import re
 
 from ui_components import safe_open_path, ui_icon, wait_for_backup_on_exit
 from i18n import tx, is_en
+from profile_store import INSTALLING_MARKER, delete_folder
+from server_instance import escape_property, unescape_property
 from sound_manager import ui_sound
 
 _RE_LOADER = re.compile(r'(?:[-_+](fabric|forge|neoforge|quilt)(?:[-_+]|$))', re.IGNORECASE)
@@ -26,7 +28,7 @@ def _format_mod_display_name(filename: str):
         return cached
 
     stem = filename
-    for ext in ('.disabled', '.jar', '.pak', '.zip'):
+    for ext in ('.disabled', '.jar', '.zip'):
         if stem.lower().endswith(ext):
             stem = stem[:-len(ext)]
             
@@ -73,9 +75,7 @@ def _format_mod_display_name(filename: str):
     if mc_ver:
         sub_parts.append(f"MC {mc_ver}")
     if not sub_parts:
-        fn_low = filename.lower()
-        ext_clean = "Pak" if fn_low.endswith(".pak") or ".pak." in fn_low else "Mod"
-        sub_parts.append(ext_clean)
+        sub_parts.append("Mod")
     res = (title, " · ".join(sub_parts))
     _FORMAT_NAME_CACHE[filename] = res
     return res
@@ -207,6 +207,7 @@ class ModMetadataThread(QThread):
                     _META_CACHE[key] = mod_metadata.fast_display_name(fn)
             out[_mod_key(fn)] = _META_CACHE[key]
         self.names_ready.emit(self.gen, out)
+        mod_metadata.JAR_FACTS.save()
 
 
 class ModUpdateCheckThread(QThread):
@@ -220,6 +221,7 @@ class ModUpdateCheckThread(QThread):
 
     def run(self):
         from mod_manager import find_mod_update_files
+        from mod_metadata import JAR_FACTS
         try:
             result = find_mod_update_files(self.mods_dir, self.filenames, self.loader, self.mc_version,
                                       is_cancelled=self.isInterruptionRequested)
@@ -227,6 +229,7 @@ class ModUpdateCheckThread(QThread):
             return  # offline or API error: the chip simply stays hidden
         if not self.isInterruptionRequested():
             self.updates_ready.emit(self.gen, result)
+        JAR_FACTS.save()
 
 
 _UPDATE_CACHE: dict = {}
@@ -310,7 +313,7 @@ def _match_canonical_mod_id(mod_id: str = "", filename: str = "", name: str = ""
         return mid
     for raw in (filename or "", name or ""):
         stem = _RE_LEADING_TAGS.sub("", raw.strip()).lower()
-        for ext in (".disabled", ".jar", ".pak", ".zip"):
+        for ext in (".disabled", ".jar", ".zip"):
             if stem.endswith(ext):
                 stem = stem[:-len(ext)]
         if stem in _CONFLICT_ADJ:
@@ -394,11 +397,34 @@ def read_enabled_resource_packs(options_path: str, legacy: bool = False) -> set[
     return set()
 
 
+def _replace_text(path: str, text: str) -> None:
+    """Write a game settings file in one step; surrogateescape keeps bytes of old Windows code pages."""
+    import tempfile
+    parent_dir = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent_dir, exist_ok=True)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w", encoding="utf-8", errors="surrogateescape", dir=parent_dir, prefix=".vega_", suffix=".tmp", delete=False, newline=""
+        ) as tf:
+            tmp_path = tf.name
+            tf.write(text)
+            tf.flush()
+            os.fsync(tf.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+        raise
+
+
 def set_resource_pack_enabled(options_path: str, pack_name: str, enabled: bool, legacy: bool = False) -> list[str]:
     """Atomically add/remove 'file/<pack_name>' (`legacy`: the bare name, before 1.13) in options.txt without touching other lines.
     surrogateescape: old versions write the Windows code page, and those bytes must come back out unchanged."""
     import json
-    import tempfile
 
     token = pack_name if legacy else f"file/{pack_name}"
     lines: list[str] = []
@@ -434,25 +460,7 @@ def set_resource_pack_enabled(options_path: str, pack_name: str, enabled: bool, 
             lines[-1] += "\n"
         lines.append(encoded + "\n")
 
-    parent_dir = os.path.dirname(os.path.abspath(options_path))
-    os.makedirs(parent_dir, exist_ok=True)
-    tmp_path = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            "w", encoding="utf-8", errors="surrogateescape", dir=parent_dir, prefix=".options_", suffix=".tmp", delete=False, newline=""
-        ) as tf:
-            tmp_path = tf.name
-            tf.write("".join(lines))
-            tf.flush()
-            os.fsync(tf.fileno())
-        os.replace(tmp_path, options_path)
-    except Exception:
-        if tmp_path and os.path.exists(tmp_path):
-            try:
-                os.remove(tmp_path)
-            except OSError:
-                pass
-        raise
+    _replace_text(options_path, "".join(lines))
     return packs
 
 
@@ -460,6 +468,7 @@ _INACTIVE_SHADER_VALUES = {"", "off", "(off)", "(internal)"}
 
 
 def _parse_kv_file(path: str) -> dict[str, str]:
+    """A Java .properties file: Iris writes "ş" in a shader's name as "\\u015F"."""
     values: dict[str, str] = {}
     if not path or not os.path.isfile(path):
         return values
@@ -470,15 +479,13 @@ def _parse_kv_file(path: str) -> dict[str, str]:
                 if not stripped or stripped.startswith(("#", "!")) or "=" not in line:
                     continue
                 k, v = line.split("=", 1)
-                values[k.strip()] = v.strip()
+                values[k.strip()] = unescape_property(v.strip())
     except OSError:
         pass
     return values
 
 
-def _update_kv_file(path: str, updates: dict[str, str], prefix: str = ".shader_") -> None:
-    import tempfile
-
+def _update_kv_file(path: str, updates: dict[str, str]) -> None:
     lines: list[str] = []
     if os.path.isfile(path):
         with open(path, "r", encoding="utf-8", errors="surrogateescape") as f:
@@ -492,34 +499,16 @@ def _update_kv_file(path: str, updates: dict[str, str], prefix: str = ".shader_"
         key = line.split("=", 1)[0].strip()
         if key in updates:
             eol = "\r\n" if line.endswith("\r\n") else ("\n" if line.endswith("\n") else "")
-            lines[idx] = f"{key}={updates[key]}{eol}"
+            lines[idx] = f"{key}={escape_property(updates[key])}{eol}"
             seen.add(key)
 
     for key, val in updates.items():
         if key not in seen:
             if lines and not lines[-1].endswith(("\n", "\r")):
                 lines[-1] += "\n"
-            lines.append(f"{key}={val}\n")
+            lines.append(f"{key}={escape_property(val)}\n")
 
-    parent_dir = os.path.dirname(os.path.abspath(path))
-    os.makedirs(parent_dir, exist_ok=True)
-    tmp_path = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            "w", encoding="utf-8", errors="surrogateescape", dir=parent_dir, prefix=prefix, suffix=".tmp", delete=False, newline=""
-        ) as tf:
-            tmp_path = tf.name
-            tf.write("".join(lines))
-            tf.flush()
-            os.fsync(tf.fileno())
-        os.replace(tmp_path, path)
-    except Exception:
-        if tmp_path and os.path.exists(tmp_path):
-            try:
-                os.remove(tmp_path)
-            except OSError:
-                pass
-        raise
+    _replace_text(path, "".join(lines))
 
 
 def read_active_shader(profile_root: str, optifine: bool = False) -> str | None:
@@ -549,12 +538,12 @@ def set_active_shader(profile_root: str, shader_name: str | None, optifine: bool
     iris_path = os.path.join(profile_root, "config", "iris.properties")
     optifine_path = os.path.join(profile_root, "optionsshaders.txt")
     if optifine or (os.path.isfile(optifine_path) and not os.path.isfile(iris_path)):
-        _update_kv_file(optifine_path, {"shaderPack": shader_name or "OFF"}, prefix=".optionsshaders_")
+        _update_kv_file(optifine_path, {"shaderPack": shader_name or "OFF"})
         return optifine_path
     if shader_name:
-        _update_kv_file(iris_path, {"shaderPack": shader_name, "enableShaders": "true"}, prefix=".iris_")
+        _update_kv_file(iris_path, {"shaderPack": shader_name, "enableShaders": "true"})
     else:
-        _update_kv_file(iris_path, {"enableShaders": "false"}, prefix=".iris_")
+        _update_kv_file(iris_path, {"enableShaders": "false"})
     return iris_path
 
 
@@ -572,7 +561,7 @@ def _format_size(num_bytes: int) -> str:
 _TRASH_ICON_CACHE = None
 
 
-def _hex_to_rgb(hex_color: str, default=(168, 85, 247)):
+def _hex_to_rgb(hex_color: str, default=(92, 157, 235)):
     h = (hex_color or "").lstrip("#")
     if len(h) == 6:
         try:
@@ -582,22 +571,22 @@ def _hex_to_rgb(hex_color: str, default=(168, 85, 247)):
     return default
 
 
-def _theme_tokens(theme_key: str) -> dict:
+def _theme_tokens() -> dict:
     try:
         import theme_manager
-        t = theme_manager.get_theme(theme_key or "electric_amethyst")
+        t = theme_manager.THEME
     except Exception:
         t = {}
-    r, g, b = t.get("rgb", (139, 92, 246))
-    prim_light = t.get("primary_light", "#A855F7")
+    r, g, b = t.get("rgb", (58, 120, 207))
+    prim_light = t.get("primary_light", "#5C9DEB")
     lr, lg, lb = _hex_to_rgb(prim_light)
     return {
         "r": r, "g": g, "b": b,
         "lr": lr, "lg": lg, "lb": lb,
-        "primary": t.get("primary", "#8B5CF6"),
+        "primary": t.get("primary", "#3A78CF"),
         "primary_light": prim_light,
-        "pressed": t.get("pressed", "#6D28D9"),
-        "glow": t.get("glow", "#C084FC"),
+        "pressed": t.get("pressed", "#24519A"),
+        "glow": t.get("glow", "#8CC4F5"),
         "tint": t.get("text_tint", "#FFFFFF"),
     }
 
@@ -737,10 +726,10 @@ MOD_ROW_QSS = """
         """
 
 
-def mod_list_theme_qss(theme_key: str) -> str:
-    """Theme-coloured mod list rules. The main window appends these to its own stylesheet so a theme
-    switch restyles the 300+ mod rows once; a per-list or per-row setStyleSheet restyled them again."""
-    tok = _theme_tokens(theme_key)
+def mod_list_qss() -> str:
+    """Mod list rules. The main window appends these to its own stylesheet, so the 300+ mod rows are
+    styled once; a per-list or per-row setStyleSheet styled them again."""
+    tok = _theme_tokens()
     r, g, b = tok["r"], tok["g"], tok["b"]
     prim_light = tok["primary_light"]
     primary = tok["primary"]
@@ -764,8 +753,29 @@ def mod_list_theme_qss(theme_key: str) -> str:
 {btn1}[state="on"]:pressed, {btn2}[state="on"]:pressed, {btn3}[state="on"]:pressed {{ background-color: {pressed}; border: 1px solid {pressed}; }}
 {btn1}[state="off"], {btn2}[state="off"], {btn3}[state="off"] {{ {toggle_base} background-color: #0D0E18; color: transparent; border: 1.5px solid rgba(255, 255, 255, 0.22); }}
 {btn1}[state="off"]:hover, {btn2}[state="off"]:hover, {btn3}[state="off"]:hover {{ background-color: rgba({r}, {g}, {b}, 0.12); border: 1.5px solid {prim_light}; }}
-{btn1}[state="off"]:pressed, {btn2}[state="off"]:pressed, {btn3}[state="off"]:pressed {{ background-color: #121022; }}
+{btn1}[state="off"]:pressed, {btn2}[state="off"]:pressed, {btn3}[state="off"]:pressed {{ background-color: #0f1524; }}
 """
+
+
+def _add_row_buttons(row, layout, on_toggle, on_delete):
+    """The last two columns of a list row: row.toggle_btn (18x18, like a checkbox) and row.del_btn."""
+    row.toggle_btn, row.del_btn = QPushButton(), QPushButton()
+    row.toggle_btn.setObjectName("ModToggleBtn")
+    row.toggle_btn.setFixedSize(18, 18)
+    row.del_btn.setObjectName("ModDelBtn")
+    row.del_btn.setIcon(_trash_icon())
+    row.del_btn.setIconSize(QSize(14, 14))
+    row.del_btn.setFixedSize(26, 26)
+    for btn, width, action in ((row.toggle_btn, _COL_ACTIVE_W, on_toggle), (row.del_btn, _COL_DEL_W, on_delete)):
+        btn.setCursor(Qt.PointingHandCursor)
+        btn.clicked.connect(lambda checked=False, action=action: action())
+        wrap = QWidget()
+        wrap.setFixedWidth(width)
+        lay = QHBoxLayout(wrap)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setAlignment(Qt.AlignCenter)
+        lay.addWidget(btn)
+        layout.addWidget(wrap, 0)
 
 
 class ModItemWidget(QWidget):
@@ -842,38 +852,8 @@ class ModItemWidget(QWidget):
         status_lay.addStretch(1)
         layout.addWidget(status_wrap, 0)
 
-        # AKTİF column: centered 18x18 checkbox-style toggle
-        active_wrap = QWidget()
-        active_wrap.setFixedWidth(_COL_ACTIVE_W)
-        active_lay = QHBoxLayout(active_wrap)
-        active_lay.setContentsMargins(0, 0, 0, 0)
-        active_lay.setAlignment(Qt.AlignCenter)
-
-        self.toggle_btn = QPushButton()
-        self.toggle_btn.setObjectName("ModToggleBtn")
-        self.toggle_btn.setFixedSize(18, 18)
-        self.toggle_btn.setCursor(Qt.PointingHandCursor)
-        self.toggle_btn.clicked.connect(lambda checked=False: self.toggle_mod())
-        active_lay.addWidget(self.toggle_btn)
-        layout.addWidget(active_wrap, 0)
-
-        # Delete button at end of row
-        del_wrap = QWidget()
-        del_wrap.setFixedWidth(_COL_DEL_W)
-        del_lay = QHBoxLayout(del_wrap)
-        del_lay.setContentsMargins(0, 0, 0, 0)
-        del_lay.setAlignment(Qt.AlignCenter)
-
-        self.del_btn = QPushButton()
-        self.del_btn.setObjectName("ModDelBtn")
-        self.del_btn.setIcon(_trash_icon())
-        self.del_btn.setIconSize(QSize(14, 14))
-        self.del_btn.setFixedSize(26, 26)
-        self.del_btn.setCursor(Qt.PointingHandCursor)
+        _add_row_buttons(self, layout, self.toggle_mod, self.delete_mod)
         self.del_btn.setToolTip(tx("Delete Mod", "Modu Sil", self.lang))
-        self.del_btn.clicked.connect(lambda checked=False: self.delete_mod())
-        del_lay.addWidget(self.del_btn)
-        layout.addWidget(del_wrap, 0)
 
         self.apply_display_name(self.title_text, self.subtitle_text, self.unknown)  # also sets toggle & status
 
@@ -1051,35 +1031,7 @@ class _PackItemWidget(QWidget):
         status_lay.addStretch(1)
         layout.addWidget(status_wrap, 0)
 
-        # AKTİF column: centered 18x18 checkbox-style toggle
-        active_wrap = QWidget()
-        active_wrap.setFixedWidth(_COL_ACTIVE_W)
-        active_lay = QHBoxLayout(active_wrap)
-        active_lay.setContentsMargins(0, 0, 0, 0)
-        active_lay.setAlignment(Qt.AlignCenter)
-        self.toggle_btn = QPushButton()
-        self.toggle_btn.setObjectName("ModToggleBtn")
-        self.toggle_btn.setFixedSize(18, 18)
-        self.toggle_btn.setCursor(Qt.PointingHandCursor)
-        self.toggle_btn.clicked.connect(lambda checked=False: self.toggle())
-        active_lay.addWidget(self.toggle_btn)
-        layout.addWidget(active_wrap, 0)
-
-        # Delete button at end of row
-        del_wrap = QWidget()
-        del_wrap.setFixedWidth(_COL_DEL_W)
-        del_lay = QHBoxLayout(del_wrap)
-        del_lay.setContentsMargins(0, 0, 0, 0)
-        del_lay.setAlignment(Qt.AlignCenter)
-        self.del_btn = QPushButton()
-        self.del_btn.setObjectName("ModDelBtn")
-        self.del_btn.setIcon(_trash_icon())
-        self.del_btn.setIconSize(QSize(14, 14))
-        self.del_btn.setFixedSize(26, 26)
-        self.del_btn.setCursor(Qt.PointingHandCursor)
-        self.del_btn.clicked.connect(lambda checked=False: self.delete())
-        del_lay.addWidget(self.del_btn)
-        layout.addWidget(del_wrap, 0)
+        _add_row_buttons(self, layout, self.toggle, self.delete)
 
         self.set_language(lang)
 
@@ -1264,11 +1216,8 @@ class InstalledModsPanel(QWidget):
         self.main_window = None
         self.lang = "tr"
         self._mod_load_gen = 0
-        self._pending_mods = []
-        self._pending_idx = 0
         self._last_dir_mtime = -1
         self._last_loaded_count = -1
-        self._is_batch_loading = False
         self._world_scanner_thread = None
 
         from PySide6.QtWidgets import QStackedWidget, QPlainTextEdit
@@ -1337,8 +1286,8 @@ class InstalledModsPanel(QWidget):
         self.sub_stack = QStackedWidget()
         layout.addWidget(self.sub_stack, 1)
 
-        list_style = "QListWidget { background-color: #0D0E18; border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px; outline: none; font-family: 'Segoe UI', sans-serif; } QListWidget::item { border-bottom: 1px solid rgba(255, 255, 255, 0.05); padding: 8px; color: #F1F5F9; } QListWidget::item:selected { background-color: #171A2B; color: #FFFFFF; border: 1px solid #A855F7; }"
-        btn_style = "QPushButton { background-color: #171A2B; color: #CBD5E1; border: 1px solid rgba(255, 255, 255, 0.10); border-radius: 8px; padding: 6px 12px; font-family: 'Segoe UI', sans-serif; font-size: 11px; font-weight: 600; } QPushButton:hover { background-color: #1E2235; border: 1px solid rgba(168, 85, 247, 0.45); color: #FFFFFF; } QPushButton:pressed { background-color: #121422; }"
+        list_style = "QListWidget { background-color: #0D0E18; border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px; outline: none; font-family: 'Segoe UI', sans-serif; } QListWidget::item { border-bottom: 1px solid rgba(255, 255, 255, 0.05); padding: 8px; color: #F1F5F9; } QListWidget::item:selected { background-color: #171A2B; color: #FFFFFF; border: 1px solid #5C9DEB; }"
+        btn_style = "QPushButton { background-color: #171A2B; color: #CBD5E1; border: 1px solid rgba(255, 255, 255, 0.10); border-radius: 8px; padding: 6px 12px; font-family: 'Segoe UI', sans-serif; font-size: 11px; font-weight: 600; } QPushButton:hover { background-color: #1E2235; border: 1px solid rgba(92, 157, 235, 0.45); color: #FFFFFF; } QPushButton:pressed { background-color: #121422; }"
 
         # Page 0: Mods
         mods_page = QWidget()
@@ -1447,7 +1396,7 @@ class InstalledModsPanel(QWidget):
         table_wrap.addWidget(self.mod_table_header)
 
         self.mod_list = QListWidget()
-        self.mod_list.setObjectName("InstalledModList")  # themed by mod_list_theme_qss on the main window
+        self.mod_list.setObjectName("InstalledModList")  # styled by mod_list_qss on the main window
         self.mod_list.setStyleSheet(MOD_ROW_QSS)
         self.mod_list.verticalScrollBar().valueChanged.connect(lambda _v=0: self._schedule_materialize())
         self.mod_list.viewport().installEventFilter(self)
@@ -1665,19 +1614,8 @@ class InstalledModsPanel(QWidget):
         self._style_sub_tabs()
         self.switch_sub_tab(0)
 
-    def _resolve_theme_key(self) -> str:
-        theme_key = getattr(self, "_active_theme", None)
-        if not theme_key:
-            try:
-                win = self.window()
-                if win and hasattr(win, "settings") and isinstance(win.settings, dict):
-                    theme_key = win.settings.get("theme", "electric_amethyst")
-            except Exception:
-                theme_key = "electric_amethyst"
-        return theme_key or "electric_amethyst"
-
-    def _style_sub_tabs(self, theme_key=None):
-        tok = _theme_tokens(theme_key or self._resolve_theme_key())
+    def _style_sub_tabs(self):
+        tok = _theme_tokens()
         lr, lg, lb = tok["lr"], tok["lg"], tok["lb"]
         self.sub_tab_group.setStyleSheet(f"""
             QFrame#SubTabGroup {{
@@ -1733,8 +1671,8 @@ class InstalledModsPanel(QWidget):
             }}
         """)
 
-    def _style_search_and_chips(self, theme_key=None):
-        tok = _theme_tokens(theme_key or self._resolve_theme_key())
+    def _style_search_and_chips(self):
+        tok = _theme_tokens()
         prim_light = tok["primary_light"]
         if hasattr(self, "mod_search_input"):
             self.mod_search_input.setStyleSheet(f"""
@@ -1793,12 +1731,11 @@ class InstalledModsPanel(QWidget):
         elif index == 5:
             self.refresh_logs()
 
-    def set_theme(self, theme_key: str):
-        self._active_theme = theme_key
-        self._style_sub_tabs(theme_key)
-        self._style_search_and_chips(theme_key)
+    def apply_accent(self):
+        self._style_sub_tabs()
+        self._style_search_and_chips()
         try:
-            tok = _theme_tokens(theme_key)
+            tok = _theme_tokens()
             lr, lg, lb = tok["lr"], tok["lg"], tok["lb"]
             prim_light = tok["primary_light"]
             tint = tok["tint"]
@@ -1898,7 +1835,6 @@ class InstalledModsPanel(QWidget):
 
     def open_engine_installer(self):
         if not self.pdata or not self.pid or not self.main_window:
-            from PySide6.QtWidgets import QMessageBox
             QMessageBox.information(
                 self,
                 tx("Info", "Bilgi"),
@@ -1913,8 +1849,7 @@ class InstalledModsPanel(QWidget):
         dir_mtime = os.path.getmtime(mods_dir) if mods_dir and os.path.exists(mods_dir) else 0
         loaded_count = getattr(self, "_last_loaded_count", -1)
         loaded_matches = (
-            getattr(self, "_is_batch_loading", False)
-            or (loaded_count == 0 and self.mod_list.count() == 1)
+            (loaded_count == 0 and self.mod_list.count() == 1)
             or (loaded_count > 0 and loaded_count == self.mod_list.count())
         )
         if (
@@ -1928,7 +1863,6 @@ class InstalledModsPanel(QWidget):
             return
 
         self._mod_load_gen = getattr(self, "_mod_load_gen", 0) + 1
-        self._is_batch_loading = False
         self._last_loaded_count = -1
         self.current_dir = mods_dir
         self.pdata = pdata
@@ -1959,7 +1893,7 @@ class InstalledModsPanel(QWidget):
         self._filter_mods()
 
     def _style_filter_chips(self):
-        tok = _theme_tokens(self._resolve_theme_key())
+        tok = _theme_tokens()
         prim_light = tok["primary_light"]
         if hasattr(self, "update_all_btn"):
             self.update_all_btn.setStyleSheet(
@@ -2014,6 +1948,10 @@ class InstalledModsPanel(QWidget):
     def _update_all_mods(self):
         files = dict(getattr(self, "_update_files", {}))
         if not files or not self.current_dir or _thread_alive(getattr(self, "_apply_thread", None)):
+            return
+        if getattr(self.window(), "_is_game_running", False) is True or getattr(self.window(), "_is_launching", False) is True:
+            QMessageBox.information(self, tx("Game Running", "Oyun Çalışıyor"),
+                                    tx("Close the game first, then update the mods.", "Önce oyunu kapat, sonra modları güncelle."))
             return
         download_busy = getattr(self.window(), "_download_busy", None)
         if download_busy and download_busy():  # a pack update replaces the same mods folder
@@ -2096,9 +2034,8 @@ class InstalledModsPanel(QWidget):
             item.setHidden(not matches)
             if matches:
                 visible_count += 1
-        total_expected = len(getattr(self, "_pending_mods", [])) if getattr(self, "_pending_mods", None) else total_count
-        self._update_mod_count_label(visible_count, total_expected)
-        self._refresh_filter_counts(total_expected, disabled_count, update_count)
+        self._update_mod_count_label(visible_count, total_count)
+        self._refresh_filter_counts(total_count, disabled_count, update_count)
         self._schedule_materialize()
 
     def _row_widget(self, item):
@@ -2159,47 +2096,46 @@ class InstalledModsPanel(QWidget):
         self._mod_load_gen = getattr(self, "_mod_load_gen", 0) + 1
         gen = self._mod_load_gen
         self.mod_list.clear()
-        empty_txt = tx("No mods installed in this profile.", "Bu profilde henüz mod yok.", self.lang)
-        if not self.current_dir or not os.path.exists(self.current_dir):
-            self._last_loaded_count = 0
-            self._is_batch_loading = False
-            self._pending_mods = []
-            self._updates = {}
-            self._update_files = {}
-            self._conflicts = {}
-            item = QListWidgetItem(empty_txt)
-            item.setTextAlignment(Qt.AlignCenter)
-            item.setFlags(Qt.NoItemFlags)
-            self.mod_list.addItem(item)
-            self._update_mod_count_label(0, 0)
-            self._refresh_filter_counts(0, 0, 0)
-            return
-            
-        mods = [f for f in os.listdir(self.current_dir) if f.lower().endswith((".jar", ".jar.disabled", ".pak", ".pak.disabled"))]
-        
-        if not mods:
-            self._last_loaded_count = 0
-            self._is_batch_loading = False
-            self._pending_mods = []
-            self._updates = {}
-            self._update_files = {}
-            self._conflicts = {}
-            item = QListWidgetItem(empty_txt)
-            item.setTextAlignment(Qt.AlignCenter)
-            item.setFlags(Qt.NoItemFlags)
-            self.mod_list.addItem(item)
-            self._update_mod_count_label(0, 0)
-            self._refresh_filter_counts(0, 0, 0)
-            return
-            
-        mods.sort()
-        self._pending_mods = mods
-        self._pending_idx = 0
+        mods = []
+        if self.current_dir and os.path.exists(self.current_dir):
+            mods = sorted(f for f in os.listdir(self.current_dir) if f.lower().endswith((".jar", ".jar.disabled")))
         self._last_loaded_count = len(mods)
-        self._is_batch_loading = True
+
+        if not mods:
+            self._updates = {}
+            self._update_files = {}
+            self._conflicts = {}
+            item = QListWidgetItem(tx("No mods installed in this profile.", "Bu profilde henüz mod yok.", self.lang))
+            item.setTextAlignment(Qt.AlignCenter)
+            item.setFlags(Qt.NoItemFlags)
+            self.mod_list.addItem(item)
+            self._update_mod_count_label(0, 0)
+            self._refresh_filter_counts(0, 0, 0)
+            return
+
         self._names = {}
         self._interrupt_workers()  # results of older runs are dropped by gen anyway; stop their disk/network work
-        self._load_mod_batch(gen, initial=True)  # starts the workers once the last row is built
+        # Items are cheap; the heavy row widgets are built lazily for visible rows (_materialize_visible),
+        # so the whole list is created in one pass whatever the jar count.
+        from mod_metadata import fast_display_name
+        self.mod_list.setUpdatesEnabled(False)
+        self.mod_list.blockSignals(True)
+        try:
+            for mod in mods:
+                path = os.path.join(self.current_dir, mod)
+                display_fn = mod[:-9] if mod.lower().endswith(".disabled") else mod
+                title, subtitle, _unknown = fast_display_name(display_fn)
+                item = QListWidgetItem(self.mod_list)
+                item.setSizeHint(QSize(100, _MOD_ROW_HEIGHT))
+                item.setData(MOD_PATH_ROLE, path)
+                item.setData(Qt.UserRole, f"{title} {subtitle} {mod}".lower())
+                self._apply_name_to_item(item)
+        finally:
+            self.mod_list.blockSignals(False)
+            self.mod_list.setUpdatesEnabled(True)
+        self._recompute_conflicts()
+        self._filter_mods()  # one pass: search + chip filter, counts; schedules the visible rows
+        self._start_mod_workers(mods, gen)
 
     def _start_mod_workers(self, mods, gen):
         # Started only after the rows exist: running them alongside row building made the GUI thread
@@ -2224,9 +2160,9 @@ class InstalledModsPanel(QWidget):
         self._update_files = {}
         pdata = getattr(self, "pdata", None)
         if not pdata:
-            return  # Dungeons / no profile: nothing to check against Modrinth
+            return  # no profile: nothing to check against Modrinth
         loader, mc_version = self._profile_target()
-        cache_key = (self.current_dir, os.path.getmtime(self.current_dir))  # read now: a deleted mod changed it
+        cache_key = (self.current_dir, os.path.getmtime(self.current_dir), loader, mc_version)  # read now: a deleted mod changed it
         if cache_key in _UPDATE_CACHE:
             self._update_cache_key = None
             self._on_updates_ready(gen, _UPDATE_CACHE[cache_key])
@@ -2328,34 +2264,6 @@ class InstalledModsPanel(QWidget):
         if name:
             w.apply_display_name(*name)
 
-    def _load_mod_batch(self, gen, initial=False):
-        if getattr(self, "_mod_load_gen", 0) != gen:
-            return
-        # Items are cheap; the heavy row widgets are built lazily for visible rows (_materialize_visible),
-        # so the whole list is created in one pass whatever the jar count.
-        from mod_metadata import fast_display_name
-        self.mod_list.setUpdatesEnabled(False)
-        self.mod_list.blockSignals(True)
-        try:
-            for mod in self._pending_mods[self._pending_idx:]:
-                path = os.path.join(self.current_dir, mod)
-                display_fn = mod[:-9] if mod.lower().endswith(".disabled") else mod
-                title, subtitle, _unknown = fast_display_name(display_fn)
-                item = QListWidgetItem(self.mod_list)
-                item.setSizeHint(QSize(100, _MOD_ROW_HEIGHT))
-                item.setData(MOD_PATH_ROLE, path)
-                item.setData(Qt.UserRole, f"{title} {subtitle} {mod}".lower())
-                self._apply_name_to_item(item)
-        finally:
-            self.mod_list.blockSignals(False)
-            self.mod_list.setUpdatesEnabled(True)
-        self._pending_idx = len(self._pending_mods)
-        self._last_loaded_count = len(self._pending_mods)
-        self._is_batch_loading = False
-        self._recompute_conflicts()
-        self._filter_mods()  # one pass: search + chip filter, counts; schedules the visible rows
-        self._start_mod_workers(self._pending_mods, gen)
-
     def _legacy_resource_packs(self) -> bool:
         """Minecraft before 1.13 writes pack names to options.txt without "file/"."""
         from mc_versions import parse_mc_semver
@@ -2397,7 +2305,7 @@ class InstalledModsPanel(QWidget):
 
     def refresh_resource_packs(self):
         self.rp_list.clear()
-        rp_dir, options_path, entries = self._scan_resource_packs()
+        _, options_path, entries = self._scan_resource_packs()
         self._update_rp_count_badge(len(entries))
         if not entries:
             empty_txt = tx(
@@ -2422,7 +2330,7 @@ class InstalledModsPanel(QWidget):
         root = self._get_profile_root()
         if not root:
             return
-        mods_dir = self.current_dir or os.path.join(root, "mods")  # Dungeons uses Paks/~mods
+        mods_dir = self.current_dir or os.path.join(root, "mods")
         try:
             os.makedirs(mods_dir, exist_ok=True)
         except OSError:
@@ -2526,7 +2434,8 @@ class InstalledModsPanel(QWidget):
             item.setFlags(Qt.NoItemFlags)
             self.world_list.addItem(item)
             return
-        worlds = [d for d in os.listdir(saves_dir) if os.path.isdir(os.path.join(saves_dir, d))]
+        worlds = [d for d in os.listdir(saves_dir) if os.path.isdir(os.path.join(saves_dir, d))
+                  and not os.path.exists(os.path.join(saves_dir, d, INSTALLING_MARKER))]  # leftover of a delete
         if not worlds:
             item = QListWidgetItem(tx("No saved worlds found.", "Bu profilde henüz kayıtlı dünya yok."))
             item.setTextAlignment(Qt.AlignCenter)
@@ -2638,7 +2547,6 @@ class InstalledModsPanel(QWidget):
 
     def delete_selected_world(self):
         from backup_manager import is_world_dir_locked
-        from profile_store import delete_folder
         item = self.world_list.currentItem()
         w_path = item.data(Qt.UserRole) if item else None
         if not w_path or not os.path.exists(w_path):
@@ -2754,7 +2662,6 @@ class InstalledModsPanel(QWidget):
 
     def copy_selected_screenshot(self):
         from PySide6.QtWidgets import QApplication
-        from PySide6.QtGui import QImage
         item = self.shot_list.currentItem()
         fpath = item.data(Qt.UserRole) if item else None
         if not fpath or not os.path.exists(fpath):

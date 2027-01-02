@@ -8,7 +8,7 @@ from typing import Optional
 
 @dataclass(frozen=True)
 class ConsoleEvent:
-    event_type: str  # "online", "stopping", "world_saved", "player_joined", "player_left", "tunnel_detected", "claim_url", "playit_ip", "start_failed"
+    event_type: str  # "online", "stopping", "player_joined", "player_left", "tunnel_detected", "claim_url", "playit_ip", "start_failed"
     data: Optional[str] = None
     raw: str = ""
 
@@ -29,6 +29,9 @@ class ServerConsoleParser:
     RE_CHAT = re.compile(r'<\w+>|\*\s+\w+')
     # "[time] [thread/INFO] (logger):" in front of the message itself
     RE_LOG_PREFIX = re.compile(r'^(?:\[[^\]]*\]\s*)*(?:\([^)]*\)\s*)?:?\s*')
+    # The server's own save lines, whole and right after the log prefix: a player's text has their name in between
+    RE_SAVED = re.compile(r'(?:\[[^\]]*\]\s*)*\[[^\]]*INFO\]\s*(?:\[[^\]]*\])?:\s+'
+                          r'(?:Saved the (?:game|world)|(?:ThreadedAnvilChunkStorage: )?All dimensions are saved)')
     # The server's own line, or "[Bob: Stopping the server]" after an in-game /stop
     RE_STOPPING = re.compile(r'(?:\[[^\]:]+: )?Stopping (?:the )?server')
     # NeoForge/Forge loggers print the mod id with an underscore: [playit_companion/]
@@ -98,7 +101,7 @@ class ServerConsoleParser:
         write anything there, so it must never drive the launcher."""
         if self.RE_CHAT.search(line):
             return True
-        if not self._players:
+        if not self._players or self.RE_SAVED.fullmatch(line.strip()):  # a player may be called "All" or "Saved"
             return False
         message = self.RE_LOG_PREFIX.sub("", line.strip(), count=1)
         return any(re.search(rf"\b{re.escape(p)}\b", message) for p in self._players)
@@ -155,11 +158,7 @@ class ServerConsoleParser:
         if self.RE_STOPPING.match(message):
             events.append(ConsoleEvent(event_type="stopping", raw=clean))
 
-        # 3. World / Chunk save completion (safe to kill hung background mod threads)
-        if not is_player_text and ("All chunks are saved" in clean or "All dimensions are saved" in clean):
-            events.append(ConsoleEvent(event_type="world_saved", raw=clean))
-
-        # 4. Player Join / Leave detection
+        # 3. Player Join / Leave detection
         join_m = self.RE_PLAYER_JOIN.match(message)
         if join_m:
             self._players.add(join_m.group(1))
@@ -170,13 +169,13 @@ class ServerConsoleParser:
                 self._players.discard(leave_m.group(1))
                 events.append(ConsoleEvent(event_type="player_left", data=leave_m.group(1), raw=clean))
 
-        # 5. Tunnel address detection (joinmc.link, ply.gg, etc.)
+        # 4. Tunnel address detection (joinmc.link, ply.gg, etc.)
         if not is_player_text and (".gl.joinmc.link" in clean or ".ply.gg" in clean):
             m_tunnel = self.RE_TUNNEL.search(clean)
             if m_tunnel:
                 events.append(ConsoleEvent(event_type="tunnel_detected", data=m_tunnel.group(1), raw=clean))
 
-        # 6. Playit.gg companion link & IP detection
+        # 5. Playit.gg companion link & IP detection
         has_playit_tag = bool(self.RE_PLAYIT_TAG.search(clean) or self.RE_PLAYIT_AGENT_MSG.search(clean))
 
         if not is_player_text and has_playit_tag:

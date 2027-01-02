@@ -1,6 +1,9 @@
+import dataclasses
 import json
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -14,6 +17,7 @@ from PySide6.QtWidgets import QApplication, QProgressDialog  # noqa: E402
 
 import i18n  # noqa: E402
 import ui_components  # noqa: E402
+from mod_manager import InstallResult  # noqa: E402
 
 
 class _Blocking(QThread):
@@ -25,6 +29,15 @@ class _Blocking(QThread):
         self.release.wait(5)
 
 
+class ExitTests(unittest.TestCase):
+    def test_process_ends_while_qt_opens_the_sound_devices(self):
+        code = ("from PySide6.QtCore import QCoreApplication\nfrom PySide6.QtMultimedia import QMediaDevices\n"
+                "from ui_components import exit_now\napp = QCoreApplication([])\nQMediaDevices.audioOutputs()\nexit_now(3)")
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        done = subprocess.run([sys.executable, "-c", code], cwd=root, capture_output=True, timeout=30)  # a stuck one raises
+        self.assertEqual(done.returncode, 3, done.stderr)
+
+
 class ShellTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -33,9 +46,31 @@ class ShellTests(unittest.TestCase):
     def setUp(self):
         i18n.set_language("tr")
 
+    def test_play_button_texts_fit_and_pixel_font_has_their_letters(self):
+        from PySide6.QtGui import QFontDatabase, QRawFont
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        path = os.path.join(root, "assets", "fonts", "VegaPixel.ttf")
+        QFontDatabase.addApplicationFont(path)
+        glyphs = QRawFont(path, 20.0)
+        bar = ui_components.ActionBar()
+        with open(os.path.join(root, "style.qss"), encoding="utf-8") as f:
+            bar.setStyleSheet(f.read())
+        button = bar.play_btn
+        for text in ("OYNA", "PLAY", "OYUNDA", "IN GAME", "MOD HATASI", "MOD ERROR", "Modlar denetleniyor...", "Giriş doğrulanıyor...",
+                     "Validating login...", "OYNA"):
+            button.setText(text)
+            button.ensurePolished()
+            self.assertEqual(bool(button.property("busy")), text.endswith("..."))
+            if not button.property("busy"):  # the busy texts use Segoe UI, which the offscreen test platform does not have
+                self.assertLess(button.fontMetrics().horizontalAdvance(text), button.width(), text)
+        for c in "ABCÇDEFGĞHIİJKLMNOÖPQRSŞTUÜVWXYZabcçdefgğhıijklmnoöpqrsştuüvwxyz0123456789&,.-!?":
+            self.assertTrue(glyphs.supportsCharacter(ord(c)), c)
+        bar.deleteLater()
+
     def test_play_button_states_follow_language(self):
         bar = ui_components.ActionBar()
         for en_txt, tr_txt in (("Validating login...", "Giriş doğrulanıyor..."), ("MOD ERROR", "MOD HATASI"),
+                               ("Checking mods...", "Modlar denetleniyor..."), ("Updating...", "Güncelleniyor..."),
                                ("PLAY", "OYNA")):
             bar.play_btn.setText(en_txt)
             bar.set_language("tr")
@@ -124,9 +159,42 @@ class WindowTests(unittest.TestCase):
         self.assertTrue(os.path.normcase(self.w.mc_dir).startswith(os.path.normcase(self.tmp.name)))
         self.assertEqual(self.w._get_profile_store().mc_dir, self.w.mc_dir)
 
+    def test_signing_out_while_the_mods_are_checked_stops_the_launch(self):
+        w = self.w
+        self._two_profiles()
+        pdata = w.profiles["IŞIK"]
+        self.addCleanup(setattr, w, "ms_login", w.ms_login)
+        self.addCleanup(w._reset_play_button)
+        with mock.patch.object(w, "_do_launch") as launch, \
+                mock.patch.object(w.launch_pipeline, "is_engine_installed", return_value=True), \
+                mock.patch("java_provisioner.DEFAULT_JAVA_PROVISIONER.resolve_java_runtime", return_value=(21, "java")):
+            for login, starts in (({}, False), ({"type": "offline", "name": "Steve", "id": "x"}, True)):
+                w.ms_login, w._is_launching = login, True
+                w._launch_after_scan("IŞIK", pdata, "1.21.1", "", False, [], None, 0, "")
+                self.assertEqual((launch.called, w._is_launching), (starts, starts))
+
+    def test_mods_are_not_updated_while_the_game_starts_or_runs(self):
+        import installed_mods
+        w, panel = self.w, self.w.installed_mods_panel
+        self._two_profiles()
+        w.profile_list.setCurrentItem(w._get_profile_item("IŞIK"))
+        w.on_profile_selected(force=True)
+        panel._update_files = {"a.jar": {"version": "2"}}
+        self.addCleanup(setattr, panel, "_update_files", {})
+        self.addCleanup(setattr, panel, "_apply_thread", None)
+        box = self.main.QMessageBox
+        with mock.patch.object(installed_mods.ModUpdateApplyThread, "start") as start, \
+                mock.patch.object(box, "information") as told, mock.patch.object(box, "question", return_value=box.Yes):
+            for flag in ("_is_launching", "_is_game_running"):
+                with mock.patch.object(w, flag, True):
+                    panel._update_all_mods()
+            self.assertEqual((start.called, told.call_count), (False, 2))
+            panel._update_all_mods()
+        start.assert_called_once()
+
     def test_profile_changes_are_saved(self):
         w = self.w
-        w.profile_session.create_profile("p1", {"name": "Pack", "ram": 2048, "version": "1.21.1",
+        w._get_profile_store().create_profile(w.profiles, "p1", {"name": "Pack", "ram": 2048, "version": "1.21.1",
                                                 "path": os.path.join(self.tmp.name, "profiles", "Pack")},
                                          w.ms_login, w.settings)
         w.update_profile_runtime("p1", "fabric-loader-0.16.10-1.21.1", "Fabric")
@@ -174,7 +242,7 @@ class WindowTests(unittest.TestCase):
         for n in ("İstanbul", "IŞIK"):
             path = os.path.join(self.w.profiles_dir, n)
             os.makedirs(os.path.join(path, "mods"), exist_ok=True)
-            self.w.profile_session.create_profile(n, {"name": n, "ram": 2048, "version": "1.21.1", "path": path},
+            self.w._get_profile_store().create_profile(self.w.profiles, n, {"name": n, "ram": 2048, "version": "1.21.1", "path": path},
                                                   self.w.ms_login, self.w.settings)
         self.w.refresh_profile_list()
 
@@ -185,6 +253,15 @@ class WindowTests(unittest.TestCase):
             self.assertFalse(self.w._get_profile_item(pid).isHidden(), text)
         self.assertTrue(self.w._get_profile_item("İstanbul").isHidden())
         self.w.filter_profiles("")
+
+    def test_particles_rest_while_the_window_is_minimized(self):
+        w, app = self.w, QApplication.instance()
+        self.addCleanup(w.hide)
+        w.particle_overlay.set_enabled(True)
+        for step, runs in ((w.show, True), (w.showMinimized, False), (w.showNormal, True), (w.hide, False)):
+            step()
+            app.processEvents()
+            self.assertEqual(w.particle_overlay.timer.isActive(), runs, step.__name__)
 
     def test_crash_selects_the_profile_that_crashed(self):
         w = self.w
@@ -197,6 +274,43 @@ class WindowTests(unittest.TestCase):
             w.on_game_closed("IŞIK", 5)
         w.tracker_thread = None
         self.assertEqual((w.get_selected_profile()[0], w.installed_mods_panel.pid, w.hero_title.text()), ("IŞIK",) * 3)
+
+    def test_a_mod_that_hangs_while_the_game_closes_is_no_crash(self):
+        w = self.w
+        self._two_profiles()
+        reports = os.path.join(w.profiles["IŞIK"]["path"], "crash-reports")
+        os.makedirs(reports)
+        w.tracker_thread = mock.Mock(exit_code=4294967288)
+        for description, crashed in (("Client shutdown from post-main", False), ("Ticking entity", True)):
+            with open(os.path.join(reports, "crash-1-client.txt"), "w") as f:
+                f.write(f"---- Minecraft Crash Report ----\n\nDescription: {description}\n\njava.lang.Error: Watchdog\n")
+            with mock.patch("crash_analyzer.VegaCrashDetectiveModal") as modal, mock.patch.object(w, "isVisible", return_value=True), \
+                 mock.patch.object(w, "show"), mock.patch.object(w, "showNormal"):
+                w.on_game_closed("IŞIK", 5)
+            self.assertEqual(modal.called, crashed, description)
+        w.tracker_thread = None
+
+    def test_both_delete_questions_name_the_worlds_and_backups(self):
+        from profile_dialogs import EditProfileDialog
+        w = self.w
+        self._two_profiles()
+        w.profile_list.setCurrentItem(w._get_profile_item("IŞIK"))
+        dialog = EditProfileDialog("Pack", 2048, "", "", w)
+        self.addCleanup(dialog.deleteLater)
+        dialog.name_input.setText("Typed")
+        self.addCleanup(i18n.set_language, i18n.current())
+        for lang, words in (("en", ("worlds", "backups")), ("tr", ("dünyaları", "yedekleri"))):
+            i18n.set_language(lang)
+            with mock.patch.object(self.main.QMessageBox, "question", return_value=self.main.QMessageBox.No) as asked:
+                w.delete_profile()
+                dialog._on_delete_clicked()
+            self.assertEqual(asked.call_count, 2)
+            for call in asked.call_args_list:
+                for word in words:
+                    self.assertIn(word, call[0][2].lower())
+            self.assertIn("'Pack'", asked.call_args[0][2])  # the saved name, not the one being typed
+        self.assertIn("IŞIK", w.profiles)
+        self.assertFalse(dialog.delete_requested)
 
     def test_profile_is_not_deleted_while_the_game_runs(self):
         w = self.w
@@ -218,14 +332,15 @@ class WindowTests(unittest.TestCase):
              mock.patch.object(self.main.QMessageBox, "critical") as failed:
             self.w.create_profile_shortcut()
             # letters outside the Windows code page: no Windows language covers both names
-            with mock.patch.dict(self.w.profiles["IŞIK"], {"name": "日本"}):
-                self.w.create_profile_shortcut()
+            for name in ("日本", "Bob's ’; exit; ’"):  # PowerShell takes ' and ’ for the end of a text
+                with mock.patch.dict(self.w.profiles["IŞIK"], {"name": name}):
+                    self.w.create_profile_shortcut()
         failed.assert_not_called()
-        self.assertEqual(sorted(os.listdir(desk)), ["IŞIK.lnk", "日本.lnk"])
+        self.assertEqual(sorted(os.listdir(desk)), sorted(["IŞIK.lnk", "日本.lnk", "Bob's ’; exit; ’.lnk"]))
 
     def test_profile_refresh_does_not_open_the_mods_drawer_on_other_pages(self):
         w = self.w
-        w.profile_session.create_profile("p2", {"name": "Drawer", "ram": 2048, "version": "1.21.1",
+        w._get_profile_store().create_profile(w.profiles, "p2", {"name": "Drawer", "ram": 2048, "version": "1.21.1",
                                                 "path": os.path.join(self.tmp.name, "profiles", "Drawer")},
                                          w.ms_login, w.settings)
         w.refresh_profile_list()
@@ -236,6 +351,34 @@ class WindowTests(unittest.TestCase):
         w.switch_tab("home")
         self.assertFalse(w.right_stack.isHidden())
         w.switch_tab("server")
+
+    def test_server_page_is_built_on_first_use_but_an_open_router_port_is_closed_at_once(self):
+        data = os.path.join(self.tmp.name, ".vega_launcher")
+        os.makedirs(data, exist_ok=True)
+        record = os.path.join(data, "upnp_open_port.json")
+        from server_net import UpnpMapping
+        mapping = {f.name: "x" for f in dataclasses.fields(UpnpMapping)}
+
+        def window():
+            with mock.patch.object(self.main.QTimer, "singleShot"), mock.patch("server_lifecycle.UpnpWorkerThread") as worker, \
+                    mock.patch.object(self.main.BackupManager, "recover_interrupted_restores") as recover:
+                w = self.main.VegaLauncher(data_dir=self.tmp.name)
+            self.addCleanup(w.deleteLater)
+            w._is_closing = True
+            return w, worker, recover
+        w, worker, recover = window()
+        self.assertIsNone(w.server_page)
+        recover.assert_called_once_with(os.path.join(data, "servers"))
+        w.switch_tab("settings")
+        w.switch_tab("server")
+        self.assertIs(w.stack.currentWidget(), w.server_page)
+        self.assertEqual((w.stack.count(), w.stack.indexOf(w.settings_page)), (6, 5))
+        with open(record, "w") as f:
+            json.dump(mapping, f)
+        self.addCleanup(lambda: os.path.exists(record) and os.remove(record))
+        w, worker, _ = window()
+        self.assertIsNotNone(w.server_page)
+        worker.return_value.start.assert_called_once_with()
 
     def test_store_tabs_open_with_the_drawer_closed(self):
         w = self.w
@@ -287,10 +430,46 @@ class WindowTests(unittest.TestCase):
             w.update_modpack("upd", "PACK", "v2")
         self.assertIn("mine.jar", ask.call_args[0][2])
         self.assertNotIn("pack.jar", ask.call_args[0][2])
-        w.pending_modpack = ("Upd", prof, "PACK", "v2", "upd", None)
-        with mock.patch.object(self.main.QMessageBox, "information"):
-            w.on_modpack_finished(True, "ok", "fabric-loader-0.16.9-1.21.1")
+        from mod_manager import InstallResult
+        for own in ("Real Name", ""):  # a pack that says nothing keeps the name it had
+            w.pending_modpack = ("Upd", prof, "PACK", "v2", "upd", None)
+            w.dl_thread = mock.Mock(resolved_version_id=None, last_result=InstallResult(True, "ok", pack_name=own))
+            with mock.patch.object(self.main.QMessageBox, "information"):
+                w.on_modpack_finished(True, "ok", "fabric-loader-0.16.9-1.21.1")
+            self.assertEqual((pdata["name"], pdata["pack_name"]), ("Upd", "Real Name"))
         self.assertEqual(self.main.CompatibilityPolicy.for_profile(pdata, "mod").game_version, "1.21.1")
+
+    def test_imported_profile_remembers_its_engine_build(self):
+        from runtime_provisioner import RuntimeProvisioner
+        w = self.w
+        for loader, mc, build in (("fabric", "1.20.1", "0.16.10"), ("quilt", "1.20.1", "0.26.0"),
+                                  ("forge", "1.20.1", "47.2.0"), ("neoforge", "1.21.1", "21.1.100")):
+            data = {"name": f"Imp {loader}", "version": mc, "loader": loader, "loader_version": build, "ram": 4096,
+                    "imported_path": os.path.join(self.tmp.name, "profiles", f"Imp {loader}")}
+            os.makedirs(data["imported_path"])
+            dialog = mock.Mock(**{"exec.return_value": self.main.QDialog.Accepted, "get_data.return_value": data})
+            with mock.patch.object(self.main, "AddProfileDialog", return_value=dialog), \
+                    mock.patch.object(w, "install_engine_for_profile") as install:  # its download fails
+                w.add_profile()
+            pid = install.call_args[0][0]
+            self.addCleanup(w.profiles.pop, pid, None)
+            self.assertEqual(install.call_args[0][1:], (mc, loader, build))
+            version = w.profiles[pid]["version"]
+            self.assertTrue(w.launch_pipeline.is_loader_version(version))
+            self.assertEqual(RuntimeProvisioner.loader_build(loader, mc, version), build)
+
+    def test_pack_update_follows_the_packs_new_loader(self):
+        w = self.w
+        prof = os.path.join(self.tmp.name, "profiles", "Ldr")
+        os.makedirs(prof)
+        self.addCleanup(w.profiles.pop, "ldr", None)
+        for old, version, want in (("forge", "neoforge-21.1.1", "neoforge"), ("quilt", "fabric-loader-0.16.10-1.21.1", "fabric"),
+                                   ("forge", "Forge 10.13.4.1614-1.7.10", "forge")):
+            w.profiles["ldr"] = {"name": "Ldr", "path": prof, "version": f"{old}-1.20.1", "loader": old, "ram": 4096}
+            w.pending_modpack = ("Ldr", prof, "PACK", "v2", "ldr", None)
+            with mock.patch.object(self.main.QMessageBox, "information"):
+                w.on_modpack_finished(True, "ok", version)
+            self.assertEqual(w.profiles["ldr"]["loader"], want)
 
     def test_download_button_text_follows_the_open_project(self):
         panel = self.w.detail_panel
@@ -381,6 +560,25 @@ class WindowTests(unittest.TestCase):
             w.on_modpack_finished(True, "ok", "fabric-loader-0.16.10-1.21.1")
         self.assertIn("Fresh", [p["name"] for p in self._config()["profiles"].values()])
         self.assertEqual(os.listdir(folder), [])
+
+    def test_curseforge_page_is_offered_only_when_the_author_allows_nothing_else(self):
+        w, box = self.w, self.main.QMessageBox
+        other = {"source": "curseforge", "website_url": "https://www.curseforge.com/other"}
+        self._two_profiles()
+        w.profile_list.setCurrentItem(w._get_profile_item("IŞIK"))
+        with mock.patch.object(w, "_start_mod_download"):
+            w.download_project({"project_type": "mod", "project_id": "1", "title": "Xyzzy", "source": "curseforge",
+                                "website_url": "https://www.curseforge.com/x"})
+        self.addCleanup(lambda: w.__dict__.pop("dl_thread", None))
+        self.addCleanup(lambda: w.__dict__.pop("_download_page", None))
+        for website_only in (False, True):
+            w.dl_thread = mock.Mock(last_result=InstallResult(ok=False, message="m", website_only=website_only))
+            with mock.patch.object(w.detail_panel, "current_project", other), \
+                    mock.patch("PySide6.QtGui.QDesktopServices.openUrl") as opened, \
+                    mock.patch.object(box, "question", return_value=box.Yes) as offer, mock.patch.object(box, "critical") as error:
+                w.on_download_finished(False, "m")
+            self.assertEqual((offer.called, error.called), (website_only, not website_only))
+        self.assertEqual(opened.call_args.args[0].toString(), "https://www.curseforge.com/x")  # not the card clicked meanwhile
 
     def test_another_version_of_an_installed_mod_can_be_replaced(self):
         w = self.w

@@ -265,6 +265,11 @@ def address_warning(address: str, lang: str = "tr") -> Optional[str]:
     if ip.is_private:
         return tx(f"{host} is a home-network address: only friends on the same Wi-Fi/network can join with it.",
                   f"{host} bir ev ağı adresi: yalnızca aynı Wi-Fi/ağdaki arkadaşlar bununla girebilir.", lang)
+    if ip.version == 4 and ip in ipaddress.ip_network("100.64.0.0/10"):  # shared by internet providers; Tailscale uses it too
+        return tx(f"{host} is not a public address: only friends in the same Tailscale network can join with it. "
+                  "Otherwise allow Playit when the server starts and use its address.",
+                  f"{host} internete açık bir adres değil: yalnızca aynı Tailscale ağındaki arkadaşlar bununla girebilir. "
+                  "Tailscale kullanmıyorsan sunucu başlarken Playit'e izin verip onun adresini kullan.", lang)
     return None
 
 

@@ -1,0 +1,28 @@
+VEGA LAUNCHER - THIRD-PARTY NOTICES
+
+NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.
+Vega Launcher is made by Arcturus: https://github.com/Arcturus003/Vega-Launcher
+
+Vega Launcher uses the libraries below. Each one keeps its own licence. The licence
+texts are in the "licenses" folder next to this file.
+
+Qt 6 and Qt for Python (PySide6, Shiboken6)
+  Copyright (C) The Qt Company Ltd. and other contributors.
+  Used under the GNU Lesser General Public License, version 3 (LGPL-3.0.txt, which
+  builds on GPL-3.0.txt). Vega Launcher does not change them.
+  They are separate DLL and PYD files in the "_internal\PySide6" and
+  "_internal\shiboken6" folders. You may replace them with your own compatible build,
+  and you may reverse engineer Vega Launcher to debug such a change.
+  Source code:
+    https://download.qt.io/official_releases/qt/
+    https://download.qt.io/official_releases/QtForPython/pyside6/
+
+FFmpeg (avcodec, avformat, avutil, swresample, swscale; shipped with Qt Multimedia)
+  Copyright (C) the FFmpeg developers. GNU Lesser General Public License, version 2.1
+  or later (LGPL-2.1.txt). Source code: https://ffmpeg.org/download.html
+
+Python and the Python packages
+  Each package has its own folder in "licenses\python".
+
+Minecraft is a trademark of Mojang Synergies AB. Modrinth and CurseForge are trademarks
+of their owners. Vega Launcher is not endorsed by any of them.

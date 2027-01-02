@@ -2,6 +2,7 @@ from PySide6.QtWidgets import (QVBoxLayout, QHBoxLayout, QLabel, QFrame, QPushBu
 from PySide6.QtCore import Qt, Signal, QThread, QEvent, QSize
 from PySide6.QtGui import QPixmap, QImage, QPainter, QPainterPath
 from net import requests
+import i18n
 from i18n import tx
 
 
@@ -9,7 +10,7 @@ _LOADER_META = {
     "neoforge": ("NeoForge", "#22D3EE"),
     "fabric": ("Fabric", "#6EE7B7"),
     "forge": ("Forge", "#FDBA74"),
-    "quilt": ("Quilt", "#C4B5FD"),
+    "quilt": ("Quilt", "#B5D6F8"),
     "iris": ("Iris", "#22D3EE"),
     "optifine": ("OptiFine", "#CBD5E1"),
     "vanilla": ("Vanilla", "#CBD5E1"),
@@ -147,30 +148,10 @@ def _cache_icon(url, data_bytes):
 
 def _process_icon_queue():
     while _PENDING_ICON_QUEUE and len(CardWidget._active_threads) < _MAX_CONCURRENT_ICON_THREADS:
-        item = _PENDING_ICON_QUEUE.pop(0)
-        scale_to = 44
-        if isinstance(item, tuple):
-            if len(item) == 3:
-                card_ref, url, scale_to = item
-            else:
-                card_ref, url = item
-            req_key = (url, scale_to)
-            if card_ref is not None:
-                if req_key not in _IN_FLIGHT_REQUESTS:
-                    _IN_FLIGHT_REQUESTS[req_key] = []
-                _IN_FLIGHT_REQUESTS[req_key].append(card_ref)
-        else:
-            url = item
-            req_key = (url, scale_to)
-
-        if not url:
-            continue
-
+        url, scale_to = req_key = _PENDING_ICON_QUEUE.pop(0)
         cache_key = url if scale_to <= 44 else (url, scale_to)
         if cache_key in _PIXMAP_CACHE or url in _ICON_CACHE:
             refs = _IN_FLIGHT_REQUESTS.pop(req_key, [])
-            if scale_to <= 44:
-                refs += _IN_FLIGHT_REQUESTS.pop(url, [])
             cached_pix = _PIXMAP_CACHE.get(cache_key)
             cached_data = _ICON_CACHE.get(url)
             val = cached_pix if cached_pix is not None else cached_data
@@ -188,7 +169,7 @@ def _process_icon_queue():
 
         thread.scale_to = scale_to
 
-        def _on_loaded(data, image, u=url, rk=req_key, ck=cache_key, sc=scale_to):
+        def _on_loaded(data, image, u=url, rk=req_key, ck=cache_key):
             _cache_icon(u, data)
             scaled = None
             try:
@@ -202,8 +183,6 @@ def _process_icon_queue():
             except Exception:
                 pass
             refs = _IN_FLIGHT_REQUESTS.pop(rk, [])
-            if sc <= 44:
-                refs += _IN_FLIGHT_REQUESTS.pop(u, [])
             for ref in refs:
                 c = ref() if hasattr(ref, "__call__") else ref
                 if c:
@@ -212,11 +191,9 @@ def _process_icon_queue():
                     except (RuntimeError, Exception):
                         pass
 
-        def _on_finished(th=thread, rk=req_key, u=url, sc=scale_to):
+        def _on_finished(th=thread, rk=req_key):
             CardWidget._active_threads.discard(th)
             _IN_FLIGHT_REQUESTS.pop(rk, None)
-            if sc <= 44:
-                _IN_FLIGHT_REQUESTS.pop(u, None)
             _process_icon_queue()
 
         thread.loaded_image.connect(_on_loaded)
@@ -239,7 +216,6 @@ def _icon_session():
 
 
 class ImageLoaderThread(QThread):
-    loaded = Signal(bytes)
     loaded_with_url = Signal(str, bytes)
     loaded_image = Signal(bytes, QImage)  # bytes + decoded image scaled to scale_to (QImage is thread-safe)
     scale_to = 0
@@ -253,7 +229,6 @@ class ImageLoaderThread(QThread):
             resp = _icon_session().get(self.url, timeout=7)
             if resp.status_code == 200:
                 data = resp.content
-                self.loaded.emit(data)
                 self.loaded_with_url.emit(self.url, data)
                 if self.scale_to:
                     img = QImage()
@@ -273,25 +248,12 @@ class CardWidget(QFrame):
         self.setWindowFlags(Qt.Widget)
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.data = data or {}
-        if lang is None:
-            lang = "tr"
-            p = parent
-            while p is not None:
-                if hasattr(p, "lang"):
-                    lang = p.lang
-                    break
-                if hasattr(p, "settings") and isinstance(p.settings, dict):
-                    lang = p.settings.get("language", "tr")
-                    break
-                p = p.parent() if hasattr(p, "parent") and callable(p.parent) else None
-        self.lang = lang
+        self.lang = lang = lang or i18n.current()
         self.setObjectName("ModpackCard")
         self.setMinimumWidth(210)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setCursor(Qt.PointingHandCursor)
         self.is_selected = False
-        self.is_hovered = False
-        self._active_theme = None
         self._raw_preview_pixmap = None
         self.cat_pills = []
         self.loader_pills = []
@@ -307,7 +269,6 @@ class CardWidget(QFrame):
 
         author = self.data.get("author") or ""
         downloads = self.data.get("downloads") or 0
-        follows = self.data.get("follows") or 0
         versions = self.data.get("versions") or []
         latest_version = str(versions[-1]) if versions else ""
         loaders = _extract_loaders(self.data, is_shader=self._is_shader)
@@ -359,20 +320,6 @@ class CardWidget(QFrame):
             "border: none;"
         )
         self.downloads_lbl.setToolTip(tx("Downloads", "İndirme", lang))
-
-        self.follows_lbl = QLabel(format_number(follows), self)
-        self.follows_lbl.setWindowFlags(Qt.Widget)
-        self.follows_lbl.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-        self.follows_lbl.setStyleSheet(
-            "font-family: 'Consolas', monospace;"
-            "font-size: 11px;"
-            "font-weight: 600;"
-            "color: #FBBF24;"
-            "background: transparent;"
-            "border: none;"
-        )
-        self.follows_lbl.setToolTip(tx("Followers", "Takipçi", lang))
-        self.follows_lbl.hide()
 
         self.version_lbl = QLabel(latest_version, self)
         self.version_lbl.setWindowFlags(Qt.Widget)
@@ -540,7 +487,6 @@ class CardWidget(QFrame):
             header_layout.setAlignment(Qt.AlignVCenter)
 
             monogram = raw_title.strip()[:1].upper() if raw_title.strip() else ""
-            self._monogram = monogram
 
             self.icon_lbl = QLabel(monogram, self)
             self.icon_lbl.setWindowFlags(Qt.Widget)
@@ -633,7 +579,7 @@ class CardWidget(QFrame):
             else:
                 import weakref
                 _IN_FLIGHT_REQUESTS[req_key] = [weakref.ref(self)]
-                _PENDING_ICON_QUEUE.append((None, load_url, scale_to))
+                _PENDING_ICON_QUEUE.append(req_key)
                 _process_icon_queue()
 
         self._update_style()
@@ -651,8 +597,6 @@ class CardWidget(QFrame):
             self.installed_badge.setText(tx("Installed", "Yüklü", lang))
         if hasattr(self, "downloads_lbl"):
             self.downloads_lbl.setToolTip(tx("Downloads", "İndirme", lang))
-        if hasattr(self, "follows_lbl"):
-            self.follows_lbl.setToolTip(tx("Followers", "Takipçi", lang))
         if hasattr(self, "version_lbl"):
             self.version_lbl.setToolTip(tx("Minecraft version", "Minecraft sürümü", lang))
         if hasattr(self, "title") and not self.data.get("title"):
@@ -715,12 +659,12 @@ class CardWidget(QFrame):
             base = """
                 #ModpackCard {
                     background-color: #171A2B;
-                    border: 1px solid #A855F7;
+                    border: 1px solid #5C9DEB;
                     border-radius: 12px;
                 }
                 #ModpackCard:hover {
                     background-color: #171A2B;
-                    border: 1px solid #A855F7;
+                    border: 1px solid #5C9DEB;
                     border-radius: 12px;
                 }
                 QLabel {
@@ -737,7 +681,7 @@ class CardWidget(QFrame):
                 }
                 #ModpackCard:hover {
                     background-color: #171A2B;
-                    border: 1px solid rgba(139, 92, 246, 0.55);
+                    border: 1px solid rgba(58, 120, 207, 0.55);
                     border-radius: 12px;
                 }
                 QLabel {
@@ -745,39 +689,7 @@ class CardWidget(QFrame):
                     border: none;
                 }
             """
-        theme_key = getattr(self, "_active_theme", None)
-        if not theme_key:
-            try:
-                win = self.window()
-                if win and hasattr(win, "settings") and isinstance(win.settings, dict):
-                    theme_key = win.settings.get("theme", "electric_amethyst")
-            except Exception:
-                theme_key = "electric_amethyst"
-
-        if theme_key and theme_key != "electric_amethyst":
-            import theme_manager
-            themed = theme_manager.generate_theme_qss(base, theme_key)
-            self.setStyleSheet(themed)
-        else:
-            self.setStyleSheet(base)
-
-    def set_theme(self, theme_key: str):
-        self._active_theme = theme_key
-        self._update_style()
-
-    def enterEvent(self, event):
-        self.is_hovered = True
-        try:
-            super().enterEvent(event)
-        except Exception:
-            pass
-
-    def leaveEvent(self, event):
-        self.is_hovered = False
-        try:
-            super().leaveEvent(event)
-        except Exception:
-            pass
+        self.setStyleSheet(base)
 
     def set_selected(self, selected: bool):
         self.is_selected = selected

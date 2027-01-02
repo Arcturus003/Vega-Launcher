@@ -133,6 +133,12 @@ class ShaderConfigTests(unittest.TestCase):
         self.assertIn("enableShaders=false\n", disabled_text)
         self.assertEqual(os.listdir(os.path.dirname(iris_path)), ["iris.properties"])
 
+        # Iris reads and writes the file as Java .properties: plain ASCII with \\uXXXX
+        im.set_active_shader(self.root, "Gölge Işık.zip")
+        with open(iris_path, "rb") as f:
+            self.assertIn(rb"shaderPack=G\u00F6lge I\u015F\u0131k.zip", f.read())
+        self.assertEqual(im.read_active_shader(self.root), "Gölge Işık.zip")
+
         im.set_active_shader(self.root, "Complementary")
         self.assertEqual(im.read_active_shader(self.root), "Complementary")
         with open(iris_path, "r", encoding="utf-8") as f:
@@ -218,7 +224,7 @@ class InstalledModsPanelTests(unittest.TestCase):
             self.panel.update_all_btn.styleSheet(),
             *(c.styleSheet() for c in self.panel.filter_chips.values()),
             im.MOD_ROW_QSS,
-            im.mod_list_theme_qss("electric_amethyst"),
+            im.mod_list_qss(),
         ])
         self.assertNotIn("Minecraft Five", all_qss)
         self.assertNotIn("Monocraft", all_qss)
@@ -533,6 +539,31 @@ class InstalledModsPanelTests(unittest.TestCase):
             self.panel.btn_shader_folder.click()
         opened.assert_called_once_with(sp_dir)
 
+    def test_leftover_of_a_deleted_world_is_not_listed(self):
+        saves = os.path.join(self.tmp.name, "saves")
+        os.makedirs(os.path.join(saves, "Home"))
+        os.makedirs(os.path.join(saves, "Old.vega-deleted-12345678"))
+        open(os.path.join(saves, "Old.vega-deleted-12345678", im.INSTALLING_MARKER), "w").close()
+        with mock.patch.object(self.panel, "_start_mod_workers"):
+            self.panel.load_mods(self.mods_dir, {"version": "1.20.1", "loader": "fabric", "path": self.tmp.name})
+        self.panel.refresh_worlds()
+        self.assertEqual([self.panel.world_list.item(i).text().split("   ")[0] for i in range(self.panel.world_list.count())], ["Home"])
+
+    def test_updates_found_for_another_minecraft_version_are_not_reused(self):
+        self.addCleanup(im._UPDATE_CACHE.clear)
+        self._touch("a.jar")
+        with mock.patch.object(self.panel, "_start_mod_workers"):
+            self.panel.load_mods(self.mods_dir, {"version": "1.20.1", "game_version": "1.20.1", "loader": "fabric", "path": self.tmp.name})
+        with mock.patch.object(im, "ModUpdateCheckThread") as check:
+            self.panel._start_update_check(["a.jar"], self.panel._mod_load_gen)
+            self.panel._on_updates_ready(self.panel._mod_load_gen, {"a.jar": {"version": "1", "url": "https://x", "filename": "a-1.20.1.jar"}})
+            self.panel._start_update_check(["a.jar"], self.panel._mod_load_gen)
+            self.assertEqual(check.call_count, 1)  # same version: the saved answer is used
+            self.panel.pdata = {**self.panel.pdata, "version": "1.21.1", "game_version": "1.21.1"}
+            self.panel._start_update_check(["a.jar"], self.panel._mod_load_gen)
+            self.assertEqual(check.call_count, 2)
+            self.assertEqual(self.panel._update_files, {})
+
     def test_a_world_in_use_is_not_backed_up(self):
         os.makedirs(os.path.join(self.tmp.name, "saves", "Home"))
         with mock.patch.object(self.panel, "_start_mod_workers"):
@@ -652,12 +683,12 @@ class InstalledModsPanelTests(unittest.TestCase):
             self.panel.delete_selected_world()
         self.assertEqual(os.listdir(os.path.join(self.tmp.name, "saves")), [])
 
-    def test_theme_language_and_crash_tab_index(self):
-        emerald = theme_manager.get_theme("emerald_lush")["primary_light"]
-        self.panel.set_theme("emerald_lush")
-        self.assertIn(emerald, self.panel.mod_search_input.styleSheet())
-        self.assertIn(emerald, self.panel.filter_chips["all"].styleSheet())
-        self.assertIn(emerald, im.mod_list_theme_qss("emerald_lush"))
+    def test_accent_language_and_crash_tab_index(self):
+        accent = theme_manager.THEME["primary_light"]
+        self.panel.apply_accent()
+        self.assertIn(accent, self.panel.mod_search_input.styleSheet())
+        self.assertIn(accent, self.panel.filter_chips["all"].styleSheet())
+        self.assertIn(accent, im.mod_list_qss())
 
         self.panel.set_language("en")
         self.assertEqual([b.text() for b in self.panel.sub_tab_btns],

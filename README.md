@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/ender_eye.png" width="96" alt="Vega Launcher logo">
+<img src="assets/vega_icon.png" width="96" alt="Vega Launcher logo">
 
 # Vega Launcher
 
@@ -66,13 +66,13 @@ Most launchers either hide everything (and break when a pack needs something spe
 <table>
 <tr>
 <td width="50%"><img src="assets/screenshots/java_memory.jpg" alt="Java and memory settings"></td>
-<td width="50%"><img src="assets/screenshots/themes.jpg" alt="Theme settings"></td>
+<td width="50%"><img src="assets/screenshots/themes.jpg" alt="Appearance settings"></td>
 </tr>
 </table>
 
 - Java runtimes with install status, custom Java path, extra JVM arguments.
 - **Safe RAM range** calculated from your PC so you don't starve Windows.
-- Five themes named after Minecraft dimensions (End Amethyst, Eye of Ender, Nether Ember, Lush Cave, Sculk Echo), custom background image, ambient particles.
+- Custom background image, ambient particles.
 - English and Turkish interface, switchable without a restart.
 - Microsoft account sign-in; session tokens are encrypted on your PC with Windows DPAPI.
 - Built-in updater: new versions are announced and installed from inside the launcher.
@@ -114,7 +114,7 @@ A crash window opens automatically with the likely cause and a suggested fix. Th
 <details>
 <summary><b>Does it collect any data?</b></summary>
 
-No analytics or tracking. Network traffic goes to the services the launcher needs to work: Microsoft sign-in, Mojang, Modrinth, CurseForge, Java and loader download servers, GitHub for updates, and Google Drive only if you use server backups. See the <a href="PRIVACY_POLICY.md">privacy policy</a>.
+No analytics or tracking. Network traffic goes to the services the launcher needs to work: Microsoft sign-in, Mojang, Modrinth, CurseForge, Java and loader download servers, GitHub for updates, and minotar.net for your avatar. Google Drive, mclo.gs (crash log sharing) and Playit are contacted only if you use them. See the <a href="PRIVACY_POLICY.md">privacy policy</a>.
 </details>
 
 ---
@@ -126,13 +126,13 @@ Requirements: Windows and Python 3.12+.
 ```powershell
 git clone https://github.com/Arcturus003/Vega-Launcher.git
 cd Vega-Launcher
-python -m venv venv
-.\venv\Scripts\activate
+python -m venv .venv
+.\.venv\Scripts\activate
 pip install -r requirements.txt
 python main.py
 ```
 
-Run the test suite (headless, ~20 s):
+Run the test suite (headless, ~40 s):
 
 ```powershell
 python tests/run_tests.py
@@ -149,4 +149,4 @@ Found a bug or have an idea? [Open an issue](https://github.com/Arcturus003/Vega
 ## License
 
 Copyright © 2026 Arcturus. All rights reserved — see [LICENSE](LICENSE).
-Vega Launcher is not affiliated with Mojang Studios or Microsoft. Minecraft is a trademark of Mojang Synergies AB.
+**NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.** Minecraft is a trademark of Mojang Synergies AB.

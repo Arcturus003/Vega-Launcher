@@ -15,6 +15,18 @@ class _LazyModule:
 requests = _LazyModule("requests")
 
 
+def plain_text(data):
+    """The data with no "<" in its texts. Strangers write the titles, descriptions and version names on mod sites and in
+    jars, and Qt reads tags in any label, tooltip or message box: <img src="//host/x.png"> makes Windows log in to that host."""
+    if isinstance(data, str):
+        return data.replace("<", "‹")
+    if isinstance(data, list):
+        return [plain_text(value) for value in data]
+    if isinstance(data, dict):
+        return {key: plain_text(value) for key, value in data.items()}
+    return data
+
+
 def save_response(response, dest_path, on_written=None):
     """Stream an HTTP response into dest_path through a .part file. A body shorter than its
     Content-Length (dropped connection) raises instead of leaving a truncated jar.

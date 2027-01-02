@@ -45,8 +45,6 @@ a = Analysis(
         'java_provisioner',
         'prism_instance_importer',
         'prism_meta_provider',
-        'win32com',
-        'win32com.client',
     ],
     hookspath=[],
     hooksconfig={},
@@ -59,6 +57,10 @@ a = Analysis(
     noarchive=False,
     optimize=0,
 )
+# The Google library brings 612 service descriptions (111 MB); the backup uses only Drive's.
+a.datas = [d for d in a.datas if 'discovery_cache' not in d[0] or d[0].endswith('drive.v3.json')]
+# Qt Virtual Keyboard is GPL-only (the rest of Qt here is LGPL); the launcher does not use it.
+a.binaries = [b for b in a.binaries if 'virtualkeyboard' not in b[0].lower()]
 pyz = PYZ(a.pure)
 
 exe = EXE(
@@ -77,7 +79,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=['enderman_icon.ico'],
+    icon=['vega_icon.ico'],
 )
 coll = COLLECT(
     exe,

@@ -19,6 +19,16 @@ _LAST_OPEN_TIMES: dict[str, float] = {}
 _PARKED_THREADS = []
 
 
+def exit_now(code: int) -> None:
+    """End this process at once, whatever its threads do. On Windows os._exit still lets every DLL clean up, and that
+    waits forever while Qt is opening the sound devices (seen up to 2 s after that began): the process stays in the
+    background, and the launcher's keeps a new one from opening."""
+    if os.name == "nt":
+        import ctypes
+        ctypes.windll.kernel32.TerminateProcess(ctypes.c_void_p(-1), code)  # -1 is this process
+    os._exit(code)
+
+
 def park_thread(thread, *signals):
     """Disconnect `signals` from `thread` and keep it alive until it finishes on its own."""
     import warnings
@@ -115,12 +125,12 @@ class UserCard(QFrame):
         self.setStyleSheet("""
             QFrame#UserCard {
                 background-color: #111322;
-                border: 1px solid rgba(139, 92, 246, 0.2);
+                border: 1px solid rgba(58, 120, 207, 0.2);
                 border-radius: 8px;
             }
             QFrame#UserCard:hover {
                 background-color: #16192C;
-                border-color: rgba(168, 85, 247, 0.5);
+                border-color: rgba(92, 157, 235, 0.5);
             }
         """)
         
@@ -339,16 +349,6 @@ class NavBar(QFrame):
         self.set_active_tab(norm_key)
         self.nav_clicked.emit(norm_key)
 
-    def set_theme(self, theme_key: str):
-        self._active_theme = theme_key
-        try:
-            for b in self.btns.values():
-                b.style().unpolish(b)
-                b.style().polish(b)
-                b.update()
-        except Exception:
-            pass
-
 class PlayButton(QPushButton):
     """
     3D beveled physical Mojang gaming button with pressed-state translation.
@@ -358,6 +358,14 @@ class PlayButton(QPushButton):
         self.setObjectName("PlayButton")
         self.setCursor(Qt.PointingHandCursor)
         self.setFixedSize(196, 50)
+
+    def setText(self, text):
+        super().setText(text)
+        busy = text.endswith("...")  # "Checking mods...": too long for the wide pixel font (see style.qss)
+        if busy != bool(self.property("busy")):
+            self.setProperty("busy", busy)
+            self.style().unpolish(self)
+            self.style().polish(self)
 
 
 class ActionBar(QFrame):
@@ -386,7 +394,7 @@ class ActionBar(QFrame):
         self.badge_row.setAlignment(Qt.AlignVCenter)
         
         self.badge_ver = QLabel("v --")
-        self.badge_ver.setStyleSheet("background: rgba(139, 92, 246, 0.22); color: #D8B4FE; border: 1px solid rgba(168, 85, 247, 0.38); border-radius: 5px; padding: 2px 7px; font-size: 11px; font-weight: 700;")
+        self.badge_ver.setStyleSheet("background: rgba(58, 120, 207, 0.22); color: #B5DAF9; border: 1px solid rgba(92, 157, 235, 0.38); border-radius: 5px; padding: 2px 7px; font-size: 11px; font-weight: 700;")
         
         self.badge_sep1 = QLabel("·")
         self.badge_sep1.setStyleSheet("color: #475569; font-weight: bold; font-size: 12px; background: transparent;")
@@ -437,8 +445,8 @@ class ActionBar(QFrame):
             QPushButton {
                 background-color: #16192C;
                 color: #CBD5E1;
-                border: 1px solid rgba(139, 92, 246, 0.22);
-                border-top: 1.5px solid rgba(139, 92, 246, 0.35);
+                border: 1px solid rgba(58, 120, 207, 0.22);
+                border-top: 1.5px solid rgba(58, 120, 207, 0.35);
                 border-bottom: 2.5px solid #08090F;
                 border-radius: 6px;
                 padding: 7px 16px;
@@ -448,14 +456,14 @@ class ActionBar(QFrame):
                 letter-spacing: 0.5px;
             }
             QPushButton:hover {
-                background-color: #201D38;
-                border: 1px solid #A855F7;
+                background-color: #1A2740;
+                border: 1px solid #5C9DEB;
                 color: #FFFFFF;
             }
             QPushButton:pressed {
-                background-color: #121022;
+                background-color: #0f1524;
                 border-top: 2px solid #08090F;
-                border-bottom: 1px solid rgba(139, 92, 246, 0.35);
+                border-bottom: 1px solid rgba(58, 120, 207, 0.35);
                 padding-top: 8px;
                 padding-bottom: 6px;
             }
@@ -486,7 +494,9 @@ class ActionBar(QFrame):
         cur_txt = self.play_btn.text()
         for en_txt, tr_txt in (  # every state text launch_flow puts on the button
             ("PLAY", "OYNA"),
+            ("Checking mods...", "Modlar denetleniyor..."),
             ("Downloading...", "İndiriliyor..."),
+            ("Updating...", "Güncelleniyor..."),
             ("Starting...", "Başlatılıyor..."),
             ("IN GAME", "OYUNDA"),
             ("Validating login...", "Giriş doğrulanıyor..."),
@@ -499,14 +509,13 @@ class ActionBar(QFrame):
         if self.pack_name.text() in ("Seçili Profil Yok", "No Profile Selected", "Profil Seçilmedi"):
             self.pack_name.setText(tx("No Profile Selected", "Seçili Profil Yok", lang))
 
-    def set_theme(self, theme_key: str):
-        self._active_theme = theme_key
+    def apply_accent(self):
         try:
             import theme_manager
-            t = theme_manager.get_theme(theme_key)
+            t = theme_manager.THEME
             r, g, b = t["rgb"]
             glow = t["glow"]
-            primary = t.get("primary", "#8B5CF6")
+            primary = t.get("primary", "#3A78CF")
             bevel_top = t.get("bevel_top", primary)
             sec_r, sec_g, sec_b = t.get("secondary_rgb", (6, 182, 212))
             sec_light = t.get("secondary_light", "#A5F3FC")
@@ -528,12 +537,12 @@ class ActionBar(QFrame):
                     letter-spacing: 0.5px;
                 }}
                 QPushButton:hover {{
-                    background-color: #201D38;
+                    background-color: #1A2740;
                     border: 1px solid {bevel_top};
                     color: #FFFFFF;
                 }}
                 QPushButton:pressed {{
-                    background-color: #121022;
+                    background-color: #0f1524;
                     border-top: 2px solid #08090F;
                     border-bottom: 1px solid rgba({r}, {g}, {b}, 0.35);
                     padding-top: 8px;

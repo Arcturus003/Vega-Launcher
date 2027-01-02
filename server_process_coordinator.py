@@ -26,9 +26,7 @@ class ServerProcessCoordinator:
     def __init__(self, parser: Optional[ServerConsoleParser] = None):
         self.parser = parser or ServerConsoleParser()
         self._state: ServerState = ServerState.STOPPED
-        self._server_dir: Optional[str] = None
         self._thread: Any = None
-        self.online_players: set[str] = set()
         self.saves_finished: int = 0
 
     @property
@@ -41,7 +39,6 @@ class ServerProcessCoordinator:
     def attach_thread(self, server_thread: Any) -> None:
         """Attach a MinecraftServerThread instance to coordinate."""
         self._thread = server_thread
-        self.online_players.clear()
         self.saves_finished = 0
         self.parser.reset()
         if server_thread:
@@ -77,10 +74,6 @@ class ServerProcessCoordinator:
                 self._set_state(ServerState.RUNNING)
             elif ev.event_type == "stopping":
                 self._set_state(ServerState.STOPPING)
-            elif ev.event_type == "player_joined" and ev.data:
-                self.online_players.add(ev.data)
-            elif ev.event_type == "player_left" and ev.data:
-                self.online_players.discard(ev.data)
         return events
 
     def stop(self) -> None:
@@ -117,7 +110,6 @@ class ServerProcessCoordinator:
             self._set_state(ServerState.CRASHED)
         else:
             self._set_state(ServerState.STOPPED)
-        self.online_players.clear()
         self._thread = None
 
     @contextmanager

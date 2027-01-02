@@ -8,16 +8,17 @@ from PySide6.QtCore import Qt, QThread, QTimer, Signal
 
 from auth_window import MicrosoftLoginDialog
 from mc_versions import extract_base_version
-from runtime_provisioner import RuntimeSpec, RuntimeInstallThread
+from runtime_provisioner import RuntimeProvisioner, RuntimeSpec, RuntimeInstallThread
 from playtime_tracker import PlaytimeTrackerThread
 from profile_dialogs import TokenValidationThread
+from sound_manager import ui_sound
 import i18n
 from i18n import tx
 from version_info import __version__
 
 
 class ModScanThread(QThread):
-    """Opens every jar of the profile twice (30+ s for a big pack on a cold disk), so never on the GUI thread."""
+    """Opens every jar of the profile (many seconds for a big pack on a cold disk), so never on the GUI thread."""
     scan_finished = Signal(object, object, int, str)  # moved packs, (mod, required loader) or None, Java the mods need or 0, error
 
     def __init__(self, profile_dir, loader="", loader_version=""):
@@ -28,7 +29,7 @@ class ModScanThread(QThread):
         try:
             from mod_compat import loader_upgrade_needed
             from mod_manager import relocate_misplaced_packs
-            from mod_metadata import mods_min_java
+            from mod_metadata import JAR_FACTS, mods_min_java
             moved = relocate_misplaced_packs(self.profile_dir)  # repairs profiles installed before the fix
             needed = loader_upgrade_needed(os.path.join(self.profile_dir, "mods"), self.loader, self.loader_version, side="CLIENT")
             min_java = mods_min_java(os.path.join(self.profile_dir, "mods")) if self.loader in ("fabric", "quilt") else 0
@@ -36,14 +37,15 @@ class ModScanThread(QThread):
             self.scan_finished.emit([], None, 0, traceback.format_exc())
         else:
             self.scan_finished.emit(moved, needed, min_java, "")
+            JAR_FACTS.save()
 
 
 class LaunchFlowMixin:
     def _reset_play_button(self, error_sound: bool = False):
         """Leave the "launching" state and give the user a working Play button back."""
         self._is_launching = False
-        if error_sound and getattr(self, 'sound_mgr', None):
-            self.sound_mgr.play_error()
+        if error_sound:
+            ui_sound("error")
         if hasattr(self, 'action_bar'):
             self.action_bar.play_btn.setEnabled(True)
             self.action_bar.play_btn.setText(tx("PLAY", "OYNA"))
@@ -72,13 +74,11 @@ class LaunchFlowMixin:
             return
         self._is_launching = True
         try:
-            if hasattr(self, 'sound_mgr') and self.sound_mgr:
-                self.sound_mgr.play_click()
+            ui_sound("click")
             pid, pdata = self.get_selected_profile()
             if not pid:
                 self._is_launching = False
-                if hasattr(self, 'sound_mgr') and self.sound_mgr:
-                    self.sound_mgr.play_error()
+                ui_sound("error")
                 QMessageBox.warning(
                     self,
                     tx("Warning", "Uyarı"),
@@ -232,6 +232,11 @@ class LaunchFlowMixin:
     def _launch_after_scan(self, pid, pdata, version, eff_loader, needs_engine, moved, needed, min_java, error):
         if getattr(self, "_is_closing", False):
             return  # closeEvent still delivers events; the game must not start behind it
+        if not self.ms_login:  # signed out while the mods were checked: the game would start as "Player"
+            self._reset_play_button()
+            self.statusBar().showMessage(tx("You signed out, so the game was not started.",
+                                            "Çıkış yaptığın için oyun başlatılmadı."))
+            return
         lang = (getattr(self, "settings", {}) or {}).get("language", "tr")
         mc_dir = self.mc_dir
         try:
@@ -241,6 +246,7 @@ class LaunchFlowMixin:
                 self.statusBar().showMessage(tx(f"Moved {len(moved)} shader/resource pack(s) out of the mods folder.",
                                                 f"{len(moved)} shader/kaynak paketi mods klasöründen kendi klasörüne taşındı."), 5000)
             from java_provisioner import DEFAULT_JAVA_PROVISIONER
+            from launch_pipeline import recommended_ram_mb, relauncher_config, set_relauncher
             user_java = (getattr(self, "settings", {}) or {}).get("java_path", "").strip() or None
             req_major, resolved_java = DEFAULT_JAVA_PROVISIONER.resolve_java_runtime(
                 mc_version=version,
@@ -248,6 +254,10 @@ class LaunchFlowMixin:
                 custom_java=user_java,
                 min_major=min_java,
             )
+            relauncher = relauncher_config(pdata["path"])
+            if resolved_java and relauncher:
+                req_major, modern_java = DEFAULT_JAVA_PROVISIONER.resolve_java_runtime("1.21.1", mc_dir, user_java)
+                resolved_java = modern_java and resolved_java  # the question below offers to download it
 
             if not resolved_java:
                 reply = QMessageBox.question(
@@ -278,12 +288,18 @@ class LaunchFlowMixin:
                 java_path=resolved_java,
                 launcher_version=__version__,
             )
+            if relauncher:
+                # Mojang's logging file against Log4Shell (see has_log4j_hole); the mod gives the second Java only what is listed here
+                logging_file = os.path.join(mc_dir, "assets", "log_configs", "client-1.7.xml")
+                set_relauncher(relauncher, modern_java, max(ram_mb, recommended_ram_mb(pdata["path"])),
+                               [f"-Dlog4j.configurationFile={logging_file}", *options["jvmArguments"]])
+                # This Java only starts the other one, but a mod already stops here with less than 2 GB
+                options["jvmArguments"] = self.launch_pipeline.build_jvm_arguments(3072, "-Xms256m")
 
             if needs_engine or not self.launch_pipeline.is_engine_installed(version):
                 if needs_engine or self.launch_pipeline.is_loader_version(version):
                     self._is_launching = False
-                    if hasattr(self, 'sound_mgr') and self.sound_mgr:
-                        self.sound_mgr.play_error()
+                    ui_sound("error")
                     reply = QMessageBox.question(
                         self,
                         tx("Engine Missing", "Motor Eksik"),
@@ -298,69 +314,35 @@ class LaunchFlowMixin:
                         saved_loader = (pdata.get("loader") or "").lower()
                         loader_type = saved_loader if saved_loader not in ("", "vanilla") else self.launch_pipeline.detect_loader_type(version)
                         base_ver = pdata.get("game_version") or extract_base_version(version, default=version)
-                        self.install_engine_for_profile(pid, base_ver, loader_type)
+                        # The exact build a modpack was made for, not today's newest
+                        self.install_engine_for_profile(pid, base_ver, loader_type,
+                                                        RuntimeProvisioner.loader_build(loader_type, base_ver, version))
                     if hasattr(self, 'action_bar'):
                         self.action_bar.play_btn.setEnabled(True)
                         self.action_bar.play_btn.setText(tx("PLAY", "OYNA"))
                     return
-                self.vanilla_thread = RuntimeInstallThread(RuntimeSpec(mc_version=version, loader="vanilla"), mc_dir=mc_dir, lang=lang)
-                self._active_threads = [t for t in self._active_threads if t.isRunning()]
-                self._active_threads.append(self.vanilla_thread)
-
-                if hasattr(self, 'action_bar'):
-                    self.action_bar.play_btn.setEnabled(False)
-                    self.action_bar.play_btn.setText(tx("Downloading...", "İndiriliyor..."))
-                    self.action_bar.progress.setVisible(True)
-                    self.action_bar.progress.setRange(0, 100)
-                    self.action_bar.progress.setValue(0)
-                    self.vanilla_thread.progress_val.connect(self.action_bar.progress.setValue)
-
-                self.progress_dlg = QProgressDialog(
-                    tx(f"Downloading Minecraft {version}...", f"Minecraft {version} indiriliyor..."),
-                    tx("Cancel", "İptal"),
-                    0,
-                    100,
-                    self
-                )
-                self.progress_dlg.setWindowTitle(tx("Download", "İndirme"))
-                self.progress_dlg.setWindowModality(Qt.WindowModal)
-                self.progress_dlg.setAutoClose(False)
-                self.progress_dlg.setAutoReset(False)
-
-                self.vanilla_thread.progress_update.connect(self.progress_dlg.setLabelText)
-                self.vanilla_thread.progress_update.connect(
+                thread = RuntimeInstallThread(RuntimeSpec(mc_version=version, loader="vanilla"), mc_dir=mc_dir, lang=lang)
+                thread.progress_update.connect(
                     lambda s: self.statusBar().showMessage(tx(f"Downloading: {s}", f"İndiriliyor: {s}"))
                 )
-                self.vanilla_thread.progress_val.connect(self.progress_dlg.setValue)
-                self.progress_dlg.canceled.connect(self.vanilla_thread.cancel)
 
                 def _launch_after_vanilla(success, msg):
-                    # read before close(): QProgressDialog.closeEvent emits canceled -> thread.cancel()
-                    cancelled = getattr(self.vanilla_thread, '_is_cancelled', False)
-                    self.progress_dlg.close()
-                    if hasattr(self, 'action_bar'):
-                        self.action_bar.progress.setVisible(False)
-                    if cancelled:
-                        self._reset_play_button()
-                        self.statusBar().showMessage(
-                            tx("Download cancelled by user.", "İndirme kullanıcı tarafından iptal edildi."),
-                            3000
-                        )
-                        return
                     if success:
-                        if hasattr(self, 'sound_mgr') and self.sound_mgr:
-                            self.sound_mgr.play_levelup()
+                        ui_sound("levelup")
                         self._do_launch(options, version, mc_dir, pid, pdata)
                     else:
                         self._reset_play_button(error_sound=True)
                         self.statusBar().showMessage(tx(f"Download error: {msg}", f"İndirme hatası: {msg}"))
                         QMessageBox.critical(self, tx("Download Error", "İndirme Hatası"), msg)
 
-                self.vanilla_thread.task_finished.connect(_launch_after_vanilla)
-                if hasattr(self, 'sound_mgr') and self.sound_mgr:
-                    self.sound_mgr.play_click()
-                self.vanilla_thread.start()
-                self.progress_dlg.exec()
+                ui_sound("click")
+                self._run_download(
+                    thread, thread.progress_update, thread.task_finished, _launch_after_vanilla,
+                    button=tx("Downloading...", "İndiriliyor..."),
+                    title=tx("Download", "İndirme"),
+                    label=tx(f"Downloading Minecraft {version}...", f"Minecraft {version} indiriliyor..."),
+                    cancelled=tx("Download cancelled by user.", "İndirme kullanıcı tarafından iptal edildi."),
+                )
             else:
                 # No build may satisfy the mod (a jar for another Minecraft version): then the game's own error says so
                 if needed and pdata.get("loader_upgrade_tried") != [version, needed[1]]:
@@ -370,56 +352,63 @@ class LaunchFlowMixin:
         except Exception as e:
             self._launch_failed(e)
 
+    def _show_download(self, thread, text_signal, done_signal, on_done, *, title, label):
+        """Run a download in a window with a Cancel button, then call on_done(cancelled, success, result)."""
+        self._active_threads = [t for t in getattr(self, "_active_threads", []) if t.isRunning()]
+        self._active_threads.append(thread)
+        dlg = QProgressDialog(label, tx("Cancel", "İptal"), 0, 100, self)
+        dlg.setWindowTitle(title)
+        dlg.setWindowModality(Qt.WindowModal)
+        dlg.setAutoClose(False)  # 100% is not the end: unpacking or the install goes on after it
+        dlg.setAutoReset(False)
+
+        def _finished(success, result):
+            # read before close(): QProgressDialog.closeEvent emits canceled -> thread.cancel()
+            cancelled = getattr(thread, "_is_cancelled", False)
+            dlg.close()
+            on_done(cancelled, success, result)
+
+        thread.progress_val.connect(lambda value, total=100: dlg.setValue(int(value * 100 / total) if total > 0 else 0))
+        text_signal.connect(dlg.setLabelText)
+        dlg.canceled.connect(thread.cancel)
+        done_signal.connect(_finished)
+        thread.start()
+        dlg.exec()
+
+    def _run_download(self, thread, text_signal, done_signal, on_done, *, button, title, label, cancelled):
+        """One of Play's downloads: its progress is on the play bar too.
+        on_done(success, result) is not called when the player cancelled."""
+        if hasattr(self, "action_bar"):
+            self.action_bar.play_btn.setEnabled(False)
+            self.action_bar.play_btn.setText(button)
+            self.action_bar.progress.setVisible(True)
+            self.action_bar.progress.setRange(0, 100)
+            self.action_bar.progress.setValue(0)
+
+            thread.progress_val.connect(
+                lambda value, total=100: self.action_bar.progress.setValue(int(value * 100 / total) if total > 0 else 0))
+
+        def _finished(was_cancelled, success, result):
+            if hasattr(self, "action_bar"):
+                self.action_bar.progress.setVisible(False)
+            if was_cancelled:
+                self._reset_play_button()
+                self.statusBar().showMessage(cancelled, 3000)
+            else:
+                on_done(success, result)
+
+        self._show_download(thread, text_signal, done_signal, _finished, title=title, label=label)
+
     def _upgrade_loader_and_launch(self, pid, pdata, options, version, eff_loader, needed, mc_dir, lang):
         """Install the latest build of `eff_loader` for this MC version when a mod requires a newer one, then launch."""
         mod_name, spec = needed
         base_ver = pdata.get("game_version") or extract_base_version(version, default=version)
         label = "NeoForge" if eff_loader == "neoforge" else eff_loader.capitalize()
-        self.loader_upgrade_thread = RuntimeInstallThread(
-            RuntimeSpec(mc_version=base_ver, loader=eff_loader), mc_dir=mc_dir, lang=lang
-        )
-        self._active_threads = [t for t in getattr(self, "_active_threads", []) if t.isRunning()]
-        self._active_threads.append(self.loader_upgrade_thread)
-
-        if hasattr(self, "action_bar"):
-            self.action_bar.play_btn.setEnabled(False)
-            self.action_bar.play_btn.setText(tx("Updating...", "Güncelleniyor..."))
-            self.action_bar.progress.setVisible(True)
-            self.action_bar.progress.setRange(0, 100)
-            self.action_bar.progress.setValue(0)
-            self.loader_upgrade_thread.progress_val.connect(self.action_bar.progress.setValue)
-
-        self.progress_dlg = QProgressDialog(
-            tx(
-                f"Mod '{mod_name}' requires a newer {label} ({spec}). Updating {label} for {base_ver}...",
-                f"'{mod_name}' modu daha yeni {label} istiyor ({spec}). {base_ver} için {label} güncelleniyor...",
-            ),
-            tx("Cancel", "İptal"),
-            0,
-            100,
-            self,
-        )
-        self.progress_dlg.setWindowTitle(tx("Engine Update", "Motor Güncelleme"))
-        self.progress_dlg.setWindowModality(Qt.WindowModal)
-        self.progress_dlg.setAutoClose(False)
-        self.progress_dlg.setAutoReset(False)
-
-        self.loader_upgrade_thread.progress_update.connect(self.progress_dlg.setLabelText)
-        self.loader_upgrade_thread.progress_val.connect(self.progress_dlg.setValue)
-        self.progress_dlg.canceled.connect(self.loader_upgrade_thread.cancel)
+        thread = RuntimeInstallThread(RuntimeSpec(mc_version=base_ver, loader=eff_loader), mc_dir=mc_dir, lang=lang)
 
         def _after_upgrade(success, result):
-            cancelled = getattr(self.loader_upgrade_thread, "_is_cancelled", False)
-            self.progress_dlg.close()
-            if hasattr(self, "action_bar"):
-                self.action_bar.progress.setVisible(False)
-            if cancelled:
-                self._reset_play_button()
-                self.statusBar().showMessage(tx("Engine update cancelled.", "Motor güncellemesi iptal edildi."), 3000)
-                return
             if success and result:
-                if hasattr(self, "sound_mgr") and self.sound_mgr:
-                    self.sound_mgr.play_levelup()
+                ui_sound("levelup")
                 if pid in getattr(self, "profiles", {}) and self.launch_pipeline.is_loader_version(self.profiles[pid].get("version", "")):
                     self.profiles[pid]["version"] = result
                 if pid in getattr(self, "profiles", {}):
@@ -432,62 +421,30 @@ class LaunchFlowMixin:
                 self.statusBar().showMessage(tx(f"Engine update error: {result}", f"Motor güncelleme hatası: {result}"))
                 QMessageBox.critical(self, tx("Engine Update Error", "Motor Güncelleme Hatası"), str(result))
 
-        self.loader_upgrade_thread.task_finished.connect(_after_upgrade)
-        self.loader_upgrade_thread.start()
-        self.progress_dlg.exec()
+        self._run_download(
+            thread, thread.progress_update, thread.task_finished, _after_upgrade,
+            button=tx("Updating...", "Güncelleniyor..."),
+            title=tx("Engine Update", "Motor Güncelleme"),
+            label=tx(
+                f"Mod '{mod_name}' requires a newer {label} ({spec}). Updating {label} for {base_ver}...",
+                f"'{mod_name}' modu daha yeni {label} istiyor ({spec}). {base_ver} için {label} güncelleniyor...",
+            ),
+            cancelled=tx("Engine update cancelled.", "Motor güncellemesi iptal edildi."),
+        )
 
     def _download_temurin_and_continue(self, pid, pdata, req_major: int):
         from java_provisioner import JavaDownloadThread
-        self.java_dl_thread = JavaDownloadThread(
+        thread = JavaDownloadThread(
             target_major=req_major,
             mc_dir=self.mc_dir,
             lang=i18n.current(),
             parent=self,
         )
-        self._active_threads = [t for t in self._active_threads if t.isRunning()]
-        self._active_threads.append(self.java_dl_thread)
-
-        if hasattr(self, 'action_bar'):
-            self.action_bar.play_btn.setEnabled(False)
-            self.action_bar.play_btn.setText(tx("Downloading...", "İndiriliyor..."))
-            self.action_bar.progress.setVisible(True)
-            self.action_bar.progress.setRange(0, 100)
-            self.action_bar.progress.setValue(0)
-            self.java_dl_thread.progress_val.connect(
-                lambda cur, tot: self.action_bar.progress.setValue(int(cur * 100 / tot) if tot > 0 else 0)
-            )
-
-        self.java_progress_dlg = QProgressDialog(
-            tx(f"Downloading Adoptium Temurin Java {req_major}...", f"Adoptium Temurin Java {req_major} indiriliyor..."),
-            tx("Cancel", "İptal"),
-            0,
-            100,
-            self,
-        )
-        self.java_progress_dlg.setWindowTitle(tx("Java Provisioner", "Java İndirici"))
-        self.java_progress_dlg.setWindowModality(Qt.WindowModal)
-        self.java_progress_dlg.setAutoClose(False)
-        self.java_progress_dlg.setAutoReset(False)
-
-        self.java_dl_thread.progress_status.connect(self.java_progress_dlg.setLabelText)
-        self.java_dl_thread.progress_status.connect(
+        thread.progress_status.connect(
             lambda s: self.statusBar().showMessage(s, 2000)
         )
-        self.java_dl_thread.progress_val.connect(
-            lambda cur, tot: self.java_progress_dlg.setValue(int(cur * 100 / tot) if tot > 0 else 0)
-        )
-        self.java_progress_dlg.canceled.connect(self.java_dl_thread.cancel)
 
         def _on_java_dl_finished(success: bool, path_or_err: str):
-            # read before close(): QProgressDialog.closeEvent emits canceled -> thread.cancel()
-            cancelled = getattr(self.java_dl_thread, '_is_cancelled', False)
-            self.java_progress_dlg.close()
-            if hasattr(self, 'action_bar'):
-                self.action_bar.progress.setVisible(False)
-            if cancelled:
-                self._reset_play_button()
-                self.statusBar().showMessage(tx("Java download cancelled.", "Java indirmesi iptal edildi."), 3000)
-                return
             if success:
                 self.statusBar().showMessage(
                     tx(f"Java {req_major} installed successfully!", f"Java {req_major} başarıyla kuruldu!"),
@@ -504,18 +461,22 @@ class LaunchFlowMixin:
                     tx(f"Failed to install Java {req_major}:\n{path_or_err}", f"Java {req_major} kurulumu başarısız:\n{path_or_err}")
                 )
 
-        self.java_dl_thread.download_finished.connect(_on_java_dl_finished)
-        self.java_dl_thread.start()
-        self.java_progress_dlg.exec()
+        self._run_download(
+            thread, thread.progress_status, thread.download_finished, _on_java_dl_finished,
+            button=tx("Downloading...", "İndiriliyor..."),
+            title=tx("Java Provisioner", "Java İndirici"),
+            label=tx(f"Downloading Adoptium Temurin Java {req_major}...", f"Adoptium Temurin Java {req_major} indiriliyor..."),
+            cancelled=tx("Java download cancelled.", "Java indirmesi iptal edildi."),
+        )
 
     def _do_launch(self, options, version, mc_dir, pid, pdata):
-        import minecraft_launcher_lib
         try:
             self._is_game_running = True
             if hasattr(self, 'particle_overlay') and self.particle_overlay:
                 self.particle_overlay.pause()
-            if hasattr(self, 'sound_mgr') and self.sound_mgr:
-                self.sound_mgr.play_launch()
+            ui_sound("launch")
+            if hasattr(self, "game_assets"):
+                self.game_assets.refresh()  # the first game just got installed
 
             if hasattr(self, 'action_bar'):
                 self.action_bar.play_btn.setEnabled(False)
@@ -538,7 +499,9 @@ class LaunchFlowMixin:
 
             game_dir = (pdata or {}).get("path") or mc_dir
             self.tracker_thread = PlaytimeTrackerThread(
-                process, pid, log_path=os.path.join(game_dir, "logs", "latest.log") if game_dir else None
+                process, pid, log_path=os.path.join(game_dir, "logs", "latest.log") if game_dir else None,
+                window_name=" ".join(str(pdata.get("pack_name") or pdata.get("name") or "").split())
+                if self.launch_pipeline.detect_loader_type(session.version) in ("forge", "neoforge", "fabric", "quilt") else "",
             )
             self._active_threads = [t for t in self._active_threads if t.isRunning()]
             self._active_threads.append(self.tracker_thread)
@@ -553,8 +516,7 @@ class LaunchFlowMixin:
             if hasattr(self, 'particle_overlay') and self.particle_overlay:
                 if self.isVisible() and not self.isMinimized():
                     self.particle_overlay.resume()
-            if hasattr(self, 'sound_mgr') and self.sound_mgr:
-                self.sound_mgr.play_error()
+            ui_sound("error")
             if hasattr(self, 'action_bar'):
                 self.action_bar.play_btn.setEnabled(True)
                 self.action_bar.play_btn.setText(tx("PLAY", "OYNA"))
@@ -617,25 +579,28 @@ class LaunchFlowMixin:
         self._hidden_for_game = False
 
         if (not self.isVisible() and not was_hidden) or getattr(self, '_is_closing', False):
-            self.profile_session.add_playtime(pid, elapsed_seconds, self.ms_login, self.settings)
+            self._get_profile_store().add_playtime(self.profiles, pid, elapsed_seconds, self.ms_login, self.settings)
             return
 
         self.showNormal()
         self.show()
-        self.profile_session.add_playtime(pid, elapsed_seconds, self.ms_login, self.settings)
+        self._get_profile_store().add_playtime(self.profiles, pid, elapsed_seconds, self.ms_login, self.settings)
         exit_code = getattr(getattr(self, "tracker_thread", None), "exit_code", 0) or 0
+        started_at = time.time() - elapsed_seconds - 10  # a little slack; older reports belong to other runs
+        if exit_code != 0:
+            from crash_analyzer import CrashAnalyzer, VegaCrashDetectiveModal
+            if CrashAnalyzer.only_closing_hung(self.profiles.get(pid, {}).get("path") or "", started_at):
+                exit_code = 0
         crashed_item = self._get_profile_item(pid) if exit_code != 0 else None
         if crashed_item:  # the panel below must show the crashed profile, not one picked while playing
             self.profile_list.setCurrentItem(crashed_item)
         self.on_profile_selected(force=True)
 
         if exit_code != 0:
-            started_at = time.time() - elapsed_seconds - 10  # a little slack; older reports belong to other runs
             pdata = self.profiles.get(pid, {})
             profile_path = pdata.get("path")
             if profile_path and os.path.exists(profile_path):
                 try:
-                    from crash_analyzer import CrashAnalyzer, VegaCrashDetectiveModal
                     report = CrashAnalyzer.analyze_profile(profile_path, exit_code=exit_code, lang=lang, since=started_at)
                     self.crash_modal = VegaCrashDetectiveModal(report, parent=self, lang=lang)
                     self.crash_modal.show()

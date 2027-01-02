@@ -1,5 +1,6 @@
 import contextlib
 import os
+import shutil
 import tempfile
 import time
 import zipfile
@@ -89,6 +90,33 @@ class ServerWidgetTests(unittest.TestCase):
             self.w.cleanup()
         self.assertTrue(os.path.exists(os.path.join(srv, "saved")))
         self.assertFalse(th.isRunning())
+
+    def test_restore_during_an_upload_does_not_allow_a_second_backup(self):
+        self.w._backup_progress = mock.Mock()  # the first backup is still uploading
+        self.w.btn_take_backup.setEnabled(False)
+        self.w._set_restore_lock(True)
+        self.w._set_restore_lock(False)
+        self.assertFalse(self.w.btn_take_backup.isEnabled())
+        self.assertTrue(self.w.btn_start.isEnabled())
+        self.w.on_backup_finished(False, "x")
+        self.assertTrue(self.w.btn_take_backup.isEnabled())
+        self.w._set_restore_lock(True)
+        self.assertFalse(self.w.btn_take_backup.isEnabled())
+        self.w._set_restore_lock(False)
+        self.assertTrue(self.w.btn_take_backup.isEnabled())
+
+    def test_start_without_playit_drops_the_old_internet_address(self):
+        import server_lifecycle
+        for name, text in (("server.jar", ""), ("eula.txt", "eula=true")):
+            with open(os.path.join(self.w.server_dir, name), "w", encoding="utf-8") as f:
+                f.write(text)
+        self.w._on_playit_address("old.ply.gg")
+        self.assertEqual(self.w.lbl_card_address.text(), "old.ply.gg")
+        with mock.patch.object(server_lifecycle.MinecraftServerThread, "start"), \
+                mock.patch.object(server_lifecycle.playit_agent, "ask_consent", return_value=False):
+            self.w.start_server()
+        self.assertIsNotNone(self.w.server_thread)
+        self.assertNotIn("ply.gg", self.w.lbl_card_address.text())
 
     def test_uses_temp_appdata(self):
         self.assertEqual(os.path.normcase(self.w.servers_dir), os.path.normcase(self.servers))
@@ -201,6 +229,13 @@ class ServerWidgetTests(unittest.TestCase):
         self.assertEqual(line.text(), "\u00a76Vega\u00a7r SMP")
         menu.close()
 
+    def test_selecting_a_server_keeps_a_large_ram_value(self):
+        from server_instance import ServerInstance
+        alpha = ServerInstance(os.path.join(self.servers, "Alpha"))
+        alpha.write_ram_gb(24)
+        self.w.refresh_server_list(preferred_name="Alpha")
+        self.assertEqual((self.w.ram_spinbox.value(), alpha.read_ram_gb()), (24, 24))
+
     def test_ram_is_remembered_per_server(self):
         self.w.refresh_server_list(preferred_name="Alpha")
         self.w.ram_spinbox.setValue(9)
@@ -228,6 +263,63 @@ class ServerWidgetTests(unittest.TestCase):
         self.assertNotIn("çöktü", self._console())
         self.assertFalse(self.w._user_stopped)
 
+    def test_a_crash_is_reported_although_the_server_prints_that_it_stops(self):
+        self.w.refresh_server_list(preferred_name="Alpha")
+        self.w.log("[x] [Server thread/ERROR]: Encountered an unexpected exception")
+        self.w.log("java.lang.IllegalStateException: Ticking entity")
+        self.w.log("[x] [Server thread/INFO]: Stopping server")
+        self.w.on_server_stopped()
+        self.assertIn("beklenmedik şekilde çöktü", self._console())
+
+    def test_a_player_cannot_fake_a_crash(self):
+        self.w.refresh_server_list(preferred_name="Alpha")
+        self.w.log("[x] [Server thread/INFO]: <Bob> Encountered an unexpected exception")
+        self.w.log("[x] [Server thread/INFO]: Stopping server")
+        self.w.on_server_stopped()
+        self.assertNotIn("çöktü", self._console())
+
+    def test_a_new_server_does_not_inherit_the_deleted_ones_permissions(self):
+        import playit_agent
+        self.w.refresh_server_list(preferred_name="Beta")
+        folder, beta = self.w._playit_folder(), self.w.server_dir
+        for name in ("Alpha", "Beta"):
+            playit_agent.write_consent(folder, os.path.join(self.servers, name), True)
+        self.w._open_door_ok_for = beta
+        with mock.patch("server_widget.QMessageBox.warning", return_value=QMessageBox.Yes):
+            self.w.delete_server()
+        self.assertFalse(os.path.exists(beta))
+        self.assertIsNone(playit_agent.read_consent(folder, beta))
+        self.assertTrue(playit_agent.read_consent(folder, os.path.join(self.servers, "Alpha")))
+        self.assertIsNone(self.w._open_door_ok_for)
+
+    def test_a_profile_becomes_a_server_with_its_mods_version_and_loader(self):
+        import json
+        import server_content
+        from PySide6.QtWidgets import QDialog
+        root = os.path.dirname(self.servers)
+        profile = os.path.join(root, "profiles", "Paket")
+        for folder in ("mods", "config", "saves/W"):
+            os.makedirs(os.path.join(profile, folder))
+        with zipfile.ZipFile(os.path.join(profile, "mods", "real.jar"), "w") as z:
+            z.writestr("fabric.mod.json", json.dumps({"schemaVersion": 1, "id": "real", "version": "1", "environment": "*"}))
+        for name in ("config/a.toml", "saves/W/level.dat"):
+            open(os.path.join(profile, name), "w").close()
+        with open(os.path.join(root, "launcher_config.json"), "w", encoding="utf-8") as f:
+            json.dump({"profiles": {"p": {"name": "Paket", "version": "1.20.1", "loader": "fabric", "path": profile}}}, f)
+        with mock.patch.object(server_content, "ProfileSelectDialog") as pick, \
+                mock.patch.object(server_content, "ServerSoftwareDialog") as software, \
+                mock.patch.object(server_content.QInputDialog, "getText", return_value=("Yeni", True)):
+            pick.return_value.get_selected.return_value = "Paket"
+            software.return_value.exec.return_value = QDialog.Accepted
+            self.w.import_client_profile()
+        new = os.path.join(self.servers, "Yeni")
+        self.assertEqual(os.listdir(os.path.join(new, "mods")), ["real.jar"])
+        self.assertTrue(os.path.isfile(os.path.join(new, "config", "a.toml")))
+        self.assertFalse(os.path.exists(os.path.join(new, "saves")))
+        self.assertEqual(self.w.server_dir, new)
+        asked = software.call_args.kwargs
+        self.assertEqual((asked["auto_software"], asked["auto_version"]), ("Fabric (Mod)", "1.20.1"))
+
     def test_console_events_update_status(self):
         self.w.refresh_server_list(preferred_name="Alpha")
         self.w.log('[Server/INFO]: Done (4.1s)! For help, type "help"')
@@ -246,14 +338,26 @@ class ServerWidgetTests(unittest.TestCase):
         self.w.log("[Server/INFO]: Stopping the server")
         self.w.log("[Server/INFO]: <Bob> All dimensions are saved")
         self.assertFalse(self.w._world_saved_since_stop)
-        self.w.log(saved)
-        self.assertTrue(self.w._world_saved_since_stop)
-        self.assertLessEqual(self.w._stop_watchdog_timer.remainingTime(), 3000)
+        for line in (saved, "[Server/INFO]: Closing Server"):
+            self.w._stop_watchdog_timer.start(300)  # a long save: the running wait is nearly over
+            self.w.log(line)
+            self.assertTrue(self.w._world_saved_since_stop)
+            self.assertGreater(self.w._stop_watchdog_timer.remainingTime(), 8000)  # mods still write after this line
         self.w._stop_watchdog_timer.stop()
+
+    def test_playit_starts_with_the_default_port_when_the_port_is_not_a_number(self):
+        self.w.refresh_server_list(preferred_name="Alpha")
+        for written, used in (("abc", 25565), ("25570", 25570)):
+            with open(os.path.join(self.w.server_dir, "server.properties"), "w", encoding="utf-8") as f:
+                f.write(f"server-port={written}\n")
+            with mock.patch("server_lifecycle.playit_agent.PlayitAgentThread") as agent, mock.patch("server_lifecycle._keep_thread"):
+                self.w._start_playit_agent()
+            self.assertEqual(agent.call_args.args[1], used)
+        self.w._playit_thread = None
 
     def test_server_files_are_left_alone_while_a_backup_is_zipped(self):
         self.w.refresh_server_list(preferred_name="Alpha")
-        with mock.patch("server_content.BackupThread"), mock.patch("PySide6.QtWidgets.QProgressDialog"):
+        with mock.patch("server_content.BackupThread"), mock.patch("server_content.QProgressDialog"):
             self.w.take_backup()
         with mock.patch("server_content.QMessageBox.information") as info, \
              mock.patch.object(self.w, "_do_start_server") as start, mock.patch("server_widget.QMessageBox.warning") as ask:
@@ -266,6 +370,44 @@ class ServerWidgetTests(unittest.TestCase):
             self.w._on_archive_done()  # an upload may still be running
             self.w.start_server()
             start.assert_called_once()
+
+    def test_many_file_changes_refresh_the_lists_once(self):
+        from PySide6.QtTest import QTest
+        self.w.refresh_server_list(preferred_name="Alpha")
+        QTest.qWait(400)  # changes from creating the server
+        mods = os.path.join(self.w.server_dir, "mods")
+        os.makedirs(mods)
+        for i in range(50):
+            open(os.path.join(mods, f"m{i}.jar"), "w").close()
+        with mock.patch.object(self.w, "refresh_backup_list") as refresh:
+            for _ in range(50):
+                self.w._on_fs_changed(mods)
+            refresh.assert_not_called()
+            QTest.qWait(300)
+            refresh.assert_called_once()
+        self.assertEqual(self.w.installed_mod_list.count(), 50)
+
+    def test_restore_warns_when_the_server_software_changed_since_the_backup(self):
+        import zipfile
+        self.w.refresh_server_list(preferred_name="Beta")
+
+        def engine(mc):
+            with zipfile.ZipFile(os.path.join(self.w.server_dir, "server.jar"), "w") as z:
+                z.writestr("install.properties", f"game-version={mc}\nfabric-loader-version=0.16.10\n")
+
+        from backup_manager import BackupManager
+        engine("1.20.1")
+        archive = BackupManager.create_server_archive(self.w.server_dir, timestamp="t")
+        self.w.backup_list.clear()
+        self.w.backup_list.addItem(os.path.basename(archive))
+        self.w.backup_list.setCurrentRow(0)
+        for mc, warned in (("1.20.1", False), ("1.21.1", True)):
+            engine(mc)
+            with mock.patch("server_content.QMessageBox.question", return_value=QMessageBox.No) as ask, \
+                    mock.patch("server_content.RestoreThread") as thread:
+                self.w.restore_backup()
+            self.assertEqual("Fabric 1.20.1" in ask.call_args[0][2], warned, mc)
+            thread.assert_not_called()
 
     def test_server_starts_only_after_the_eula_is_accepted(self):
         from server_instance import ServerInstance
@@ -532,6 +674,19 @@ class ServerWidgetTests(unittest.TestCase):
         popen.assert_called_once()
         self.assertTrue(any("path too long" in line for line in logs))
 
+    def test_mods_kept_for_the_world_are_named_in_the_console(self):
+        from server_instance import SyncDiff
+        from server_thread import MinecraftServerThread
+        t = MinecraftServerThread(os.path.join(self.servers, "Alpha"), sync_client_path=self.tmp.name)
+        t._resolve_java_executable = lambda: "java"
+        logs = []
+        t.log_ready.connect(logs.append)
+        with mock.patch("server_instance.ServerInstance.sync_mods_from_client", return_value=SyncDiff(kept=("chairs.jar",))), \
+             mock.patch("server_thread.subprocess.Popen", side_effect=OSError("far enough")) as popen:
+            t.run()
+        popen.assert_called_once()
+        self.assertTrue(any("chairs.jar" in line for line in logs))
+
     def test_stop_during_mod_sync_never_starts_the_server(self):
         from server_thread import MinecraftServerThread
         t = MinecraftServerThread(os.path.join(self.servers, "Alpha"), sync_client_path=self.tmp.name)
@@ -684,7 +839,7 @@ class ServerWidgetTests(unittest.TestCase):
         self.assertEqual(self.w.tab_bar._buttons[0].text(), "Dashboard")
         self.assertEqual(self.w.tab_bar._buttons[1].text(), "Console")
 
-    def test_segmented_tab_bar_switches_pages_and_theme(self):
+    def test_segmented_tab_bar_switches_pages_and_has_the_accent(self):
         self.assertEqual(self.w.tab_bar.currentRow(), 0)
         self.assertEqual(self.w.stacked_widget.currentIndex(), 0)
         self.w.tab_bar.setCurrentRow(1)
@@ -693,8 +848,8 @@ class ServerWidgetTests(unittest.TestCase):
         self.assertEqual(self.w.tab_bar.currentRow(), 1)
         self.w.tab_bar.setCurrentRow(4)
         self.assertEqual(self.w.stacked_widget.currentIndex(), 4)
-        self.w.set_theme("ender_pearl")
-        self.assertEqual(self.w.tab_bar._accent, "#22D3EE")
+        self.w.apply_accent()
+        self.assertEqual(self.w.tab_bar._accent, "#5C9DEB")
 
     def test_silent_tps_poll_leaves_no_line_in_the_console(self):
         from server_thread import MinecraftServerThread
@@ -1010,6 +1165,7 @@ class ServerWidgetTests(unittest.TestCase):
         self.assertEqual(parse_tps_line("[12:00:00 INFO]: TPS from last 1m, 5m, 15m: *19.5, 19.9, 20.0"), 19.5)
 
     def test_mods_and_software_wait_for_a_running_backup(self):
+        from i18n import tx
         from PySide6.QtWidgets import QListWidgetItem, QMessageBox
         self.w.refresh_server_list(preferred_name="Alpha")
         self.w.mod_result_list.addItem(QListWidgetItem("X (y)"))
@@ -1019,10 +1175,11 @@ class ServerWidgetTests(unittest.TestCase):
                 mock.patch.object(QMessageBox, "information") as info:
             self.w.open_software_dialog()
             self.w.download_modrinth_project()
+            self.w.remove_installed_mod()
         self.w._archiving_dir = None
         dlg.assert_not_called()
         dl.assert_not_called()
-        self.assertEqual(info.call_count, 2)
+        self.assertEqual([c.args[1] for c in info.call_args_list], [tx("Backup in progress", "Yedek alınıyor")] * 3)
 
     def test_failed_download_shows_the_reason_in_the_tab(self):
         self.w.on_download_finished(False, "'a.jar' kullanımda")
@@ -1054,6 +1211,19 @@ class ServerWidgetTests(unittest.TestCase):
         ask.assert_called_once()
         self.assertFalse(os.path.exists(os.path.join(self.servers, "Yeni")))
         self.assertEqual(self.w.server_selector.findText("Yeni"), -1)
+
+    def test_a_typed_server_name_becomes_a_folder_windows_accepts(self):
+        for typed, folder in (("nul", "nul_"), ("Paket 1.20", "Paket 1.20"), (" a/b? ", "a_b_"), ("..", None)):
+            before = set(os.listdir(self.servers))
+            with mock.patch("PySide6.QtWidgets.QInputDialog.getText", return_value=(typed, True)), \
+                    mock.patch("server_content.ServerSoftwareDialog") as dlg, \
+                    mock.patch("server_content.QMessageBox.question", return_value=QMessageBox.No):
+                dlg.return_value.exec.return_value = 0
+                self.w.create_new_server()
+            self.assertEqual(set(os.listdir(self.servers)) - before, {folder} if folder else set(), typed)
+            if folder:
+                shutil.rmtree(os.path.join(self.servers, folder))
+                self.w.refresh_server_list(preferred_name="Alpha")
 
     def test_plugin_for_another_game_version_warns(self):
         from mod_manager import ModrinthDownloadThread
@@ -1426,6 +1596,18 @@ class ServerSoftwareDialogTests(unittest.TestCase):
             dlg.deleteLater()
 
 
+    def test_windows_without_a_parent_speak_the_chosen_language(self):
+        import i18n
+        import card_widget
+        import server_downloader as sd
+        QApplication.instance() or QApplication([])
+        self.addCleanup(i18n.set_language, i18n.current())
+        i18n.set_language("en")
+        dialog, card = sd.ServerSoftwareDialog(None, "x"), card_widget.CardWidget({"title": "A"})
+        self.addCleanup(dialog.deleteLater)
+        self.addCleanup(card.deleteLater)
+        self.assertEqual((dialog.lang, card.lang, card.installed_badge.text()), ("en", "en", "Installed"))
+
     def test_a_failed_automatic_install_tells_why(self):
         import server_downloader as sd
         QApplication.instance() or QApplication([])
@@ -1468,7 +1650,6 @@ class ServerThreadTests(unittest.TestCase):
         self.assertEqual(len(logs), 2)
         # The GUI's log() slot is the coordinator's only feeder; the worker thread must not touch its parser.
         self.assertEqual(coord.parser.history, [])
-        self.assertEqual(coord.online_players, set())
 
     def test_forge_run_bat_gets_ram_and_custom_java(self):
         from server_thread import MinecraftServerThread
@@ -1482,7 +1663,24 @@ class ServerThreadTests(unittest.TestCase):
             t._write_forge_heap_args()
             t._write_forge_heap_args()  # a second start adds nothing twice
             with open(os.path.join(d, "user_jvm_args.txt"), encoding="utf-8") as f:
-                self.assertEqual(f.read().split(), ["#", "-Xmx4G", "-XX:+UseG1GC", "-Dfile.encoding=UTF-8", "-Xms6G", "-Xmx6G"])
+                self.assertEqual(f.read().split(), ["#", "-Xmx4G", "-XX:+UseG1GC", "-Dfile.encoding=UTF-8",
+                                                    "-Duser.language=en", "-Duser.country=US", "-Xms6G", "-Xmx6G"])
+            # An old ModernFix hangs the start of a server too; the line goes when the mod does
+            os.makedirs(os.path.join(d, "mods"))
+            jar = os.path.join(d, "mods", "modernfix-forge-5.3.1+mc1.18.2.jar")
+            with zipfile.ZipFile(jar, "w") as z:
+                z.writestr("org/embeddedt/modernfix/forge/config/NightConfigFixer$MonitoringConfigTracker.class", b"protectFromSaving")
+
+            def flags():
+                with mock.patch("launch_pipeline.subprocess.run", return_value=mock.Mock(returncode=0)):
+                    t._write_forge_heap_args(java)
+                with open(os.path.join(d, "user_jvm_args.txt"), encoding="utf-8") as f:
+                    return f.read().split()
+
+            self.assertEqual([flags().count("-javaagent:vega-boost.jar=unlock") for _ in "12"], [1, 1])
+            self.assertTrue(os.path.isfile(os.path.join(d, "vega-boost.jar")))
+            os.remove(jar)
+            self.assertNotIn("-javaagent:vega-boost.jar=unlock", flags())
             env = t._launch_env(["cmd.exe", "/c", "run.bat", "nogui"])
             self.assertTrue(env["PATH"].startswith(os.path.dirname(java)))
             self.assertIsNone(t._launch_env(["java", "-jar", "server.jar"]))

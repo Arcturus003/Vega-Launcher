@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/ender_eye.png" width="96" alt="Vega Launcher logosu">
+<img src="assets/vega_icon.png" width="96" alt="Vega Launcher logosu">
 
 # Vega Launcher
 
@@ -66,13 +66,13 @@ Modpaketlerini tek tıkla kur, her profili ayrı tut, arkadaşların için tek b
 <table>
 <tr>
 <td width="50%"><img src="assets/screenshots/java_memory.jpg" alt="Java ve bellek ayarları"></td>
-<td width="50%"><img src="assets/screenshots/themes.jpg" alt="Tema ayarları"></td>
+<td width="50%"><img src="assets/screenshots/themes.jpg" alt="Görünüm ayarları"></td>
 </tr>
 </table>
 
 - Kurulum durumu gösterilen Java sürümleri, özel Java yolu, ek JVM argümanları.
 - Bilgisayarının belleğine göre hesaplanan **güvenli RAM aralığı**; Windows'a yetecek bellek bırakılır.
-- Minecraft boyutlarından adını alan beş tema (End Ametisti, Ender Gözü, Nether Közü, Yemyeşil Mağara, Sculk Yankısı), özel arka plan resmi, ortam parçacıkları.
+- Özel arka plan resmi, ortam parçacıkları.
 - Türkçe ve İngilizce arayüz, yeniden başlatmadan değiştirilebilir.
 - Microsoft hesabıyla giriş; oturum bilgileri bilgisayarında Windows DPAPI ile şifrelenir.
 - Dahili güncelleyici: yeni sürümler başlatıcının içinden duyurulur ve kurulur.
@@ -114,7 +114,7 @@ Olası nedeni ve çözüm önerisini gösteren bir çökme penceresi otomatik a�
 <details>
 <summary><b>Veri topluyor mu?</b></summary>
 
-Analitik ya da izleme yok. Başlatıcı yalnızca çalışması için gereken servislere bağlanır: Microsoft girişi, Mojang, Modrinth, CurseForge, Java ve yükleyici indirme sunucuları, güncellemeler için GitHub ve yalnızca sunucu yedeği kullanıyorsan Google Drive. Ayrıntılar <a href="PRIVACY_POLICY.md">gizlilik politikasında</a>.
+Analitik ya da izleme yok. Başlatıcı yalnızca çalışması için gereken servislere bağlanır: Microsoft girişi, Mojang, Modrinth, CurseForge, Java ve yükleyici indirme sunucuları, güncellemeler için GitHub ve avatarın için minotar.net. Google Drive, mclo.gs (çökme logu paylaşma) ve Playit'e yalnızca sen kullanırsan bağlanır. Ayrıntılar <a href="PRIVACY_POLICY.md">gizlilik politikasında</a>.
 </details>
 
 ---
@@ -126,13 +126,13 @@ Gereksinimler: Windows ve Python 3.12+.
 ```powershell
 git clone https://github.com/Arcturus003/Vega-Launcher.git
 cd Vega-Launcher
-python -m venv venv
-.\venv\Scripts\activate
+python -m venv .venv
+.\.venv\Scripts\activate
 pip install -r requirements.txt
 python main.py
 ```
 
-Testleri çalıştır (ekransız, ~20 sn):
+Testleri çalıştır (ekransız, ~40 sn):
 
 ```powershell
 python tests/run_tests.py
@@ -149,4 +149,4 @@ Bir hata mı buldun ya da bir fikrin mi var? [Issue aç](https://github.com/Arct
 ## Lisans
 
 Telif hakkı © 2026 Arcturus. Tüm hakları saklıdır — bkz. [LICENSE](LICENSE).
-Vega Launcher, Mojang Studios veya Microsoft ile bağlantılı değildir. Minecraft, Mojang Synergies AB'nin ticari markasıdır.
+**RESMÎ MINECRAFT ÜRÜNÜ DEĞİLDİR. MOJANG VEYA MICROSOFT TARAFINDAN ONAYLANMAMIŞTIR, ONLARLA BAĞLANTISI YOKTUR.** Minecraft, Mojang Synergies AB şirketinin ticari markasıdır.
